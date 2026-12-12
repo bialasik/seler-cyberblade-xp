@@ -57,6 +57,8 @@ class Fake:
         with open(self.local("C:\\TRIDTEST\\HAL.INI"), "w") as f:
             f.write("[hal]\r\nmode=%s\r\n" % mode)
 
+    events = 0
+
     def send(self, s, *fields, data=b""):
         s.sendall((" ".join(enc_tok(x) for x in fields) + " %d\n" % len(data)).encode("ascii") + data)
 
@@ -151,6 +153,17 @@ class Fake:
                     self.send(s, "OK")
                 elif cmd == "HALMODE":
                     self.halmode(t[1])
+                    self.send(s, "OK")
+                elif cmd == "STATS":
+                    # dwa udawane sloty: Surf.Blt i D3D3.DrawPrimitives2, liczniki rosną z czasem
+                    k = self.uptime() // 100
+                    hdr = struct.pack("<16I", 0x56454454, 2, 4096, 0, 2, 2, 2, self.events, *([0] * 8))
+                    sl = struct.pack("<8I", 0x207, 0xB00BBD90, k, 1, 1, 90000, k * 30000, 0)
+                    sl += struct.pack("<8I", 0x705, 0xB00F2140, 2 * k, 0, 0, 500000, k * 200000, 0)
+                    blob = hdr + sl + bytes(64 * 32 - len(sl))
+                    self.send(s, "OK", data=blob)
+                elif cmd == "HALEVENTS":
+                    self.events = int(t[1])
                     self.send(s, "OK")
                 elif cmd == "STREAM":
                     self.send(s, "OK")

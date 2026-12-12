@@ -43,8 +43,8 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/03-analiza-sterownika-win98.md` | wyniki analizy oryginalnego sterownika (główny dokument techniczny) |
 | `docs/04-budowanie-win98.md` | jak budować nowy HAL pod Win98: wymagania PE, narzędzia, test na Tecrze |
 | `docs/05-testy-na-tecrze.md` | stanowisko testowe: agent na Tecrze w sieci lokalnej, `tecractl.py` na Macu, tryby HAL-a, zawieszenia, pomiary |
-| `hal/` | nowy `trid9910.dll` (na razie pośrednik ładujący oryginał), `make` w tym katalogu |
-| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `tecractl.py` (sterowanie z Maca), `fakeagent.py` (atrapa do testów), `tridev.h` (pierścień zdarzeń HAL-a) |
+| `hal/` | nowy `trid9910.dll` (na razie pośrednik ładujący oryginał, tryby `orig` i `measure`), `make` w tym katalogu |
+| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe, na razie `DDTEST.EXE`), `tecractl.py` (sterowanie z Maca), `fakeagent.py` (atrapa do testów), `tridev.h` (liczniki i pierścień zdarzeń HAL-a) |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
 | `tools/le2flat.py` | spłaszcza VxD (format LE) z relokacjami do importu w Ghidrze |
@@ -108,11 +108,10 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    bity formatu wierzchołka (kontekst +0x4E8, tablica +0x41C…+0x420).
 2. Opisać przełączanie bufora ekranu (0xB00B4BCE, ukryty rejestr 0x2F10).
    Mini-VDD jest opisany w `docs/03`; z VxD zostaje `vgartd.vxd` (apertura, GART).
-3. Stanowisko testowe wg `docs/05-testy-na-tecrze.md` (bez debuggera szeregowego,
-   Tecra w sieci lokalnej): agent + `tecractl.py` są w `tools/tecra/` (agent jeszcze
-   niesprawdzony na Win98); dalej pośrednik z trybami `orig`/`measure` i pierścieniem
-   zdarzeń (`tools/tecra/tridev.h`), program `d3dbench`. Potem pierwsza
-   sesja na Tecrze i pomiary bazowe (oryginał, potem z `VertexBufEnable`=1).
+3. Stanowisko testowe wg `docs/05-testy-na-tecrze.md` (Tecra w sieci lokalnej) działa:
+   agent, `tecractl.py`, pośrednik z trybami `orig`/`measure` (liczniki callbacków,
+   `tecractl.py stats`) i `DDTEST.EXE`. Dalej program `d3dbench` (Direct3D 7) i pomiary
+   bazowe (oryginał, potem z `VertexBufEnable`=1).
 4. Dalej własny `DriverInit` ze strukturą G (tryb `new`).
    Oryginalne `.drv` i VxD zostają na razie bez zmian.
 5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom

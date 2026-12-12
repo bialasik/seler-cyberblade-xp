@@ -62,7 +62,46 @@ TEST_DIR = "C:\\TRIDTEST"
 
 UDP_HB = 0x42484454                    # "TDHB"
 UDP_EV = 0x56454454                    # "TDEV"
-EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT"}
+EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL"}
+HAL_MODES = {0: "-", 1: "orig", 2: "measure", 3: "new"}
+
+# Tabele callbacków (tools/tecra/tridev.h, TRIDEV_TAB_*): nazwa i pola od numeru 0
+# (numer pola = offset w strukturze DDI / 4).
+_D3D = (["dwSize", "ContextCreate", "ContextDestroy", "ContextDestroyAll", "SceneCapture",
+         "lpReserved10", "lpReserved11", "RenderState", "RenderPrimitive", "dwReserved",
+         "TextureCreate", "TextureDestroy", "TextureSwap", "TextureGetSurf"]
+        + ["lpReserved%d" % i for i in range(12, 22)] + ["GetState"])
+CB_TABLES = {
+    1: ("DD", ["dwSize", "dwFlags", "DestroyDriver", "CreateSurface", "SetColorKey", "SetMode",
+               "WaitForVerticalBlank", "CanCreateSurface", "CreatePalette", "GetScanLine",
+               "SetExclusiveMode", "FlipToGDISurface"]),
+    2: ("Surf", ["dwSize", "dwFlags", "DestroySurface", "Flip", "SetClipList", "Lock", "Unlock",
+                 "Blt", "SetColorKey", "AddAttachedSurface", "GetBltStatus", "GetFlipStatus",
+                 "UpdateOverlay", "SetOverlayPosition", "reserved4", "SetPalette"]),
+    3: ("Pal", ["dwSize", "dwFlags", "DestroyPalette", "SetEntries"]),
+    4: ("ExeBuf", ["dwSize", "dwFlags", "CanCreateExecuteBuffer", "CreateExecuteBuffer",
+                   "DestroyExecuteBuffer", "LockExecuteBuffer", "UnlockExecuteBuffer"]),
+    5: ("D3D", _D3D),
+    6: ("HalInfo", {0x68: "GetDriverInfo"}),
+    7: ("D3D3", ["dwSize", "dwFlags", "Clear2", "lpvReserved", "ValidateTextureStageState",
+                 "DrawPrimitives2"]),
+    8: ("Misc2", ["dwSize", "dwFlags", "Reserved", "CreateSurfaceEx", "GetDriverState",
+                  "DestroyDDLocal"]),
+    9: ("Misc", ["dwSize", "dwFlags", "GetAvailDriverMemory", "UpdateNonLocalHeap",
+                 "GetHeapAlignment", "GetSysmemBltStatus"]),
+    10: ("D3D2", ["dwSize", "dwFlags", "SetRenderTarget", "Clear", "DrawOnePrimitive",
+                  "DrawOneIndexedPrimitive", "DrawPrimitives"]),
+}
+
+
+def cb_name(cid):
+    tab, field = (cid >> 8) & 0xFF, cid & 0xFF
+    name, fields = CB_TABLES.get(tab, ("T%d" % tab, []))
+    try:
+        f = fields[field]
+    except (IndexError, KeyError):
+        f = "pole%d" % field
+    return "%s.%s" % (name, f)
 
 
 class AgentError(Exception):
@@ -347,6 +386,65 @@ def simple(cmd, *fields):
     return run
 
 
+STATS_BYTES = 16 * 4 + 64 * 32         # TRIDEV_STATS_BYTES
+
+
+def parse_stats(data):
+    hdr = struct.unpack_from("<16I", data, 0)
+    slots = []
+    for i in range(hdr[6]):
+        cid, orig, calls, errors, busy, mx, lo, hi = struct.unpack_from("<8I", data, 64 + 32 * i)
+        slots.append({"slot": i, "id": cid, "name": cb_name(cid), "orig": orig, "calls": calls,
+                      "errors": errors, "busy": busy, "max": mx, "cycles": (hi << 32) | lo})
+    return {"magic": hdr[0], "version": hdr[1], "head": hdr[3], "mode": hdr[4],
+            "inits": hdr[5], "nslots": hdr[6], "events": hdr[7], "slots": slots}
+
+
+def print_stats(st, mhz, show_all=False):
+    say("pośrednik: tryb %s, DriverInit x%d, opakowane funkcje %d, zdarzenia %s (zegar %d MHz)" % (
+        HAL_MODES.get(st["mode"], st["mode"]), st["inits"], st["nslots"],
+        "tak" if st["events"] else "nie", mhz))
+    rows = [x for x in st["slots"] if x["calls"] or show_all]
+    rows.sort(key=lambda x: -x["cycles"])
+    if not rows:
+        say("  (żadnych wywołań)")
+        return
+    say("  %-38s %9s %10s %9s %9s %7s %7s" % ("callback", "wywołania", "razem ms", "śr. µs",
+                                               "maks. µs", "błędy", "zajęty"))
+    for x in rows:
+        us = x["cycles"] / mhz if mhz else 0
+        say("  %-38s %9d %10.1f %9.1f %9.1f %7d %7d" % (
+            x["name"], x["calls"], us / 1000, us / x["calls"] if x["calls"] else 0,
+            x["max"] / mhz if mhz else 0, x["errors"], x["busy"]))
+
+
+def cmd_stats(conf, args):
+    sess = connect(conf, args)
+    mhz = int(sess.info().get("cpu_mhz", "0") or 0)
+    _, data = sess.call("STATS", 1 if args.reset else 0)
+    sess.close()
+    if len(data) < STATS_BYTES:
+        raise AgentError("STATS: za mało danych (%d B)" % len(data))
+    if args.save:
+        os.makedirs(RESULTS, exist_ok=True)
+        path = os.path.join(RESULTS, "stats-%s.bin" % datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        with open(path, "wb") as f:
+            f.write(struct.pack("<I", mhz) + data)
+        say("zapis: %s" % path)
+    print_stats(parse_stats(data), mhz, args.all)
+    if args.reset:
+        say("liczniki wyzerowane")
+    return 0
+
+
+def cmd_hal_events(conf, args):
+    sess = connect(conf, args)
+    sess.call("HALEVENTS", 1 if args.state == "on" else 0)
+    say("zdarzenia CALL: %s" % ("włączone" if args.state == "on" else "wyłączone"))
+    sess.close()
+    return 0
+
+
 def cmd_stream(conf, args):
     sess = connect(conf, args)
     sess.call("STREAM", 1 if args.state == "on" else 0)
@@ -516,6 +614,9 @@ def cmd_update_agent(conf, args):
     sess.call("PUT", new, data=data, timeout=120)
     sess.call("REPLACE", TEST_DIR + "\\TAGENT.EXE", new)
     say("wgrano %s (%d B), podmiana przy starcie" % (new, len(data)))
+    if args.no_reboot:
+        sess.close()
+        return 0
     sess = do_reboot(conf, args, sess)
     h, _ = remote_sha(sess, TEST_DIR + "\\TAGENT.EXE")
     sess.close()
@@ -591,8 +692,12 @@ def cmd_watch(conf, args):
                 if args.verbose:
                     for i in range(n):
                         seq, typ, lo, hi, a, b, c, d = struct.unpack_from("<8I", data, 16 + 32 * i)
-                        say("  #%d %s tsc=%d a=%08x b=%08x c=%08x d=%08x" % (
-                            seq - 1, EV_TYPES.get(typ, typ), (hi << 32) | lo, a, b, c, d))
+                        if typ == 6:
+                            say("  #%d CALL %s wynik %d, %d cykli, c=%08x d=%08x" % (
+                                seq - 1, cb_name(a & 0xFFFF), a >> 16, b, c, d))
+                        else:
+                            say("  #%d %s tsc=%d a=%08x b=%08x c=%08x d=%08x" % (
+                                seq - 1, EV_TYPES.get(typ, typ), (hi << 32) | lo, a, b, c, d))
     except KeyboardInterrupt:
         pass
     out.close()
@@ -714,6 +819,12 @@ def main(argv):
     s.add_argument("mode", choices=["orig", "measure", "new"])
     s = sub.add_parser("mark", help="ustaw (1) albo usuń (0) znacznik RUNNING")
     s.add_argument("state", choices=["0", "1"])
+    s = sub.add_parser("stats", help="liczniki callbacków pośrednika w trybie measure")
+    s.add_argument("--reset", action="store_true", help="po odczycie wyzeruj liczniki")
+    s.add_argument("--all", action="store_true", help="także funkcje bez wywołań")
+    s.add_argument("--save", action="store_true", help="zapisz surowe dane w work/results/")
+    s = sub.add_parser("hal-events", help="zdarzenie CALL przy każdym wywołaniu callbacku")
+    s.add_argument("state", choices=["on", "off"])
     s = sub.add_parser("stream", help="włącz albo wyłącz wysyłanie zdarzeń")
     s.add_argument("state", choices=["on", "off"])
     s = sub.add_parser("reboot")
@@ -725,6 +836,7 @@ def main(argv):
     s.add_argument("--no-reboot", action="store_true")
     s = sub.add_parser("update-agent", help="podmień agenta na Tecrze i zrestartuj")
     s.add_argument("--exe", default=AGENT_EXE)
+    s.add_argument("--no-reboot", action="store_true")
     s = sub.add_parser("restore-orig", help="przywróć oryginalny TRID9910.DLL i zrestartuj")
     s.add_argument("--no-reboot", action="store_true")
     s = sub.add_parser("watch", help="nasłuch pulsu i zdarzeń po UDP")
@@ -744,7 +856,7 @@ def main(argv):
         "ls": cmd_ls, "put": cmd_put, "get": cmd_get,
         "rm": simple("DEL", "remote"), "mkdir": simple("MKDIR", "remote"),
         "cp": simple("COPY", "src", "dst"), "replace": simple("REPLACE", "dst", "src"),
-        "run": cmd_run, "hal-mode": simple("HALMODE", "mode"), "mark": simple("MARK", "state"),
+        "run": cmd_run, "stats": cmd_stats, "hal-events": cmd_hal_events, "hal-mode": simple("HALMODE", "mode"), "mark": simple("MARK", "state"),
         "stream": cmd_stream, "reboot": cmd_reboot, "setup-orig": cmd_setup_orig,
         "deploy-hal": cmd_deploy_hal, "update-agent": cmd_update_agent, "restore-orig": cmd_restore_orig, "watch": cmd_watch,
     }

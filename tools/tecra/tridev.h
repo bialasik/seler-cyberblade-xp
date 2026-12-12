@@ -1,11 +1,16 @@
 /*
- * Pierścień zdarzeń HAL-a w pamięci współdzielonej (docs/05-testy-na-tecrze.md).
+ * Pamięć współdzielona HAL-a: liczniki callbacków i pierścień zdarzeń
+ * (docs/05-testy-na-tecrze.md).
  *
- * Tworzy go agent (tools/tecra/agent) jako nazwane odwzorowanie pliku stronicowania
- * o nazwie TRIDEV_NAME; w Windows 9x leży ono we wspólnym obszarze, więc HAL widzi je
- * w każdym procesie. HAL tylko dopisuje rekordy, agent je czyta i wysyła po UDP.
+ * Nazwane odwzorowanie pliku stronicowania TRIDEV_NAME. Tworzy je ten, kto pierwszy
+ * zdąży: agent (tools/tecra/agent) albo pośrednik HAL-a (hal/). W Windows 9x leży we
+ * wspólnym obszarze, więc HAL widzi je w każdym procesie pod tym samym adresem.
+ * Kto zastanie pusty blok (brak magic), wypełnia nagłówek.
  *
- * Zapis (HAL): numer = atomowe head++ (LOCK XADD), rekord w rec[numer % TRIDEV_COUNT],
+ * Liczniki: slot i opisuje jedną opakowaną funkcję oryginału (id, adres). HAL dodaje
+ * atomowo liczbę wywołań, sumę i maksimum cykli; agent może je wyzerować (STATS z resetem).
+ *
+ * Pierścień: numer = atomowe head++ (LOCK XADD), rekord w rec[numer % TRIDEV_COUNT],
  * na końcu rec.seq = numer + 1, co zatwierdza rekord. Czytelnik bierze rekordy po kolei
  * i czeka, aż seq się zgodzi; gdy zostanie w tyle o więcej niż TRIDEV_COUNT, liczy
  * brakujące jako zgubione.
@@ -17,8 +22,9 @@
 
 #define TRIDEV_NAME    "TridHalEvents"
 #define TRIDEV_MAGIC   0x56454454u      /* "TDEV" */
-#define TRIDEV_VERSION 1u
+#define TRIDEV_VERSION 2u
 #define TRIDEV_COUNT   4096u            /* potęga dwójki */
+#define TRIDEV_SLOTS   64u
 
 typedef struct TRIDEV_REC {
     unsigned int seq;                   /* numer zdarzenia + 1, zapisywany na końcu */
@@ -27,19 +33,63 @@ typedef struct TRIDEV_REC {
     unsigned int a, b, c, d;            /* znaczenie zależy od typu */
 } TRIDEV_REC;                           /* 32 B */
 
+typedef struct TRIDEV_STAT {
+    unsigned int id;                    /* TRIDEV_ID(tabela, pole); 0 = wolny slot */
+    unsigned int orig;                  /* adres opakowanej funkcji oryginału */
+    volatile unsigned int calls;
+    volatile unsigned int errors;       /* ddRVal != DD_OK (gdy znamy pole ddRVal) */
+    volatile unsigned int busy;         /* ddRVal == DDERR_WASSTILLDRAWING */
+    volatile unsigned int max;          /* najdłuższe wywołanie, cykle (nasycone do 2^32-1) */
+    volatile unsigned int cyc_lo, cyc_hi; /* suma cykli */
+} TRIDEV_STAT;                          /* 32 B */
+
 typedef struct TRIDEV_RING {
     unsigned int magic, version, count;
-    volatile unsigned int head;         /* liczba przydzielonych numerów */
-    unsigned int reserved[12];
-    TRIDEV_REC rec[TRIDEV_COUNT];
+    volatile unsigned int head;         /* liczba przydzielonych numerów zdarzeń */
+    volatile unsigned int hal_mode;     /* tryb pośrednika: TRIDEV_MODE_* */
+    volatile unsigned int hal_inits;    /* liczba wywołań DriverInit */
+    volatile unsigned int hal_slots;    /* zajęte sloty liczników */
+    volatile unsigned int events;       /* != 0: zdarzenie TRIDEV_T_CALL przy każdym wywołaniu */
+    unsigned int reserved[8];
+    TRIDEV_STAT stat[TRIDEV_SLOTS];     /* od offsetu 0x40 */
+    TRIDEV_REC rec[TRIDEV_COUNT];       /* od offsetu 0x840 */
 } TRIDEV_RING;
 
-/* Typy zdarzeń. Znaczenie a..d ustali HAL; tu tylko to, co już wiadomo. */
+#define TRIDEV_STATS_BYTES  (16u * 4u + TRIDEV_SLOTS * 32u)   /* nagłówek + liczniki */
+
+#define TRIDEV_MODE_NONE    0u          /* pośrednik jeszcze nie ruszył */
+#define TRIDEV_MODE_ORIG    1u
+#define TRIDEV_MODE_MEASURE 2u
+#define TRIDEV_MODE_NEW     3u
+
+/* Identyfikator opakowanej funkcji: tabela << 8 | numer pola (offset w strukturze / 4). */
+#define TRIDEV_ID(tab, field) (((tab) << 8) | (field))
+#define TRIDEV_TAB_DD         1u        /* DDHAL_DDCALLBACKS */
+#define TRIDEV_TAB_SURF       2u        /* DDHAL_DDSURFACECALLBACKS */
+#define TRIDEV_TAB_PAL        3u        /* DDHAL_DDPALETTECALLBACKS */
+#define TRIDEV_TAB_EXEBUF     4u        /* DDHAL_DDEXEBUFCALLBACKS */
+#define TRIDEV_TAB_D3D        5u        /* D3DHAL_CALLBACKS */
+#define TRIDEV_TAB_HALINFO    6u        /* DDHALINFO; pole 0x68 = GetDriverInfo */
+#define TRIDEV_TAB_D3D3       7u        /* D3DHAL_CALLBACKS3 (z GetDriverInfo) */
+#define TRIDEV_TAB_MISC2      8u        /* DDHAL_DDMISCELLANEOUS2CALLBACKS */
+#define TRIDEV_TAB_MISC       9u        /* DDHAL_DDMISCELLANEOUSCALLBACKS */
+#define TRIDEV_TAB_D3D2       10u       /* D3DHAL_CALLBACKS2 */
+#define TRIDEV_TAB_COLORCTL   11u       /* DDHAL_DDCOLORCONTROLCALLBACKS */
+#define TRIDEV_TAB_KERNEL     12u       /* DDHAL_DDKERNELCALLBACKS */
+#define TRIDEV_TAB_VIDEOPORT  13u       /* DDHAL_DDVIDEOPORTCALLBACKS */
+#define TRIDEV_TAB_MOTIONCOMP 14u       /* DDHAL_DDMOTIONCOMPCALLBACKS */
+
+/* Typy zdarzeń. */
 #define TRIDEV_T_MARK       1u          /* znacznik z programu testowego: a = numer */
-#define TRIDEV_T_DRIVERINIT 2u          /* a = kontekst 16:16, b = wynik, c = tryb HAL-a */
-#define TRIDEV_T_ENTER      3u          /* wejście do callbacku: a = identyfikator */
-#define TRIDEV_T_LEAVE      4u          /* wyjście: a = identyfikator, b = wynik */
+#define TRIDEV_T_DRIVERINIT 2u          /* a = kontekst 16:16, b = wynik, c = tryb, d = opakowane funkcje */
+#define TRIDEV_T_ENTER      3u          /* zarezerwowane */
+#define TRIDEV_T_LEAVE      4u          /* zarezerwowane */
 #define TRIDEV_T_TIMEOUT    5u          /* przekroczony limit czekania: a = 0x2120, b = 0x2370, c = 0x2800 */
+#define TRIDEV_T_CALL       6u          /* wywołanie callbacku; tsc = początek;
+                                           a = id | wynik << 16, b = cykle,
+                                           c, d: DrawPrimitives2 dwCommandLength, dwVertexLength;
+                                           Lock, Blt, Flip: dwFlags, ddRVal;
+                                           pozostałe: 0, ddRVal (0, gdy nieznane) */
 
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total

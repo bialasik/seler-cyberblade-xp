@@ -17,7 +17,8 @@ BASE    ?= 0xB0400000
 # Bez CRT: -ffreestanding, -nostdlib, własne memcpy/memset w crt.c.
 CFLAGS  := -std=gnu99 -O2 -Wall -Wextra -march=pentium2 -mtune=pentium3 \
            -ffreestanding -fno-tree-loop-distribute-patterns -fno-stack-protector \
-           -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident -fno-common
+           -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident -fno-common \
+           -I../tools/tecra
 LDFLAGS := -shared -nostdlib -s \
            -Wl,--entry,_DllMain@12 \
            -Wl,--image-base,$(BASE) \
@@ -29,12 +30,12 @@ LDFLAGS := -shared -nostdlib -s \
            -Wl,--exclude-all-symbols
 LIBS    := -lkernel32 -luser32 -lgcc
 
-OBJS    := build/proxy.o build/crt.o
+OBJS    := build/proxy.o build/measure.o build/crt.o
 DLL     := build/trid9910.dll
 
 all: $(DLL) check
 
-build/%.o: %.c | build
+build/%.o: %.c measure.h ../tools/tecra/tridev.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(DLL): $(OBJS) trid9910.def

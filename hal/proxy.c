@@ -2,8 +2,12 @@
  * Nowy trid9910.dll, etap 1: pośrednik (proxy) HAL-a DirectDraw/Direct3D.
  *
  * Ładuje oryginalny HAL zapisany pod nazwą tri9910o.dll i przekazuje mu DriverInit.
- * Sprawdza łańcuch budowania na Windows 98 i jest punktem zaczepienia dla pomiarów
- * (opakowywanie callbacków przyjdzie później). Kod własny, bez kodu Tridenta.
+ * Tryb z C:\TRIDTEST\HAL.INI ([hal] mode=, ustawia go agent), czytany raz, przy
+ * pierwszym DriverInit; zmiana wymaga restartu (HAL zostaje w DDHELP.EXE):
+ *   orig     tylko przekazuje wywołania (domyślny);
+ *   measure  po DriverInit opakowuje callbacki oryginału i mierzy je (measure.c);
+ *   new      nasz HAL; jeszcze go nie ma, więc działa jak orig.
+ * Kod własny, bez kodu Tridenta.
  *
  * Interfejs (docs/03-analiza-sterownika-win98.md): DirectDraw dostaje od trid9910.drv
  * strukturę DD32BITDRIVERDATA z nazwą DLL, punktem wejścia "DriverInit" i kontekstem,
@@ -12,23 +16,28 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "measure.h"
 
 #define ORIGINAL_HAL "tri9910o.dll"
 #define LOG_FILE "C:\\TRIDHAL.LOG"
+#define MODE_FILE "C:\\TRIDTEST\\HAL.INI"
 
 typedef DWORD (WINAPI *DRIVERINIT)(DWORD);
 
 static HMODULE original;
 static DRIVERINIT original_init;
+static DWORD mode;                          /* TRIDEV_MODE_*; 0 = jeszcze nie czytany */
+
+static const char *const mode_names[] = { "?", "orig", "measure", "new" };
 
 /* Dopisuje linię do C:\TRIDHAL.LOG i do debuggera (DebugView, WDEB386). */
-static void log_line(const char *fmt, DWORD a, DWORD b)
+static void log_line(const char *fmt, DWORD a, DWORD b, DWORD c, DWORD d)
 {
     char buf[256];
     DWORD n, written;
     HANDLE h;
 
-    n = (DWORD)wsprintfA(buf, fmt, a, b);
+    n = (DWORD)wsprintfA(buf, fmt, a, b, c, d);
     OutputDebugStringA(buf);
     h = CreateFileA(LOG_FILE, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
                     FILE_ATTRIBUTE_NORMAL, NULL);
@@ -39,10 +48,26 @@ static void log_line(const char *fmt, DWORD a, DWORD b)
     CloseHandle(h);
 }
 
+static DWORD read_mode(void)
+{
+    char m[16];
+
+    GetPrivateProfileStringA("hal", "mode", "orig", m, sizeof m, MODE_FILE);
+    if (!lstrcmpiA(m, "measure"))
+        return TRIDEV_MODE_MEASURE;
+    if (!lstrcmpiA(m, "new"))
+        log_line("trid9910 proxy: tryb new jeszcze nie istnieje, pracuje jako orig\r\n", 0, 0, 0, 0);
+    return TRIDEV_MODE_ORIG;
+}
+
 DWORD WINAPI DriverInit(DWORD context)
 {
     DWORD result;
+    int patched = 0;
+    TRIDEV_RING *ring;
 
+    if (!mode)
+        mode = read_mode();
     if (!original_init) {
         original = LoadLibraryA(ORIGINAL_HAL);
         if (original)
@@ -50,11 +75,20 @@ DWORD WINAPI DriverInit(DWORD context)
     }
     if (!original_init) {
         log_line("trid9910 proxy: brak " ORIGINAL_HAL " (modul %08lx, blad %lu)\r\n",
-                 (DWORD)original, GetLastError());
+                 (DWORD)original, GetLastError(), 0, 0);
         return 0;
     }
     result = original_init(context);
-    log_line("trid9910 proxy: DriverInit(%08lx) = %08lx\r\n", context, result);
+    if (result && mode == TRIDEV_MODE_MEASURE)
+        patched = measure_patch(original, context);
+    ring = measure_ring();
+    if (ring) {
+        ring->hal_mode = mode;
+        __atomic_add_fetch(&ring->hal_inits, 1, __ATOMIC_RELAXED);
+    }
+    measure_event(TRIDEV_T_DRIVERINIT, context, result, mode, (DWORD)patched);
+    log_line("trid9910 proxy: DriverInit(%08lx) = %08lx, tryb %s, opakowane %d\r\n",
+             context, result, (DWORD)mode_names[mode], (DWORD)patched);
     return result;
 }
 

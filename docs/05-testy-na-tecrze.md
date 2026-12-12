@@ -13,10 +13,11 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 | Element | Gdzie | Rola |
 | --- | --- | --- |
 | `tecractl.py` | Mac, `tools/tecra/` | Python, tylko biblioteka standardowa. Każde wywołanie otwiera port TCP, czeka na agenta i wykonuje polecenie; `watch` odbiera puls i zdarzenia po UDP i zapisuje je do `work/results/`. Protokół opisuje nagłówek skryptu |
-| `TAGENT.EXE` | Tecra, `C:\TRIDTEST\`, źródła w `tools/tecra/agent/` | C, MinGW, Win32 i Winsock 1.1, bez CRT. Startuje z systemem, łączy się z Makiem i wykonuje zadania: wyślij plik, pobierz plik, uruchom program z limitem czasu, ustaw tryb HAL-a, podmień plik przy starcie, restart. Tworzy pierścień zdarzeń (`tools/tecra/tridev.h`) |
+| `TAGENT.EXE` | Tecra, `C:\TRIDTEST\`, źródła w `tools/tecra/agent/` | C, MinGW, Win32 i Winsock 1.1, bez CRT. Startuje z systemem, łączy się z Makiem i wykonuje zadania: wyślij plik, pobierz plik, uruchom program z limitem czasu, ustaw tryb HAL-a, podmień plik przy starcie, restart. Tworzy pamięć współdzieloną z licznikami i pierścieniem zdarzeń (`tools/tecra/tridev.h`); `STATS` oddaje liczniki pośrednika, `HALEVENTS` włącza zdarzenia z każdego callbacku |
 | `fakeagent.py` | Mac, `tools/tecra/` | atrapa agenta w Pythonie do sprawdzania `tecractl.py` bez laptopa |
-| HAL | `hal/` | w `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; zapisuje zdarzenia do bufora w pamięci współdzielonej, który czyta agent |
-| `d3dbench.exe` | Tecra, źródła w `tests/` | własny program testowy pod DirectX 7: sceny, czasy, zrzuty ekranu. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
+| HAL | `hal/` | przy pierwszym `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; w trybie `measure` liczy czas callbacków oryginału w pamięci współdzielonej, którą czyta agent |
+| `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus` na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
+| `d3dbench.exe` | Tecra, źródła w `tools/tecra/bench/` | (później) własny program testowy pod DirectX 7: sceny, czasy, zrzuty ekranu. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
 
 Agent łączy się z Makiem, a nie odwrotnie. Na Tecrze nie trzeba nic otwierać, po restarcie agent sam wraca, a decyzje podejmuje Mac.
 
@@ -24,13 +25,23 @@ Nie korzystamy z udziałów sieciowych. Windows 98 zna tylko SMB1, a wbudowane u
 
 ### Tryby HAL-a
 
-Jeden plik `trid9910.dll`, tryb wybierany przy każdym `DriverInit`:
+Jeden plik `trid9910.dll`. Tryb (`[hal] mode=` w `C:\TRIDTEST\HAL.INI`, ustawia go `tecractl.py hal-mode`) pośrednik czyta raz, przy pierwszym `DriverInit`. HAL zostaje potem załadowany w `DDHELP.EXE` do końca sesji, więc zmiana trybu wymaga restartu.
 
 | Tryb | Działanie |
 | --- | --- |
-| `orig` (domyślny, także gdy brak pliku) | przekazuje wszystko oryginałowi (`tri9910o.dll`), jak obecny pośrednik |
-| `measure` | oryginał, ale callbacki (DrawPrimitives2, Blt, Lock, Unlock, Flip, Clear) są owinięte pomiarem czasu, a zdarzenia trafiają do bufora; opcjonalnie zrzut list komend z bufora AGP |
-| `new` | własna implementacja (później) |
+| `orig` (domyślny, także gdy brak pliku) | przekazuje wszystko oryginałowi (`tri9910o.dll`) |
+| `measure` | oryginał, ale każdy jego callback jest opakowany pomiarem czasu (podrozdział niżej); później może dojść zrzut list komend z bufora AGP |
+| `new` | własna implementacja (później); na razie działa jak `orig` i zapisuje to w logu |
+
+### Tryb `measure`
+
+Zaraz po oryginalnym `DriverInit` pośrednik (`hal/measure.c`) przechodzi po tabelach callbacków, na które wskazuje `DDHALINFO` w danych DirectDraw (P, adres 16:16 w G+0x72; `DDHALINFO` pod P + 0x18 i P + 0x1E4): `DDHAL_DDCALLBACKS`, `DDHAL_DDSURFACECALLBACKS`, `DDHAL_DDPALETTECALLBACKS`, `DDHAL_DDEXEBUFCALLBACKS`, `D3DHAL_CALLBACKS` i pole `GetDriverInfo`. Każdy wskaźnik do sekcji kodu oryginału zamienia na opakowanie z własnym numerem slotu (64 sloty, ten sam adres oryginału = ten sam slot). Tabele, które oryginał oddaje dopiero przez `GetDriverInfo` (`D3DCallbacks3` z `DrawPrimitives2`, `D3DCallbacks2`, `MiscellaneousCallbacks`, `Miscellaneous2Callbacks`), podmienia opakowanie `GetDriverInfo` po powrocie z oryginału. Podmiana dotyczy wyłącznie tabel samych callbacków: oryginał nie ma sekcji stałych, więc np. wskaźnik do tablicy trybów w `DDHALINFO` też wskazuje do sekcji kodu i nie wolno go ruszać. Drugie `DriverInit` (przychodzi dwa razy) od nowa wypełnia tabele w P, więc podmiana powtarza się przy każdym.
+
+Opakowanie mierzy czas wywołania RDTSC i dodaje atomowo do licznika w pamięci współdzielonej: liczbę wywołań, sumę i maksimum cykli, liczbę błędów (`ddRVal` ≠ `DD_OK`, dla callbacków o znanym układzie danych) i osobno `DDERR_WASSTILLDRAWING`. Gdy agent włączy zdarzenia (`tecractl.py hal-events on`), każde wywołanie dopisuje też rekord `TRIDEV_T_CALL` (`tools/tecra/tridev.h`); przy `DrawPrimitives2` z długością bufora komend i liczbą wierzchołków, przy Lock, Blt i Flip z flagami i `ddRVal`. Pierścień ma 4096 rekordów, więc przy gęstych wywołaniach zdarzenia się gubią; liczniki nie.
+
+Odczyt: `tecractl.py stats` (tabela: wywołania, czas razem, średni i maksymalny w µs według zmierzonej częstotliwości procesora, błędy), `--reset` zeruje liczniki po odczycie, `--save` zapisuje surowe dane w `work/results/`. Typowy przebieg: `stats --reset`, program testowy, `stats --save`.
+
+Licznik cykli stoi, gdy procesor śpi, więc callback, który czekałby przez `Sleep`, wyjdzie za krótki. Oryginał czeka na układ aktywnym odpytywaniem (`docs/03`), więc dla niego pomiar jest wiarygodny (prawdopodobne).
 
 HAL nigdy nie woła Winsocka ani nie pisze do plików w trakcie callbacków. Callbacki mogą być wołane pod Win16Mutex i muszą być krótkie. Zdarzenia idą do pierścienia w sekcji współdzielonej, a wysyła je agent, który jest osobnym procesem.
 
@@ -91,6 +102,24 @@ Program testowy robi zrzut każdej sceny do BMP przez GDI (BitBlt z kontekstu ek
 - Pierwsze użycie DirectDraw (`dxdiag /t`): `DriverInit` przyszło **dwa razy** z tym samym kontekstem `0x0377:0x67F6` i zwróciło za każdym razem `0x803119D0`. Oba moduły siedzą w `DDHELP.EXE`: oryginał pod 0xB00B0000, pośrednik pod 0xB0400000 (pewne). Raportu `DXDIAG.TXT` nie ma, choć program zakończył się kodem 0 po 2,4 s (do sprawdzenia).
 - **Na Tecrze jest inny sterownik niż analizowany w `docs/03`.** Aktywny wpis `Display\0001`: „Trident Blade XP /ICD”, 6.50.6077-020 z 15.11.2001 (`TriddtICD.inf`, pliki w wersji 4.12.01.2319, `MatchingDeviceId` `PCI\VEN_1023&DEV_9910&SUBSYS_99101023`). Ma OpenGL ICD (`TRIDICDF.DLL`, klucz `OpenGLdrivers`). `VGARTD.VXD` jest identyczny z pakietem Toshiby, a `TRID9910.DLL`, `TRID9910.DRV` i `TVDD9910.VXD` są inne (HAL ma 527 360 B zamiast 415 232 B). Kontekst `0x67F6` wskazuje, że struktura G leży w DGROUP pod innym offsetem niż 0x652A z wersji 6.50.6046 (prawdopodobne). Ten sterownik był zainstalowany na siłę: jego INF pasuje do `SUBSYS_99101023`, a karta Tecry podaje `PCI\VEN_1023&DEV_9910&SUBSYS_00011179&REV_63` (pewne, z `HKLM\Enum\PCI`). Zastąpiłem go sterownikiem Toshiby, zob. „Zmiana sterownika”.
 - Restart przy stałym adresie wciąż trwa długo i nierówno. Agent startuje około 19 s po starcie Windows, ale jego połączenia nie dostają odpowiedzi, a pulsy UDP nie docierają do Maca, aż do 77 s, 288 s albo 462 s od startu Windows (trzy restarty); w czwartym agent połączył się już 22 s po starcie (cały restart 38 s). `tecractl.py reboot` mierzy teraz ping: w restarcie z wynikiem 77 s Tecra zaczęła odpowiadać na ping 2 s przed połączeniem agenta. Przyczyna leży więc w sieci, nie w agencie (pewne). Mac jest w sieci przez Wi-Fi, Tecra przez kabel. Hipoteza: Tecra długo nie może ustalić adresu sprzętowego Maca, bo jej rozgłoszeniowe zapytania ARP giną po drodze do Wi-Fi (prawdopodobne; rozstrzygnie stały wpis ARP na Tecrze albo Mac na kablu).
+
+## Pierwsze pomiary: `DDTEST` (12.12.2026)
+
+Sterownik Toshiby, 1024×768 w 16 bpp, procesor 847 MHz, powierzchnie 256×256 w pamięci karty, czasy na operację po stronie aplikacji (`QueryPerformanceCounter`, mediany jeszcze nie liczone, po jednym przebiegu):
+
+| Test | pośrednik `orig` | pośrednik `measure` |
+| --- | --- | --- |
+| Blt wypełnienie | 161,8 µs | 162,4 µs |
+| Blt kopia | 496,5 µs | 497,2 µs |
+| Lock + Unlock | 16,5 µs | 17,2 µs |
+| Blt wypełnienie + Lock | 178,6 µs | 179,2 µs |
+| `GetBltStatus` | 0,3 µs | 0,6 µs |
+
+- Narzut opakowania to ok. 0,3 µs na wywołanie (pewne dla tych pomiarów).
+- Liczniki `measure`: 2500 wywołań Blt trwało w HAL-u razem 735 ms przy ok. 740 ms w aplikacji, średnio 294 µs, najdłuższe 820 µs. Blt czeka więc na koniec własnej pracy; dlatego wypełnienie + Lock to dokładnie suma obu (pewne).
+- Lock: 1002 wywołania, średnio 15,2 µs w HAL-u, zawsze z wynikiem `DDHAL_DRIVER_NOTHANDLED` (zdarzenia `CALL`). Oryginał nic nie liczy, tylko czeka na bezczynność układu, a adres powierzchni wylicza DirectDraw (pewne). Unlock i `GetBltStatus` po ok. 0,1 µs.
+- `GetDriverInfo`: 16 wywołań, 3 z błędem, czyli GUID-y, których oryginał nie zna (oczekiwane). Opakowane funkcje: 17 przy `DriverInit`, 7 z `GetDriverInfo`.
+- Zdarzenia `CALL` przy ok. 5500 wywołaniach w 0,9 s doszły wszystkie, bez strat; znaczniki `DDTEST` są na swoich miejscach.
 
 ## Zmiana sterownika
 

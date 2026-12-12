@@ -21,7 +21,7 @@
 #include <tlhelp32.h>
 #include "../tridev.h"
 
-#define AGENT_VERSION 3
+#define AGENT_VERSION 4
 #define PROTO_VERSION 1
 #define DIR_TEST      "C:\\TRIDTEST"
 #define EXE_NAME      "TAGENT.EXE"
@@ -330,8 +330,34 @@ static void ring_open(void)
         g_ring->head = 0;
         g_ring->magic = TRIDEV_MAGIC;
     }
+    if (g_ring->version != TRIDEV_VERSION || g_ring->count != TRIDEV_COUNT) {
+        log_msg("pierscien: inna wersja (%lu), nie uzywam", (DWORD)g_ring->version);
+        g_ring = NULL;
+        return;
+    }
     g_next = g_ring->head;
     log_msg("pierscien %s pod %08lx, head %lu", TRIDEV_NAME, (DWORD)g_ring, (DWORD)g_next);
+}
+
+/* STATS reset: nagłówek i liczniki pośrednika (TRIDEV_STATS_BYTES), potem opcjonalnie zerowanie.
+ * Zerowanie nie jest atomowe względem HAL-a: wywołanie trwające w tej chwili może się
+ * policzyć połowicznie, co przy pomiarach rzędu sekund nie ma znaczenia. */
+static int cmd_stats(SOCKET s, DWORD reset)
+{
+    HDR h;
+    int r;
+    DWORD i;
+
+    if (!g_ring)
+        return send_err(s, "STATS: brak pierscienia", 0);
+    hdr_begin(&h, "OK");
+    r = send_msg(s, &h, g_ring, TRIDEV_STATS_BYTES);
+    if (reset)
+        for (i = 0; i < TRIDEV_SLOTS; i++) {
+            TRIDEV_STAT *st = &g_ring->stat[i];
+            st->calls = st->errors = st->busy = st->max = st->cyc_lo = st->cyc_hi = 0;
+        }
+    return r;
 }
 
 static void udp_send(const void *p, int n)
@@ -718,6 +744,10 @@ static void cmd_info(SOCKET s)
         tx(&t, "disk_free_kb=%lu\n", (DWORD)(((unsigned long long)spc * bps * fc) >> 10));
     tx(&t, "ring=%s\nring_head=%lu\nstream=%d\nlost_total=%lu\n", g_ring ? "ok" : "brak",
        g_ring ? (DWORD)g_ring->head : 0, g_stream, (DWORD)(g_lost_total + g_lost));
+    if (g_ring)
+        tx(&t, "hal_mode=%lu\nhal_inits=%lu\nhal_slots=%lu\nhal_events=%lu\n",
+           (DWORD)g_ring->hal_mode, (DWORD)g_ring->hal_inits, (DWORD)g_ring->hal_slots,
+           (DWORD)g_ring->events);
     hal_modules(&t);
     hdr_begin(&h, "OK");
     send_msg(s, &h, buf, (unsigned)t.n);
@@ -1037,6 +1067,15 @@ static int session(SOCKET s)
         } else if (!lstrcmpiA(cmd, "HALMODE") && nt == 2) {
             set_hal_mode(tok[1]);
             ok = send_ok(s) == 0;
+        } else if (!lstrcmpiA(cmd, "STATS") && nt == 2) {
+            ok = cmd_stats(s, parse_u(tok[1], NULL)) == 0;
+        } else if (!lstrcmpiA(cmd, "HALEVENTS") && nt == 2) {
+            if (g_ring) {
+                g_ring->events = parse_u(tok[1], NULL);
+                ok = send_ok(s) == 0;
+            } else {
+                ok = send_err(s, "HALEVENTS: brak pierscienia", 0) == 0;
+            }
         } else if (!lstrcmpiA(cmd, "STREAM") && nt == 2) {
             g_stream = parse_u(tok[1], NULL) != 0;
             ok = send_ok(s) == 0;
