@@ -6,7 +6,9 @@
  * pierwszym DriverInit; zmiana wymaga restartu (HAL zostaje w DDHELP.EXE):
  *   orig     tylko przekazuje wywołania (domyślny);
  *   measure  po DriverInit opakowuje callbacki oryginału i mierzy je (measure.c);
- *   new      nasz HAL; jeszcze go nie ma, więc działa jak orig.
+ *   new      jak measure, ale wybrane callbacki obsługuje nasz kod (newhal.c, docs/06);
+ *            sekcja [new] w HAL.INI włącza grupy podmian; gdy oryginał jest w innej
+ *            wersji niż opisana, pośrednik pracuje jak measure.
  * Kod własny, bez kodu Tridenta.
  *
  * Interfejs (docs/03-analiza-sterownika-win98.md): DirectDraw dostaje od trid9910.drv
@@ -17,6 +19,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "measure.h"
+#include "newhal.h"
 
 #define ORIGINAL_HAL "tri9910o.dll"
 #define LOG_FILE "C:\\TRIDHAL.LOG"
@@ -56,7 +59,7 @@ static DWORD read_mode(void)
     if (!lstrcmpiA(m, "measure"))
         return TRIDEV_MODE_MEASURE;
     if (!lstrcmpiA(m, "new"))
-        log_line("trid9910 proxy: tryb new jeszcze nie istnieje, pracuje jako orig\r\n", 0, 0, 0, 0);
+        return TRIDEV_MODE_NEW;
     return TRIDEV_MODE_ORIG;
 }
 
@@ -79,7 +82,15 @@ DWORD WINAPI DriverInit(DWORD context)
         return 0;
     }
     result = original_init(context);
-    if (result && mode == TRIDEV_MODE_MEASURE)
+    if (result && mode == TRIDEV_MODE_NEW) {
+        int e = new_init(original, hal_mapsl(context));
+        if (e < 0) {
+            log_line("trid9910 proxy: tryb new niedostepny (%ld), pracuje jako measure\r\n",
+                     (DWORD)e, 0, 0, 0);
+            mode = TRIDEV_MODE_MEASURE;
+        }
+    }
+    if (result && mode != TRIDEV_MODE_ORIG)
         patched = measure_patch(original, context);
     ring = measure_ring();
     if (ring) {

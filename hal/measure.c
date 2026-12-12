@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include "tridev.h"
 #include "measure.h"
+#include "newhal.h"
 
 #define A(x, v) _Static_assert((x) == (v), #x)
 A(sizeof(DDHALINFO), 0x1CC);
@@ -40,12 +41,11 @@ A(TRIDEV_STATS_BYTES, 0x840);
 #define P_HALINFO(p, k) ((DDHALINFO *)((BYTE *)(p) + (k) * 0x1CC + 0x18))
 #define G_P16           0x72                /* G: wskaźnik 16:16 na P */
 
-typedef DWORD (WINAPI *CB1)(void *);
-
 enum { K_PLAIN, K_GDI, K_DP2, K_LOCK, K_BLT, K_FLIP };
 
 typedef struct SLOT {
     CB1 fn;                                 /* funkcja oryginału */
+    IMPL impl;                              /* tryb new: nasza funkcja albo NULL */
     DWORD id;                               /* TRIDEV_ID */
     short rval;                             /* offset ddRVal w danych wywołania albo -1 */
     short flags;                            /* offset dwFlags albo -1 */
@@ -62,8 +62,10 @@ static HANDLE g_map;
 static DWORD g_text_lo, g_text_hi;          /* zakres kodu oryginału */
 static BYTE *g_G;                           /* G (struktura sterownika) jako adres płaski */
 
+#define G_FB      0x20                      /* adres liniowy framebuffera */
 #define G_FLAGS56 0x56                      /* bit 0: Windows w tle, bit 10: VGA u DOS-a */
 #define G_MMIO    0x4C                      /* adres liniowy MMIO */
+#define G_AGP     0x10D                     /* adres liniowy początku obszaru AGP */
 
 static inline unsigned long long rdtsc(void)
 {
@@ -165,7 +167,7 @@ static DWORD slot_call(unsigned i, void *data)
     if (regs)
         regs_event(s->id, 0);
     t0 = rdtsc();
-    r = s->fn(data);
+    r = s->impl ? s->impl(data, s->fn) : s->fn(data);
     dt = rdtsc() - t0;
     if (regs)
         regs_event(s->id, 1);
@@ -238,6 +240,7 @@ static int slot_for(DWORD fn, DWORD id)
     g_slot[n].rval = -1;
     g_slot[n].flags = -1;
     g_slot[n].kind = K_PLAIN;
+    g_slot[n].impl = new_impl_for(id);
     for (k = 0; k < sizeof k_known / sizeof k_known[0]; k++)
         if (k_known[k].id == id) {
             g_slot[n].rval = k_known[k].rval;
@@ -248,7 +251,7 @@ static int slot_for(DWORD fn, DWORD id)
         TRIDEV_STAT *st = &g_ring->stat[n];
         st->calls = st->errors = st->busy = st->max = st->cyc_lo = st->cyc_hi = 0;
         st->orig = fn;
-        st->id = id;
+        st->id = id | (g_slot[n].impl ? TRIDEV_ID_NEW : 0);
         g_ring->hal_slots = n + 1;
     }
     g_nslots = n + 1;
@@ -347,23 +350,39 @@ static void text_range(HMODULE m)
         }
 }
 
-int measure_patch(HMODULE original, DWORD context)
+void *hal_mapsl(DWORD p16)
 {
     typedef void *(WINAPI *MAPSL)(DWORD);
-    MAPSL mapsl = (MAPSL)(void (*)(void))GetProcAddress(GetModuleHandleA("KERNEL32.DLL"), "MapSL");
+    static MAPSL mapsl;
+
+    if (!mapsl)
+        mapsl = (MAPSL)(void (*)(void))GetProcAddress(GetModuleHandleA("KERNEL32.DLL"), "MapSL");
+    return mapsl && p16 ? mapsl(p16) : NULL;
+}
+
+int measure_patch(HMODULE original, DWORD context)
+{
     BYTE *g, *p;
     int k, n = 0;
 
     if (!g_text_lo)
         text_range(original);
-    if (!mapsl || !g_text_lo)
+    if (!g_text_lo)
         return -1;
     measure_ring();
-    g = mapsl(context);
+    g = hal_mapsl(context);
     if (!g)
         return -1;
     g_G = g;
-    p = mapsl(*(DWORD *)(g + G_P16));
+    if (g_ring) {
+        /* Adresy dla agenta i programów testowych (np. eksperymenty z rejestrami). */
+        g_ring->g_flat = (DWORD)g;
+        g_ring->mmio = *(DWORD *)(g + G_MMIO);
+        g_ring->fb = *(DWORD *)(g + G_FB);
+        g_ring->agp = *(DWORD *)(g + G_AGP);
+        g_ring->new_groups = new_groups();
+    }
+    p = hal_mapsl(*(DWORD *)(g + G_P16));
     if (!p)
         return -1;
     for (k = 0; k < 2; k++) {

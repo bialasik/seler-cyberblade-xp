@@ -412,16 +412,26 @@ def parse_stats(data):
     slots = []
     for i in range(hdr[6]):
         cid, orig, calls, errors, busy, mx, lo, hi = struct.unpack_from("<8I", data, 64 + 32 * i)
-        slots.append({"slot": i, "id": cid, "name": cb_name(cid), "orig": orig, "calls": calls,
+        slots.append({"slot": i, "id": cid & 0xFFFF, "new": bool(cid & 0x80000000),
+                      "name": cb_name(cid & 0xFFFF), "orig": orig, "calls": calls,
                       "errors": errors, "busy": busy, "max": mx, "cycles": (hi << 32) | lo})
     return {"magic": hdr[0], "version": hdr[1], "head": hdr[3], "mode": hdr[4],
-            "inits": hdr[5], "nslots": hdr[6], "events": hdr[7], "slots": slots}
+            "inits": hdr[5], "nslots": hdr[6], "events": hdr[7], "g": hdr[8], "mmio": hdr[9],
+            "fb": hdr[10], "agp": hdr[11], "new_groups": hdr[12], "slots": slots}
+
+
+NEW_GROUPS = [(0x01, "blt"), (0x02, "lock"), (0x04, "flip"), (0x08, "status")]   # newhal.h
 
 
 def print_stats(st, mhz, show_all=False):
     say("pośrednik: tryb %s, DriverInit x%d, opakowane funkcje %d, zdarzenia %s (zegar %d MHz)" % (
         HAL_MODES.get(st["mode"], st["mode"]), st["inits"], st["nslots"],
         "tak" if st["events"] else "nie", mhz))
+    if st["g"]:
+        say("  G %08x, MMIO %08x, framebuffer %08x, AGP %08x" % (st["g"], st["mmio"], st["fb"], st["agp"]))
+    if st["mode"] == 3:
+        say("  tryb new, grupy: %s; * = callback obsługuje nasz kod" % (
+            " ".join(n for b, n in NEW_GROUPS if st["new_groups"] & b) or "żadna"))
     rows = [x for x in st["slots"] if x["calls"] or show_all]
     rows.sort(key=lambda x: -x["cycles"])
     if not rows:
@@ -432,7 +442,7 @@ def print_stats(st, mhz, show_all=False):
     for x in rows:
         us = x["cycles"] / mhz if mhz else 0
         say("  %-38s %9d %10.1f %9.1f %9.1f %7d %7d" % (
-            x["name"], x["calls"], us / 1000, us / x["calls"] if x["calls"] else 0,
+            ("*" if x["new"] else "") + x["name"], x["calls"], us / 1000, us / x["calls"] if x["calls"] else 0,
             x["max"] / mhz if mhz else 0, x["errors"], x["busy"]))
 
 
@@ -452,6 +462,23 @@ def cmd_stats(conf, args):
     print_stats(parse_stats(data), mhz, args.all)
     if args.reset:
         say("liczniki wyzerowane")
+    return 0
+
+
+def cmd_hal_new(conf, args):
+    """Tryb new z przełącznikami grup podmian: cały C:\\TRIDTEST\\HAL.INI od nowa."""
+    off = set(x for x in (args.off or "").split(",") if x)
+    names = [n for _, n in NEW_GROUPS]
+    bad = off - set(names)
+    if bad:
+        raise AgentError("nieznane grupy: %s (są: %s)" % (", ".join(sorted(bad)), ", ".join(names)))
+    text = "[hal]\r\nmode=new\r\n[new]\r\n" + "".join(
+        "%s=%d\r\n" % (n, 0 if n in off else 1) for n in names)
+    sess = connect(conf, args)
+    sess.call("PUT", r"C:\TRIDTEST\HAL.INI", data=text.encode("ascii"), timeout=60)
+    sess.close()
+    say("HAL.INI: mode=new, wyłączone: %s (działa od następnego startu Windows)" % (
+        ", ".join(sorted(off)) or "nic"))
     return 0
 
 
@@ -939,6 +966,8 @@ def main(argv):
     s.add_argument("--guard", action="store_true", help="znacznik RUNNING na czas programu")
     s.add_argument("--cwd")
     s.add_argument("cmdline", nargs=argparse.REMAINDER)
+    s = sub.add_parser("hal-new", help="tryb new z przełącznikami grup (cały HAL.INI od nowa)")
+    s.add_argument("--off", help="grupy do wyłączenia, po przecinku: blt,lock,flip,status")
     s = sub.add_parser("hal-mode", help="tryb HAL-a w C:\\TRIDTEST\\HAL.INI")
     s.add_argument("mode", choices=["orig", "measure", "new"])
     s = sub.add_parser("mark", help="ustaw (1) albo usuń (0) znacznik RUNNING")
@@ -989,7 +1018,7 @@ def main(argv):
         "ls": cmd_ls, "put": cmd_put, "get": cmd_get,
         "rm": simple("DEL", "remote"), "mkdir": simple("MKDIR", "remote"),
         "cp": simple("COPY", "src", "dst"), "replace": simple("REPLACE", "dst", "src"),
-        "run": cmd_run, "stats": cmd_stats, "hal-events": cmd_hal_events, "hal-mode": simple("HALMODE", "mode"), "mark": simple("MARK", "state"),
+        "run": cmd_run, "stats": cmd_stats, "hal-events": cmd_hal_events, "hal-mode": simple("HALMODE", "mode"), "hal-new": cmd_hal_new, "mark": simple("MARK", "state"),
         "stream": cmd_stream, "reboot": cmd_reboot, "setup-orig": cmd_setup_orig,
         "deploy-hal": cmd_deploy_hal, "update-agent": cmd_update_agent, "restore-orig": cmd_restore_orig, "watch": cmd_watch,
         "calls": cmd_calls, "trace": cmd_trace,

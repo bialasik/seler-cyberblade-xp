@@ -43,8 +43,9 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/03-analiza-sterownika-win98.md` | wyniki analizy oryginalnego sterownika (główny dokument techniczny) |
 | `docs/04-budowanie-win98.md` | jak budować nowy HAL pod Win98: wymagania PE, narzędzia, test na Tecrze |
 | `docs/05-testy-na-tecrze.md` | stanowisko testowe: agent na Tecrze w sieci lokalnej, `tecractl.py` na Macu, tryby HAL-a, zawieszenia, pomiary |
-| `hal/` | nowy `trid9910.dll` (na razie pośrednik ładujący oryginał, tryby `orig` i `measure`), `make` w tym katalogu |
-| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe, na razie `DDTEST.EXE`), `tecractl.py` (sterowanie z Maca), `fakeagent.py` (atrapa do testów), `tridev.h` (liczniki i pierścień zdarzeń HAL-a) |
+| `docs/06-tryb-new.md` | projekt trybu `new`: co zostaje w oryginale, jeden właściciel silnika, etapy N0–N3, testy i kryteria |
+| `hal/` | nowy `trid9910.dll`: pośrednik ładujący oryginał, tryby `orig`, `measure` i `new` (`newhal.c`, etap N0 z `docs/06`), `make` w tym katalogu |
+| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`), `tecractl.py` (sterowanie z Maca), `fakeagent.py` (atrapa do testów), `tridev.h` (liczniki i pierścień zdarzeń HAL-a) |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
 | `tools/le2flat.py` | spłaszcza VxD (format LE) z relokacjami do importu w Ghidrze |
@@ -106,8 +107,9 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
 
 1. Rozpisać rejestry tekstur/kombinerów 0x2D00–0x2DD8 (funkcja 0xB00C0CC0) i
    bity formatu wierzchołka (kontekst +0x4E8, tablica +0x41C…+0x420).
-2. Opisać przełączanie bufora ekranu (0xB00B4BCE, ukryty rejestr 0x2F10).
-   Mini-VDD jest opisany w `docs/03`; z VxD zostaje `vgartd.vxd` (apertura, GART).
+2. Przełączanie bufora ekranu częściowo opisane (`docs/06`: 0x216C = początek obrazu,
+   0x2120 bit 2 prawdopodobnie „zmiana początku obrazu przyjęta”); zostaje ukryty 0x2F10
+   i rejestr indeksowany 0x51 (NOVSYNC). Z VxD zostaje `vgartd.vxd` (apertura, GART).
 3. Stanowisko testowe wg `docs/05-testy-na-tecrze.md` (Tecra w sieci lokalnej) działa:
    agent, `tecractl.py`, pośrednik z trybami `orig`/`measure` (liczniki callbacków
    `stats`, zdarzenia `watch` + `calls`), `DDTEST.EXE` i `D3DBENCH.EXE` z pierwszymi
@@ -115,8 +117,14 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    praca w oknie (Clear i EndScene czekają, gdy cel rysowania nie ma rozmiaru ekranu);
    `VertexBufEnable`=1 jest wolniejsze i zawiesza układ (zostaje wyłączone). Otwarte:
    Lock tekstury ~15 ms w pełnym ekranie (60 Hz), koszt zmiany tekstury (~16 µs układu).
-4. Dalej własny `DriverInit` ze strukturą G (tryb `new`).
-   Oryginalne `.drv` i VxD zostają na razie bez zmian.
+4. Tryb `new` według `docs/06-tryb-new.md`: hybryda, w której oryginał zostaje
+   przy `DriverInit`, stertach i powierzchniach, a callbacki silnika przechodzą do
+   naszego kodu etapami: N0 szkielet, N1 2D przez MMIO bez D3D (Blt, Lock, Flip,
+   statusy), N2 własny pierścień list, N3 własny Direct3D. Oryginalne `.drv` i VxD
+   zostają bez zmian. N0 zrobione i sprawdzone na Tecrze; `ENGTEST` odpowiedział na
+   pytania N1 (0x2800 bit 31 = silnik 2D bezczynny, kierunek kopii automatyczny, blity
+   1×1 zbędne bez D3D, 0x2120 bit 2 = zmiana początku obrazu przyjęta). Następne: N1a
+   (Blt, Lock, GetBltStatus) z oryginałem przełączanym poza D3D na MMIO bitem 18 G+0x56.
 5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom
    dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

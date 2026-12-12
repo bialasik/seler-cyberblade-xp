@@ -45,6 +45,11 @@ int bench_ring(void)
     return g_ring != NULL;
 }
 
+void *bench_ring_ptr(void)
+{
+    return g_ring;
+}
+
 static void ring_open(void)
 {
     HANDLE m = OpenFileMappingA(FILE_MAP_WRITE, FALSE, TRIDEV_NAME);

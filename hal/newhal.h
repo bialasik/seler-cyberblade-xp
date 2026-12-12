@@ -1,0 +1,28 @@
+/* Tryb new pośrednika (newhal.c): nasze implementacje callbacków silnika, docs/06-tryb-new.md. */
+#ifndef NEWHAL_H
+#define NEWHAL_H
+
+#include <windows.h>
+
+typedef DWORD (WINAPI *CB1)(void *);
+
+/* Nasza implementacja callbacku; orig to funkcja oryginału (do oddania wywołania). */
+typedef DWORD (*IMPL)(void *data, CB1 orig);
+
+/* Po oryginalnym DriverInit, przed opakowaniem callbacków. g: G jako adres płaski.
+ * 0: tryb new aktywny; < 0: niedostępny (inna wersja oryginału, brak MMIO), pracuj jak measure. */
+int new_init(HMODULE original, BYTE *g);
+
+/* Nasza implementacja dla callbacku TRIDEV_ID albo NULL (oryginał). */
+IMPL new_impl_for(DWORD id);
+
+/* Włączone grupy podmian (NEW_*), do pamięci współdzielonej. */
+DWORD new_groups(void);
+
+/* Grupy podmian, przełączniki w C:\TRIDTEST\HAL.INI, sekcja [new]. */
+#define NEW_BLT    0x01u        /* blt=    Blt */
+#define NEW_LOCK   0x02u        /* lock=   Lock */
+#define NEW_FLIP   0x04u        /* flip=   Flip */
+#define NEW_STATUS 0x08u        /* status= GetBltStatus, GetFlipStatus */
+
+#endif

@@ -50,7 +50,13 @@ typedef struct TRIDEV_RING {
     volatile unsigned int hal_inits;    /* liczba wywołań DriverInit */
     volatile unsigned int hal_slots;    /* zajęte sloty liczników */
     volatile unsigned int events;       /* != 0: zdarzenie TRIDEV_T_CALL przy każdym wywołaniu */
-    unsigned int reserved[8];
+    /* Od wersji z trybem new (dawne pola zarezerwowane, zera u starszego pośrednika): */
+    volatile unsigned int g_flat;       /* G jako adres płaski (tryby measure i new) */
+    volatile unsigned int mmio;         /* adres liniowy MMIO (G+0x4C) */
+    volatile unsigned int fb;           /* adres liniowy framebuffera (G+0x20) */
+    volatile unsigned int agp;          /* adres liniowy obszaru AGP (G+0x10D) */
+    volatile unsigned int new_groups;   /* tryb new: włączone grupy podmian (NEW_* w newhal.h) */
+    unsigned int reserved[3];
     TRIDEV_STAT stat[TRIDEV_SLOTS];     /* od offsetu 0x40 */
     TRIDEV_REC rec[TRIDEV_COUNT];       /* od offsetu 0x840 */
 } TRIDEV_RING;
@@ -64,6 +70,7 @@ typedef struct TRIDEV_RING {
 
 /* Identyfikator opakowanej funkcji: tabela << 8 | numer pola (offset w strukturze / 4). */
 #define TRIDEV_ID(tab, field) (((tab) << 8) | (field))
+#define TRIDEV_ID_NEW         0x80000000u   /* w TRIDEV_STAT.id: callback obsługuje nasz kod (tryb new) */
 #define TRIDEV_TAB_DD         1u        /* DDHAL_DDCALLBACKS */
 #define TRIDEV_TAB_SURF       2u        /* DDHAL_DDSURFACECALLBACKS */
 #define TRIDEV_TAB_PAL        3u        /* DDHAL_DDPALETTECALLBACKS */
@@ -84,7 +91,7 @@ typedef struct TRIDEV_RING {
 #define TRIDEV_T_DRIVERINIT 2u          /* a = kontekst 16:16, b = wynik, c = tryb, d = opakowane funkcje */
 #define TRIDEV_T_ENTER      3u          /* zarezerwowane */
 #define TRIDEV_T_LEAVE      4u          /* zarezerwowane */
-#define TRIDEV_T_TIMEOUT    5u          /* przekroczony limit czekania: a = 0x2120, b = 0x2370, c = 0x2800 */
+#define TRIDEV_T_TIMEOUT    5u          /* przekroczony limit czekania: a = 0x2120, b = 0x2370, c = 0x2800, d = czekany rejestr */
 #define TRIDEV_T_CALL       6u          /* wywołanie callbacku; tsc = początek;
                                            a = id | wynik << 16, b = cykle,
                                            c, d: DrawPrimitives2: c = 0x80000000 | (dwFlags & 0xFF) << 23

@@ -156,9 +156,19 @@ class Fake:
                     self.send(s, "OK")
                 elif cmd == "STATS":
                     # dwa udawane sloty: Surf.Blt i D3D3.DrawPrimitives2, liczniki rosną z czasem
+                    # tryb z HAL.INI; w trybie new Blt oznaczony jako nasz (TRIDEV_ID_NEW)
                     k = self.uptime() // 100
-                    hdr = struct.pack("<16I", 0x56454454, 2, 4096, 0, 2, 2, 2, self.events, *([0] * 8))
-                    sl = struct.pack("<8I", 0x207, 0xB00BBD90, k, 1, 1, 90000, k * 30000, 0)
+                    try:
+                        ini = open(self.local("C:\\TRIDTEST\\HAL.INI")).read().lower()
+                    except OSError:
+                        ini = ""
+                    mode = 3 if "mode=new" in ini else 2
+                    groups = sum(b for b, n in ((1, "blt"), (2, "lock"), (4, "flip"), (8, "status"))
+                                 if "%s=0" % n not in ini) if mode == 3 else 0
+                    hdr = struct.pack("<16I", 0x56454454, 2, 4096, 0, mode, 2, 2, self.events,
+                                      0x00C5652A, 0xE1000000, 0xE0000000, 0xD0000000, groups, 0, 0, 0)
+                    blt = 0x207 | (0x80000000 if groups & 1 else 0)
+                    sl = struct.pack("<8I", blt, 0xB00BBD90, k, 1, 1, 90000, k * 30000, 0)
                     sl += struct.pack("<8I", 0x705, 0xB00F2140, 2 * k, 0, 0, 500000, k * 200000, 0)
                     blob = hdr + sl + bytes(64 * 32 - len(sl))
                     self.send(s, "OK", data=blob)

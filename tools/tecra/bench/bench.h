@@ -17,6 +17,7 @@ void bench_close(void);
 void out(const char *fmt, ...);        /* wvsprintfA do pliku wyników */
 void mark(DWORD test);                 /* TRIDEV_T_MARK w pierścieniu, jeśli jest */
 int bench_ring(void);                  /* 1: pierścień dostępny */
+void *bench_ring_ptr(void);            /* TRIDEV_RING * albo NULL */
 
 LONGLONG now(void);                    /* licznik QPC */
 DWORD bench_qpf(void);

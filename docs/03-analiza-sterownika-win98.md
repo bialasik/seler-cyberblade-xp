@@ -120,11 +120,11 @@ Adresy są względem BAR1 (MMIO). Znaczenia pochodzą z tego, jak HAL używa rej
 
 | Rejestr | Zawartość |
 | --- | --- |
-| 0x2120 | stan silnika; HAL, `.drv` i mini-VDD czekają, aż bit 2 będzie 1, więc 1 znaczy gotowość (wcześniejszy opis „bit 2 = zajęty” był odwrotny) |
-| 0x216C | mini-VDD wpisuje 0x04000000 przed przejściem do VGA i przed uśpieniem, między dwoma czekaniami na 0x2120 bit 2 (znaczenie nieznane; może zatrzymanie silnika) |
+| 0x2120 | stan. Bit 2 = 1: nie czeka żadna zmiana początku obrazu; gaśnie od zapisu 0x216C i wraca przy najbliższym odświeżeniu (pewne, `ENGTEST`, `docs/05`). HAL uznaje po nim Flip za zakończony, mini-VDD czeka na niego po zapisie 0x216C, a HAL także przed uruchomieniem każdej listy komend. Bit 7 = 1, gdy pracuje silnik 2D (pewne, `ENGTEST`). W bezczynności 0x04 |
+| 0x216C | początek obrazu: offset w bajtach (wyrównany do 4) z bitami 25 i 26; Flip wpisuje offset \| 0x06000000, przy kontekście D3D samo 0x02000000 i adres do ukrytego 0x2F10 (pewne co do kodu). Mini-VDD wpisuje 0x04000000 przed przejściem do VGA i przed uśpieniem, między dwoma czekaniami na 0x2120 bit 2 |
 | 0x2110 | mini-VDD wpisuje 0x10000000 przed przejściem do VGA, ale tylko dla starszych układów (nie XP) |
 | 0x2124 | słowo komendy: bajt 0 = operacja (1 = BLT), bajt 1 = kod formatu pikseli, bajt 2 = flagi, bajt 3 = ROP; zapis uruchamia operację |
-| 0x2128 | flagi rysowania (kierunek, klucz koloru źródła/celu; wartości 3, 4, 7 oraz bity 0x1000 i 0x10000) |
+| 0x2128 | flagi rysowania: 4 dla kopii, 0x4000 dla wypełnienia, 0x1000 klucz źródła, 0x10000 klucz celu, bity 0–1 dla powierzchni w AGP (`docs/06`). Bitów kierunku nie ma: przy nakładaniu układ sam wybiera kierunek (pewne, `ENGTEST`) |
 | 0x2130, 0x2134 | klucze koloru (dolna i górna granica?) |
 | 0x2138 | współrzędne celu X<<16 \| Y |
 | 0x213C | współrzędne źródła X<<16 \| Y |
@@ -152,7 +152,7 @@ Układ rejestrów od 0x2300 zgadza się z opisem bus mastera w karcie katalogowe
 
 | Rejestr | Zawartość |
 | --- | --- |
-| 0x2800 | stan 3D; bit 0 = bezczynny, bit 31 = gotowy po resecie; `.drv` uznaje cały układ za bezczynny przy 0x2800 & 0xC1FF77FF = 0x80AA02FF |
+| 0x2800 | stan silników. Bit 31 = 1: silnik 2D bezczynny, gaśnie na czas operacji 2D razem z bitem 9 (pewne, `ENGTEST`); bit 0 = bezczynność 3D albo listy (przy operacji 2D się nie zmienia). `.drv` uznaje cały układ za bezczynny przy 0x2800 & 0xC1FF77FF = 0x80AA02FF; w bezczynności 0x84AA8AFF |
 | 0x2804 | `.drv` wpisuje przy ustawianiu trybu stałą 0x19980824 (znaczenie nieznane) |
 | 0x2818 | format wierzchołka (bit 0x1000 = specular, 0x4000 = perspektywa, 0x8000 = Z) |
 | 0x281C | komenda prymitywu; wzór 0x1FFF00 w bitach 8–20 oznacza zawieszenie |
@@ -230,9 +230,9 @@ Po zamknięciu bufora HAL dopełnia go słowami NOP do wielokrotności 16 bajtó
 
 Czytelny opis tej procedury pozwoli nowemu sterownikowi odzyskać układ po zawieszeniu bez restartu Windows.
 
-**Obejście w Blt.** Gdy istnieje kontekst Direct3D, po każdym blicie 2D HAL wykonuje dwa dodatkowe blity 1×1 piksela. To typowy sposób na błąd sprzętu, gdy silniki 2D i 3D dzielą potok. Zanim nowy sterownik z tego zrezygnuje, trzeba sprawdzić na Tecrze, czy bez nich pojawiają się błędy obrazu.
+**Obejście w Blt.** Po każdym wypełnieniu, a po kopii tylko przy istniejącym kontekście Direct3D, HAL powtarza komendę dwa razy z rozmiarem 1×1 piksela. To typowy sposób na błąd sprzętu, gdy silniki 2D i 3D dzielą potok. Zanim nowy sterownik z tego zrezygnuje, trzeba sprawdzić na Tecrze, czy bez nich pojawiają się błędy obrazu.
 
-**Blt opróżnia potok.** Blt najpierw zamyka bieżący bufor listy komend i czeka na koniec transferu. Dopiero potem programuje silnik 2D przez MMIO. Każdy blit w grze Direct3D (np. czyszczenie albo kopia na ekran) zatrzymuje więc równoległą pracę CPU i GPU.
+**Blt i lista komend.** Poprawka wcześniejszego opisu („Blt opróżnia potok i programuje silnik przez MMIO”): w trybie listy Blt wpisuje rejestry silnika 2D do bieżącego bufora jako pakiety zapisu (pewne). Bez kontekstu D3D i z kontekstem w oknie zamyka bufor po każdym blicie, a kolejny bufor uruchamia dopiero po bezczynności układu, więc w locie jest najwyżej jeden blit i CPU czeka na poprzedni. Pełne opróżnienie potoku przed blitem robi tylko z kontekstem w oknie (bez klucza koloru) i przy kopii z pamięci systemowej. Szczegóły kodowania rejestrów: `docs/06`.
 
 **Rejestry `EnableAGPAdjust`.** Gdy ta wartość jest w rejestrze Windows, HAL ustawia SR11 = 0x92, GR A2 = 0x13 i przełącza GR A1 między 0x93 a 0x13. Znaczenie tych bitów nie jest znane; to prawdopodobnie strojenie interfejsu AGP.
 
@@ -513,7 +513,7 @@ Punkty 1–7 to wnioski z kodu, 8–10 z pomiarów. Punkty 1 i 2 sprawdziły pom
 | # | Problem | Skutek | Co może zrobić nowy sterownik |
 | --- | --- | --- | --- |
 | 1 | **Każdy Lock opróżnia cały potok.** Lock zamyka bufor komend i czeka na koniec transferu oraz bezczynność 3D, bez względu na to, którą powierzchnię blokuje aplikacja. Zmierzone na Tecrze (tryb `measure`, `docs/05`): Lock trwa w HAL-u ok. 15 µs nawet przy bezczynnym układzie i zwraca „nie obsłużone” (adres powierzchni wylicza DirectDraw), więc cały ten czas to czekanie. `D3DBENCH`: Lock tekstury w środku klatki trwa w pełnym ekranie ok. 15 ms i trzyma klatki na równo 60 fps, także z `DDFLIP_NOVSYNC` (w oknie 4,4 ms); poza kolejką czeka więc też na coś związanego z odświeżaniem, najpewniej na wykonanie Flipa (prawdopodobne). Rejestry na wejściu i wyjściu (`docs/05`): Lock zastaje transfer listy w toku i pracujący układ, czeka na koniec transferu i bezczynność, a wychodzi równo co 16,67 ms; bit 2 rejestru 0x2120 jest zapalony i na wejściu, i na wyjściu, więc czekanie siedzi w środku (w puszczaniu zaległych list lub w samym układzie przy flipie), do sprawdzenia własnym HAL-em. | Zapis tekstury, bufora wierzchołków czy ekranu w trakcie klatki zatrzymuje CPU do końca pracy GPU. | Śledzić, które powierzchnie są używane przez wysłane bufory (licznik zakończonych buforów), i czekać tylko na nie. |
-| 2 | **Clear opróżnia potok** przed wpisaniem wypełnienia do listy komend i po nim, ale tylko w kontekście, którego cel rysowania nie ma rozmiaru ekranu, czyli w oknie (punkt 8; pewne, kod i pomiar). W pełnym ekranie `DrawPrimitives2` z samym Clear trwa 67 µs. Blt opróżnia go zawsze i przy aktywnym D3D dokłada dwa puste blity 1×1. Zmierzone: blit 256×256 w pamięci karty czeka w HAL-u na swój koniec (wypełnienie 162 µs, kopia 497 µs w aplikacji, prawie cały ten czas w callbacku Blt). W `D3DBENCH` w oknie Blt na ekran 640×480 trwa 2,2 ms, cały w HAL-u. | Na początku każdej klatki CPU i GPU przestają pracować równolegle. | Wpisywać Clear i Blt do listy komend bez czekania; puste blity zachować, dopóki test nie pokaże, że są zbędne. |
+| 2 | **Clear opróżnia potok** przed wpisaniem wypełnienia do listy komend i po nim, ale tylko w kontekście, którego cel rysowania nie ma rozmiaru ekranu, czyli w oknie (punkt 8; pewne, kod i pomiar). W pełnym ekranie `DrawPrimitives2` z samym Clear trwa 67 µs. Blt wpisuje blit do listy, ale bez kontekstu D3D albo w oknie zamyka bufor po każdym blicie i przed uruchomieniem kolejnego czeka na bezczynność; po wypełnieniu (a po kopii przy D3D) dokłada dwa blity 1×1 (`docs/06`). Zmierzone: blit 256×256 w pamięci karty czeka w HAL-u na swój koniec (wypełnienie 162 µs, kopia 497 µs w aplikacji, prawie cały ten czas w callbacku Blt). W `D3DBENCH` w oknie Blt na ekran 640×480 trwa 2,2 ms, cały w HAL-u. | Na początku każdej klatki CPU i GPU przestają pracować równolegle. | Wpisywać Clear i Blt do listy komend bez czekania; puste blity zachować, dopóki test nie pokaże, że są zbędne. |
 | 3 | **Pobieranie wierzchołków przez układ jest domyślnie wyłączone**, a dla wierzchołków z pamięci aplikacji w ogóle niedostępne. Zmierzone z `VertexBufEnable` = 1 (`docs/05`): ścieżka C jest wolniejsza od kopiowania przez CPU (6000 wierzchołków: 11,7 ms zamiast 1 ms) i raz na przebieg zawiesza układ na ok. 7 s, aż HAL go zresetuje. | CPU kopiuje każdy wierzchołek, wołając funkcję przez wskaźnik dla każdego trójkąta. | Kopiować wierzchołki z pamięci aplikacji do własnego bufora AGP partiami i rysować z niego przez pobieranie (indeksy zamiast danych). |
 | 4 | **Czekanie przez aktywne odpytywanie MMIO.** Wszystkie pętle czytają rejestry stanu bez przerwy, z limitem do 5 mln odczytów. | CPU nie robi nic użytecznego w tym czasie, a każdy odczyt przez magistralę trwa długo. | Czekać rzadziej (punkt 1), a gdzie się musi, sprawdzać licznik w pamięci zamiast rejestru, jeśli układ potrafi go zapisać. |
 | 5 | **Renderowanie wieloprzebiegowe** wysyła całą geometrię ponownie dla każdego przebiegu. | W ścieżce B oznacza to podwójne kopiowanie wierzchołków. | Przy pobieraniu przez układ drugi przebieg kosztuje tylko indeksy. |

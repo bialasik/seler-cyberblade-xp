@@ -18,6 +18,7 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 | HAL | `hal/` | przy pierwszym `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; w trybie `measure` liczy czas callbacków oryginału w pamięci współdzielonej, którą czyta agent |
 | `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus` na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
 | `D3DBENCH.EXE` | Tecra, źródła w `tools/tecra/bench/` | test Direct3D 7: osiem scen (Clear, wypełnianie, trójkąty z pamięci aplikacji, indeksowane i z bufora wierzchołków, Lock tekstury w środku klatki, zmiany tekstur), pełny ekran 640×480×16 z Flip albo okno; czasy do pliku, znacznik przed każdym testem, opcjonalnie zrzuty klatek do BMP. Opcje opisuje nagłówek `d3dbench.c`. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
+| `ENGTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | eksperymenty z silnikiem 2D przez MMIO (pytania etapu N1 z `docs/06`): odczyt rejestrów, przebieg bitów stanu w trakcie wypełnienia, kopia z nakładaniem, blity bez dodatkowych 1×1, druga operacja po bicie 31, zapis 0x216C. Adresy MMIO i framebuffera bierze z pamięci współdzielonej pośrednika (tryb `measure` albo `new`). Każdy test idzie pod blokadą powierzchni ekranu (Win16Mutex), żeby GDI nie programowało silnika w tym samym czasie |
 
 Agent łączy się z Makiem, a nie odwrotnie. Na Tecrze nie trzeba nic otwierać, po restarcie agent sam wraca, a decyzje podejmuje Mac.
 
@@ -31,7 +32,7 @@ Jeden plik `trid9910.dll`. Tryb (`[hal] mode=` w `C:\TRIDTEST\HAL.INI`, ustawia 
 | --- | --- |
 | `orig` (domyślny, także gdy brak pliku) | przekazuje wszystko oryginałowi (`tri9910o.dll`) |
 | `measure` | oryginał, ale każdy jego callback jest opakowany pomiarem czasu (podrozdział niżej); później może dojść zrzut list komend z bufora AGP |
-| `new` | własna implementacja (później); na razie działa jak `orig` i zapisuje to w logu |
+| `new` | jak `measure`, ale wybrane callbacki obsługuje nasz kod (`hal/newhal.c`, projekt w `docs/06`); grupy podmian włącza sekcja `[new]` w `HAL.INI` (`tecractl.py hal-new [--off blt,lock,flip,status]`); przy innej wersji oryginału niż 6.50.6046 pośrednik pracuje jak `measure`. `stats` oznacza callbacki naszego kodu gwiazdką i pokazuje adresy G, MMIO, framebuffera i AGP |
 
 ### Tryb `measure`
 
@@ -187,6 +188,23 @@ Wartość „1” w `Display\0001\tCONFIG` (napis; HAL czyta ją przy `DriverIni
 - Pole czasu w zdarzeniu `CALL` ma 32 bity, więc wywołania dłuższe niż ok. 5,07 s są obcięte; `calls` oznacza je znakiem „≥”, a pełną sumę mają liczniki `stats`.
 
 Wartość usunięta po pomiarach (`C:\TRIDTEST\VBOFF.REG`), Tecra wróciła do ustawień domyślnych.
+
+## Tryb `new`, etap N0, i `ENGTEST` (12.12.2026)
+
+**N0 na Tecrze.** Szkielet trybu `new` (kontrola wersji oryginału, przełączniki, liczenie kontekstów D3D w opakowaniach ContextCreate i ContextDestroy) daje te same czasy co oryginał: `DDTEST` 162,2 / 496,4 / 17,3 µs, `D3DBENCH` w pełnym ekranie `tris` 4,2 ms, `fill` 11,2 ms, `texlock` 16,6 ms. Adresy z pamięci współdzielonej: G 0x8031158A, MMIO 0xCC95C000, framebuffer 0xCCD9C000. Pole G+0x10D (początek obszaru AGP) jest zerem (do wyjaśnienia w etapie N2). G+0x5E = 0x74E0, więc słowo komendy 2D ma bit 16, a nie ma bitu 17. Restart po wgraniu trwał 35 s.
+
+**`ENGTEST`** (pulpit 1024×768×16, dwie powierzchnie 512×256 w pamięci karty, tryb `new`):
+
+| Test | Wynik |
+| --- | --- |
+| a, rejestry | 0x2128–0x215C dają się zapisać i odczytać (pewne). Stan zastany po GDI: 0x2150 = 0x20000000 (ekran, pitch 2048 B), ostatnia komenda 0x5A010101. W bezczynności 0x2120 = 0x04, 0x2800 = 0x84AA8AFF, 0x216C = 0x06000000 |
+| b, przebieg wypełnienia 512×256 | od zapisu komendy 0x2800 = 0x04AA88FF (zgaszone bity 31 i 9) i 0x2120 = 0x84 (zapalony bit 7), po 304 µs z powrotem 0x84AA8AFF i 0x04. Bit 0 rejestru 0x2800 cały czas zapalony. Wypełnienie idzie z prędkością ok. 860 MB/s |
+| c, kopia z nakładaniem | 300×200 przesunięte o (8, 4) w czterech kierunkach w jednej powierzchni, przy 0x2128 = 4: żadnego złego piksela. Układ sam wybiera kierunek (pewne dla tych przypadków) |
+| d, bez blitów 1×1 | 300 losowych wypełnień i 300 losowych kopii, każde sprawdzone odczytem: żadnego błędu. Bez kontekstu D3D dodatkowe blity oryginału są zbędne (pewne dla tych przypadków) |
+| g, druga operacja po bicie 31 | bit 31 zapala się po 302–304 µs, czyli na końcu wypełnienia, nie wcześniej; druga operacja (64×32) kończy się 6–7 µs później; 20 z 20 poprawnych. Bit 31 = silnik 2D bezczynny (pewne); bit 9 gaśnie razem z nim i czasem wraca chwilę później |
+| e, zapis 0x216C = 0x06000000 | 0x2120 bit 2 gaśnie od razu i wraca po 5,9 ms, czyli przy najbliższym odświeżeniu. Bit 2 = brak oczekującej zmiany początku obrazu (pewne) |
+
+Testu `f` (druga operacja bez żadnego czekania) nie uruchamiałem: mógłby zawiesić układ, a model z jedną operacją w locie (czekanie na bit 31 przed zapisem następnej) wystarcza do etapu N1.
 
 ## Zmiana sterownika
 

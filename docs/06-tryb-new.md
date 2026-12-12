@@ -1,0 +1,206 @@
+# Tryb `new`: projekt własnego HAL-a na oryginalnym sterowniku
+
+Stan z 12.12.2026. Podstawa: analiza kodu (`docs/03`) i pomiary na Tecrze (`docs/05`). Pewność wniosków jak w pozostałych dokumentach: pewne / prawdopodobne / do sprawdzenia na sprzęcie.
+
+## Cel i zasada
+
+Tryb `new` pośrednika (`hal/proxy.c`, `C:\TRIDTEST\HAL.INI`: `mode=new`) zastępuje po kolei te callbacki oryginalnego HAL-a, które sterują układem. Resztę dalej robi oryginał:
+
+| Zostaje w oryginale | Przechodzi do naszego kodu |
+| --- | --- |
+| `DriverInit`: wypełnienie G (w tym G+0x10D), przydział AGP przez mini-VDD (IOCTL 0x8002), budowa `DDHALINFO` i tabel callbacków | Blt, Lock, GetBltStatus, Flip, GetFlipStatus (etap N1) |
+| sterty pamięci karty i AGP, CreateSurface, CanCreateSurface, DestroySurface, CreateSurfaceEx, GetAvailDriverMemory | własny pierścień list komend (etap N2) |
+| caps, formaty tekstur, `GetDriverInfo` | ContextCreate, ContextDestroy, `DrawPrimitives2` i reszta Direct3D (etap N3) |
+| nakładki (overlay), kursor, `.drv` i mini-VDD bez zmian | |
+
+Zasady:
+
+1. **Kod własny.** Implementujemy z opisów rejestrów i zachowania w `docs/03`, pisanych naszymi słowami. Kod Tridenta nie trafia do repozytorium w żadnej postaci (zasady w CLAUDE.md).
+2. **Każdy krok mierzymy względem oryginału.** Tryb `new` dziedziczy opakowania z trybu `measure`: te same liczniki (`tecractl.py stats`) i zdarzenia (`watch`, `calls`, `trace`). Tym samym programem (`DDTEST`, `D3DBENCH`) porównujemy czasy i zrzuty z oryginałem.
+3. **Każdą podmianę da się wyłączyć bez przebudowy.** W `HAL.INI` będzie sekcja `[new]` z przełącznikiem dla każdej grupy (np. `blt=1`, `lock=1`, `flip=1`). Przełącznik ustawiony na 0 przywraca opakowany oryginał, a wszystkie na 0 dają tryb `measure`. Pozwala to szukać przyczyny zawieszenia po kolei, bez kompilacji.
+4. **Zależność od wnętrza oryginału jest przejściowa i sprawdzana.** Etapy N1 i N2 muszą wiedzieć, kiedy oryginał pracuje z układem, więc czytają kilka jego zmiennych pod stałymi adresami. Przed włączeniem trybu `new` pośrednik porównuje rozmiar obrazu i znacznik czasu z nagłówka PE załadowanego `tri9910o.dll` z wersją 6.50.6046 z pakietu Toshiby. Przy niezgodności pracuje jak `measure` i zapisuje to w logu. Po etapie N3 ta zależność znika: oryginał nie dotyka już układu po `DriverInit`.
+5. **Czego nie umiemy, to oddajemy oryginałowi,** ale dopiero po skończeniu naszej pracy na układzie (punkt „Jeden właściciel silnika” niżej). Dotyczy to np. Blt z rozciąganiem, ROP innych niż kopia i wypełnienie, powierzchni z FourCC i kopii z pamięci systemowej.
+
+## Co oryginał robi dziś (podstawa projektu)
+
+Uzupełnia `docs/03` o szczegóły potrzebne do podmiany. Adresy dotyczą HAL-a 6.50.6046.
+
+**Tryb pracy.** Każdy callback silnika zaczyna od wyboru: lista komend albo MMIO. Lista komend jest wybierana, gdy jest przydział AGP (G+0x5A bit 8), nie ma `AGPCmdListOff` (G+0x56 bit 18) i nie istnieją powierzchnie kompensacji ruchu (G+0x5A bit 7 i bit 29). Na Tecrze pracuje lista komend (pewne: pomiary pokazują trwający transfer w 0x2370).
+
+**Blt (0xB00BBD90).**
+
+- Obsługuje wypełnienie kolorem (`DDBLT_COLORFILL`, `DDBLT_DEPTHFILL`) i kopię z ROP (`DDBLT_ROP`), w tym z kluczem koloru źródła i celu (`DDBLT_KEYSRCOVERRIDE`, `DDBLT_KEYDESTOVERRIDE`). Inne przypadki zwraca jako „nie obsłużone” (pewne).
+- Kopię z pamięci systemowej do pamięci karty robi osobna funkcja (0xB00BBB30), po pełnym opróżnieniu potoku.
+- Rozmiar bierze z prostokąta celu, więc rozciągania nie robi (pewne).
+- **W trybie listy wpisuje rejestry silnika 2D do bieżącego bufora listy jako pakiety zapisu**, zamiast programować je przez MMIO (pewne). Poprawia to wcześniejszy opis w `docs/03`.
+- Bez kontekstu D3D, a także z kontekstem w oknie (pole +0x284 = 0), po każdym blicie zamyka bufor. Kolejny bufor uruchamia dopiero wtedy, gdy skończył się transfer poprzedniego, i przedtem czeka na bezczynność układu (0xB00BE9A4). W praktyce w locie jest najwyżej jeden blit, a CPU czeka na poprzedni (pewne co do kodu, zgodne z pomiarem `DDTEST`: callback trwa tyle, ile blit).
+- Z kontekstem w oknie przed blitem dodatkowo opróżnia cały potok, chyba że blit używa klucza koloru (pewne).
+- **Kodowanie** (pewne co do kodu):
+  - 0x2150 i 0x2154: offset od początku framebuffera (G+0x20) / 16 i pitch / 16 << 22. Powierzchnie w AGP (przy G+0x5E bit 3, adres ≥ G+0x10D) mają offset liczony od G+0x10D i dodatkowe bity w 0x2128: bity 0–1 dla kopii, wartość 3 dla wypełnienia.
+  - 0x2128: bazowo 4; 0x1000 to klucz źródła (wartość w 0x2130), 0x10000 klucz celu (wartość w 0x2134), 0x4000 wypełnienie.
+  - 0x2124: bajt 0 = 1 dla kopii, 2 dla wypełnienia; bajt 1 = kod formatu z tablicy według bpp; bajt 3 = ROP (z `dwROP` kopia, 0xF0 dla wypełnienia); bit 16 i bit 17 zależą od ustawień globalnych.
+  - Kolor wypełnienia trafia do 0x2158, a 0x215C dostaje 0xFFFF.
+  - Przy 24 bpp współrzędne X i szerokość są mnożone przez 3.
+- **Bitów kierunku przy nakładających się prostokątach oryginał nie ustawia** (pewne co do kodu). Albo układ wybiera kierunek sam, albo kopia w obrębie jednej powierzchni ze złym kierunkiem psuje obraz. Do sprawdzenia na sprzęcie (test w `DDTEST`).
+- **Dodatkowe blity 1×1.** Po wypełnieniu oryginał zawsze powtarza komendę dwa razy z rozmiarem 1×1, a po kopii robi to tylko, gdy istnieje kontekst D3D (pewne co do kodu). To prawdopodobnie obejście błędu potoku. Czy jest potrzebne bez D3D, do sprawdzenia na sprzęcie.
+- Na czas pracy ustawia bajt G+0x88 na 0xFF. Gdy G+0x56 bit 0 (Windows w tle) albo bit 10 (pamięć VGA u DOS-a), Blt nic nie robi i zwraca „obsłużone, DD_OK”.
+
+**Lock (0xB00B405E).**
+
+- G+0x56 bit 0 daje `DDERR_SURFACELOST`, a G+0x56 bit 10 `DDERR_WASSTILLDRAWING`.
+- Potem zawsze opróżnia potok, bez względu na powierzchnię:
+  - w trybie listy: zamknięcie, uruchomienie zaległych buforów, dwa razy czekanie na bezczynność, na koniec czekanie na 0x2120 bit 2;
+  - w trybie MMIO: czekanie na 0x2800 bit 31, potem bit 0.
+- Sprawdza też oczekujący Flip blokowanej powierzchni.
+- Zwraca „nie obsłużone”, a adres wylicza DirectDraw.
+- Wyjątek: flaga programu bit 0 z tablicy ustawień (`docs/03`, ContextCreate). Z nią Lock wraca od razu.
+
+**GetBltStatus (0xB00B3F5E).** W trybie listy zawsze odpowiada „gotowe”, chyba że oczekuje Flip tej powierzchni. Układu przy tym nie sprawdza (pewne). W trybie MMIO pyta o 0x2370 bit 8 i 0x2800.
+
+**Flip (0xB00B3A3E) i początek obrazu (pewne co do kodu).**
+
+- Początek obrazu ustawia rejestr 0x216C: offset w bajtach, wyrównany do 4, z bitami 25 i 26 (wartość | 0x06000000). Rejestr jest zapisywany przez MMIO albo pakietem w liście.
+- Z kontekstem D3D Flip idzie inaczej: 0x216C dostaje 0x02000000, a adres trafia do ukrytego rejestru 0x2F10 (po odblokowaniu przez 0x2FFC).
+- `DDFLIP_NOVSYNC` ustawia G+0x56 bit 14 i bit 2 rejestru indeksowanego 0x51.
+- Oryginał zapisuje oczekujący Flip w tablicy urządzenia (stara i nowa powierzchnia). Za zakończony uznaje go, gdy 0x2120 bit 2 = 1.
+- Mini-VDD przed przejściem do VGA wpisuje 0x216C = 0x04000000 i czeka na ten sam bit.
+- **Wniosek o 0x2120 bit 2** (prawdopodobne): bit 2 = 1 znaczy, że nie czeka żadna zmiana początku obrazu. Nie jest to ogólna gotowość silnika, jak sugerował dotychczasowy opis.
+- Uruchomienie każdej listy (0xB00BE75E) czeka na ten bit. To kandydat na wyjaśnienie, dlaczego Lock tekstury w `D3DBENCH` kończy się równo z odświeżaniem: Lock uruchamia zaległe listy, a każda czeka na wykonanie poprzedniego Flipa. Do sprawdzenia własnym Flipem.
+
+**ContextDestroy (0xB00BF5B0)** opróżnia cały pierścień (zamknięcie, uruchomienie zaległych, czekanie na bezczynność) i zeruje wskaźnik bieżącego kontekstu (pewne). **DestroySurface (0xB00B32DE)** zamyka bieżący bufor i uruchamia go, jeśli transfer stoi (pewne).
+
+## Jeden właściciel silnika
+
+Silnik 2D/3D i jednostka list komend są wspólne dla trzech programów: GDI (`trid9910.drv`), oryginalnego HAL-a i naszego kodu. Zapisy rejestrów przeplecione z dwóch źródeł psują operację albo zawieszają układ. Zasady:
+
+1. **GDI.** Gdy istnieje obiekt DirectDraw, `.drv` przed każdą operacją czeka na koniec transferu listy i bezczynność silników (`docs/03`, pewne). Wystarczy więc, że nasz callback kończy programowanie rejestrów przed powrotem. Operacja może się wykonywać dalej, ale żaden zapis nie zostaje w połowie. Nie uruchamiamy list poza callbackami, np. z timera, tak jak oryginał. Czy runtime trzyma Win16Mutex w callbackach, jest wciąż otwarte (`docs/03`). Do tego czasu ryzyko jest takie samo jak w oryginale.
+2. **Oryginał** jest właścicielem silnika, dopóki istnieje jego kontekst D3D (etapy N1 i N2):
+   - Opakowanie ContextCreate przed wywołaniem oryginału czeka na bezczynność naszej pracy.
+   - Po ostatnim ContextDestroy pierścień oryginału jest pusty (wyżej), więc silnik wraca do nas.
+   - Liczbę kontekstów liczymy we własnych opakowaniach ContextCreate i ContextDestroy, a nie ze zmiennej oryginału.
+3. **Poza D3D oryginał pracuje przez MMIO, bez pierścienia.**
+   - Problem: w trybie listy oryginał zostawia czasem zamknięty, ale nieuruchomiony bufor, np. po swoim Flipie albo Blt, którego nie obsługujemy, gdy trwa poprzedni transfer. Uruchomi go dopiero przy którymś z kolejnych swoich callbacków. Nasz blit przez MMIO wyprzedziłby wtedy jego pracę. Bez czytania wnętrza pierścienia nie da się tego wykryć.
+   - Rozwiązanie: bit 18 pola G+0x56 (`AGPCmdListOff`). Oryginał sprawdza go na wejściu każdego callbacku silnika i przy zapalonym pracuje przez MMIO, synchronicznie (pewne co do kodu). `.drv` czyta ten bit tylko przy budowie `DDHALINFO`, razem z `VertexBufEnable` (pewne). Gdy bit zgaśnie, oryginał przy pierwszym callbacku zakłada pierścień od nowa (0xB00BE56E). To czysto programowe ustawienie wskaźników na pierwszy bufor, bez dostępu do układu (pewne), więc wolno je robić tylko przy pustym pierścieniu.
+   - Zasada: gdy nie ma kontekstu D3D, bit 18 jest zapalony. Opakowanie ContextCreate gasi go przed wywołaniem oryginału, a po ostatnim ContextDestroy (pierścień jest wtedy pusty) zapalamy go znowu. Jeśli oryginał zapalił bit sam przy `DriverInit` (brak AGP), nie ruszamy go wcale.
+4. **Przed każdym callbackiem oryginału** czekamy na bezczynność silnika 2D, jeśli nasza operacja może jeszcze trwać. Oryginał w trybie MMIO czeka wprawdzie sam, ale w trybie listy przed uruchomieniem bufora patrzy tylko na bit 0 rejestru 0x2800, a ten nie mówi nic o silniku 2D (`ENGTEST`). Gdy nic nie zlecaliśmy, sprawdzenie kosztuje jeden odczyt zmiennej.
+5. **Bajty stanu w G.** Na czas zapisu rejestrów ustawiamy G+0x88 = 0xFF, jak oryginał. Bez tego VDD mógłby przełączyć ekran na DOS w połowie zapisu. G+0x56 bit 0 i bit 10 sprawdzamy na wejściu każdego callbacku silnika, tak jak oryginał.
+6. **Czekanie z limitem i odzyskiwanie.**
+   - Każda pętla czekania ma limit czasu (rząd 100 ms) zamiast liczby odczytów.
+   - Po przekroczeniu resetujemy silnik przez ukryte rejestry 0x2F40–0x2F50, po odblokowaniu 0x2FFC (sekwencja w `docs/03`), i zapisujemy zdarzenie.
+   - Oryginał po 5 mln odczytów czeka do 7 s (`docs/05`).
+
+## Etapy
+
+### N0: szkielet trybu `new`
+
+- Odczyt `mode=new` i sekcji `[new]` z `HAL.INI`.
+- Kontrola wersji oryginału.
+- Tablica podmian obok opakowań `measure`: slot ma wskaźnik na oryginał i opcjonalnie na naszą funkcję.
+- Dostęp do G i MMIO, czekanie z limitem, reset, zdarzenia.
+
+Test: `new` ze wszystkimi przełącznikami na 0 daje te same wyniki co `measure`.
+
+Stan (12.12.2026): zrobione (`hal/newhal.c`), na Tecrze te same czasy co oryginał (`docs/05`). Reset silnika po przekroczeniu limitu jeszcze nie: najpierw trzeba opisać własnymi słowami stałe dla 0x2F40–0x2F50. Do tego czasu limit kończy się zdarzeniem `TRIDEV_T_TIMEOUT` i oddaniem wywołania oryginałowi.
+
+### N1: 2D przez MMIO, bez kontekstu D3D
+
+**Zakres.** Blt (wypełnienie, kopia SRCCOPY, kopia z kluczem źródła i celu), Lock, GetBltStatus, Flip, GetFlipStatus. Wszystko pozostałe idzie do oryginału, i wszystko w ogóle, gdy istnieje kontekst D3D.
+
+**Zasada pracy.** Asynchronicznie przez MMIO, bez list komend:
+
+- Blt zapisuje rejestry i komendę, po czym od razu wraca.
+- Przed zapisem następnej operacji czeka na bezczynność silnika 2D (0x2800 bit 31). W locie jest więc najwyżej jedna operacja, ale CPU nie czeka na jej koniec, tylko wraca do programu.
+- Prowadzimy zbiór powierzchni zapisanych lub czytanych od ostatniej zaobserwowanej bezczynności.
+- Lock czeka tylko wtedy, gdy blokowana powierzchnia jest w tym zbiorze, a układ jeszcze pracuje.
+- GetBltStatus odpowiada zgodnie z prawdą, nie stałym „gotowe”.
+- Flip zapisuje 0x216C i zapamiętuje oczekiwanie. GetFlipStatus i Lock powierzchni objętej Flipem patrzą na 0x2120 bit 2.
+- NOVSYNC: oryginał przełącza bit 2 rejestru CRTC 0x51 (indeks 0x3D4, dane 0x3D5, przez lustro portów VGA w MMIO albo przez porty; pewne co do kodu). Działanie tego bitu do sprawdzenia w `ENGTEST`.
+
+**Kolejność w etapie:** N1a to Blt, Lock i GetBltStatus, sprawdzane `DDTEST`, z Flipem nadal w oryginale. Lock sprawdza wtedy oczekujący Flip oryginału po 0x2120 bit 2, co przy oryginale w trybie MMIO jest dokładne. N1b to Flip i GetFlipStatus z pełnoekranowym testem 2D.
+
+**Pytania tego etapu i odpowiedzi z `ENGTEST`** (12.12.2026, szczegóły w `docs/05`):
+
+1. *Czy silnik 2D przyjmuje zapisy w trakcie pracy i który bit mówi „skończył”?* Bit 31 rejestru 0x2800 to bezczynność silnika 2D: gaśnie na czas operacji i zapala się na jej końcu, a operacja zaprogramowana po nim wychodzi dobrze (pewne). Bit 0 przy operacji 2D się nie zmienia. Czy rejestry można zapisywać w trakcie operacji (kolejka), nie sprawdzałem, bo to grozi zawieszeniem; zostaje jedna operacja w locie, a głębszą kolejkę da pierścień list (N2).
+2. *Kierunek kopii przy nakładaniu:* układ wybiera go sam, bez flag (pewne dla czterech kierunków).
+3. *Blity 1×1:* bez kontekstu D3D zbędne (pewne dla 600 losowych operacji).
+4. *0x2120 bit 2 po zapisie 0x216C:* gaśnie od razu i wraca przy najbliższym odświeżeniu (pewne).
+
+Z ustawień Tecry (G+0x5E = 0x74E0) słowo komendy ma bit 16, a nie ma bitu 17; kod formatu dla 16 bpp to 1.
+
+**Testy.**
+
+- `DDTEST` z obecnymi testami. Dochodzą nowe:
+  - `overlap`: blit i praca CPU na zmianę, pokazuje zysk z równoległości;
+  - `scroll`: kopia w obrębie jednej powierzchni w obu kierunkach;
+  - `ckey`: klucz koloru;
+  - `flip`: pełny ekran z łańcuchem powierzchni.
+- Zrzuty z trybu `new` porównane bajt w bajt ze zrzutami oryginału.
+- Ręcznie: przesuwanie okien nad oknem testu i przełączenie na pełnoekranowy DOS w trakcie (Alt+Enter).
+
+**Spodziewany zysk.**
+
+- Blt w callbacku: kilka µs zamiast czasu wykonania blitu (dziś 162–497 µs dla 256×256).
+- Lock powierzchni nieużywanej przez układ: poniżej 1 µs zamiast 15 µs.
+- Przepustowość w ciasnej pętli bez zmian, bo ogranicza ją sam układ.
+
+Zysk widać tam, gdzie program między blitami liczy coś na CPU, czyli w grach 2D (test `overlap`).
+
+### N2: własny pierścień list komend
+
+**Po co.** Wiele blitów i Flip w jednej liście, kolejka bez czekania na bezczynność przy każdym uruchomieniu oraz ogrodzenia (fence) dla Lock.
+
+**Pamięć.**
+
+- Bufory AGP list przydziela oryginał w `DriverInit` (5 × 3 MB albo 4 × 2 MB, `docs/03`).
+- Gdy oryginał nie ma kontekstu D3D, jego pierścień jest pusty, więc możemy pisać w te same bufory.
+- Przed oddaniem silnika (ContextCreate) czekamy, aż nasze listy się wykonają.
+- Adresy buforów (liniowy i AGP dla 0x2350) odczytamy ze stanu oryginału albo z pól G+0xDD…+0x10D. To trzeba jeszcze rozpisać.
+
+**Pytania do sprawdzenia na sprzęcie** (rozstrzygają, ile kolejki da się zbudować):
+
+1. Czy wolno uruchomić następną listę, gdy skończył się transfer poprzedniej (0x2370 bit 8 = 0), ale silnik jeszcze pracuje? Oryginał zawsze czeka na bezczynność.
+2. Czy jednostka list ma skok albo łańcuch buforów?
+3. Czy istnieje rejestr, który lista może zapisać, a CPU odczytać (licznik ogrodzeń)?
+4. Czy pakiet zapisu 0x216C w liście wstrzymuje ją do odświeżenia?
+
+### N3: własny Direct3D
+
+**Zakres.** ContextCreate i ContextDestroy, `DrawPrimitives2` (stan, tekstury, prymitywy, Clear) oraz callbacki tekstur. Caps i formaty na początek zostają takie jak w oryginale. Od tego etapu oryginał nie dotyka silnika po `DriverInit`, a nasz pierścień ma dla siebie cały obszar list.
+
+**Kolejność w etapie.**
+
+1. Wierzchołki przekształcone (TL) i podstawowy stan: testy `tris`, `itris`, `fill` z `D3DBENCH`.
+2. Tekstury: `filltex`, `texlock`, `state`.
+3. Pozostałe stany według mapy rejestrów cieniowych (`tools/regmap.py`).
+4. Praca w oknie bez opróżniania potoku przy Clear i EndScene (`docs/03`, punkt 8).
+5. Limit kolejki 2–3 klatek zamiast 4 (`docs/03`, punkt 10).
+6. Pobieranie wierzchołków przez układ, zaprojektowane od nowa (punkt 3).
+
+**Najpierw trzeba rozpisać:** rejestry tekstur i kombinerów 0x2D00–0x2DD8 oraz bity formatu wierzchołka (CLAUDE.md, następne kroki, punkt 1).
+
+### Eksperyment E1 przed N3: praca w oknie bez opróżniania
+
+Tani eksperyment w trybie `measure`, za przełącznikiem w `HAL.INI`. Po ContextCreate oryginału ustawiamy kontekstowi w oknie pole +0x284 = 1, jak dla pełnego ekranu. Pokaże dwie rzeczy:
+
+- ile daje praca w oknie bez czekania (dziś `tris` 8,0 ms w oknie, 4,2 ms w pełnym ekranie);
+- czy obraz zostaje poprawny, czyli czy to opróżnianie było potrzebne.
+
+To tylko pomiar, część docelowego projektu go nie potrzebuje.
+
+## Kryteria przejścia do następnego etapu
+
+- `DDTEST` i `D3DBENCH` (pełny ekran, okno, vsync) przechodzą, a czasy nie są gorsze od oryginału w żadnym teście.
+- Zrzuty są identyczne ze zrzutami oryginału albo różnice są wyjaśnione.
+- Pętla testów przez 30 minut bez zawieszenia.
+- Przełączanie na DOS i z powrotem w trakcie testu w oknie działa.
+- Zawieszenie w trakcie prac nie wymaga nic poza wyłączeniem i włączeniem laptopa. Agent sam wraca do trybu `orig` (`docs/05`).
+
+## Ryzyka
+
+| Ryzyko | Co robimy |
+| --- | --- |
+| Nieznane znaczenie bitów 0x2800 i 0x2120 | pytania N1 rozstrzygamy na początku etapu, małymi testami w `DDTEST` |
+| GDI i HAL równolegle (Win16Mutex) | nie uruchamiamy pracy poza callbackami; sprawdzić, kto trzyma Win16Mutex w callbackach |
+| Zależność od wnętrza oryginału w N1 i N2 | kontrola wersji, przejście do `measure` przy niezgodności; N3 ją usuwa |
+| Bufory AGP oryginału w N2 | używamy ich tylko przy pustym pierścieniu oryginału; przed oddaniem silnika czekamy na nasze listy |
+| Sprzętowe obejścia (blity 1×1, kolejność 2D i 3D) | zachowujemy je, dopóki test na Tecrze nie pokaże, że są zbędne |
