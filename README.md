@@ -11,7 +11,8 @@ Dokumentacja: [docs/](docs/).
    Ghidrę 12.x: ustaw wtedy `GHIDRA_HOME` na jej katalog (ten z `support/analyzeHeadless`),
    np. z Homebrew `GHIDRA_HOME=/opt/homebrew/opt/ghidra/libexec`.
 3. `scripts/unpack.sh`
-4. `scripts/analyze.sh` → wyniki w `work/out/` (tylko lokalnie). Kolumna `status` w
+4. `scripts/analyze.sh` → wyniki w `work/out/` (tylko lokalnie): HAL, sterownik 16-bit
+   i cztery VxD (spłaszczone do `work/flat/`). Kolumna `status` w
    `*.functions.tsv`: `ok` (pełna dekompilacja), `partial`, `failed`, `import`.
 
 Skrypty są pod bash (Linux, macOS, WSL na Windows).

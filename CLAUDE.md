@@ -47,10 +47,10 @@ zrozumieć sprzęt (interoperacyjność).
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
 | `tools/le2flat.py` | spłaszcza VxD (format LE) z relokacjami do importu w Ghidrze |
 | `tools/regmap.py` | mapa: offset rejestru cieniowego w kontekście D3D → rejestr MMIO |
-| `tools/ghidra/*.java` | skrypty headless Ghidry: eksport dekompilacji, listingu, dotworzenie funkcji |
+| `tools/ghidra/*.java` | skrypty headless Ghidry: eksport dekompilacji, listingu, dotworzenie funkcji; `VxdSetup.java` przygotowuje spłaszczony VxD (usługi INT 20h, funkcje z DDB) |
 | `scripts/setup-ghidra.sh` | pobiera Ghidrę 12.1.3 (wymaga Javy 21) |
 | `scripts/unpack.sh` | rozpakowuje `vendor/t820vid8.exe` do `work/` |
-| `scripts/analyze.sh` | import do Ghidry i eksport do `work/out/` |
+| `scripts/analyze.sh` | import do Ghidry i eksport do `work/out/` (`.dll`, `.drv` i cztery VxD) |
 | `vendor/` (ignorowany) | oryginalny `t820vid8.exe` (SHA-256 `5fccacbe3d2da8c791a7b5d9e9ce612e5451a244a9566b8855eefd75b56bda3c`) |
 | `work/` (ignorowany) | rozpakowane pliki, projekt Ghidry, dekompilacja |
 
@@ -64,14 +64,23 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
 
 - Pakiet `t820vid8.exe`, sterownik 6.50.6046-003.22 z 30.01.2001, INF `TRID22.INF`.
   **Brak OpenGL ICD** dla Win98.
-- `trid9910.drv` (NE 16-bit): ministerownik GDI na silniku DIB, 2D przez rejestry
-  0x2124–0x2184. Jeszcze nieprzeanalizowany dokładnie.
+- `trid9910.drv` (NE 16-bit): ministerownik GDI na silniku DIB. G to jego
+  DGROUP:0x652A (0x127 B); G+0x02 = API VDD, G+0x88 = bajt „silnik zajęty”
+  (piszą `.drv` i HAL), G+0x10D = początek obszaru AGP (wypełnia HAL).
+  2D domyślnie przez MMIO bez czekania; lista komend 2D tylko z `2DAGPCmdListOn`.
+  Gdy istnieje obiekt DirectDraw (`DDCREATEDRIVEROBJECT` → 1008:DABA), każda
+  operacja GDI czeka na koniec listy (0x2370) i bezczynność układu
+  (0x2800 & 0xC1FF77FF = 0x80AA02FF); `DestroyDriver` (1008:DB62) to cofa.
 - `trid9910.dll` (PE, image base 0xB00B0000): HAL DirectDraw/Direct3D (DX7, bez T&L).
   Jedyny eksport `DriverInit(dwContext)`: dostaje wskaźnik 16:16 na wspólną
   strukturę danych sterownika (G): G+0x4C MMIO, G+0x20 framebuffer, G+0x72 dane DD,
   G+0x16/0x7A urządzenia.
-- `tvdd9910.vxd` (mini-VDD, IOCTL 0x8002 = przydział buforów AGP), `vgartd.vxd`
-  (GART Tridenta).
+- `tvdd9910.vxd` (mini-VDD): `.drv` woła go przez VDD (EAX=0x83, podfunkcja w ECX;
+  trafia do `REGISTER_DISPLAY_DRIVER`) i przekazuje adresy słów flag G, MMIO,
+  framebuffera; G+0x88 idzie do VDD jako `Set_Sleep_Flag_Addr` (blokuje przełączanie
+  ekranu). G+0x56 bit 10 = VDD dał DOS-owi pamięć VGA (Lock w HAL-u zwraca wtedy
+  błąd). IOCTL 0x8002 = 5 dwordów {MB żądane, zmniejszono, MB przydzielone, adres
+  liniowy, adres AGP}, VxD sam zmniejsza przydział. `vgartd.vxd` (GART Tridenta).
 - Listy komend: bus master od 0x2300 (0x234C długość, 0x2350 adres, 0x2368 start,
   0x2370 stan). Pakiet zapisu rejestru: `0x7F88_iiiM` + wartość,
   `iii = (reg-0x2000)/4`, `M` = maska bajtów. NOP `0xFF800000`.
@@ -90,8 +99,8 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
 
 1. Rozpisać rejestry tekstur/kombinerów 0x2D00–0x2DD8 (funkcja 0xB00C0CC0) i
    bity formatu wierzchołka (kontekst +0x4E8, tablica +0x41C…+0x420).
-2. Opisać przełączanie bufora ekranu (0xB00B4BCE, ukryty rejestr 0x2F10) i
-   IOCTL 0x8002 w `tvdd9910.vxd`.
+2. Opisać przełączanie bufora ekranu (0xB00B4BCE, ukryty rejestr 0x2F10).
+   Mini-VDD jest opisany w `docs/03`; z VxD zostaje `vgartd.vxd` (apertura, GART).
 3. Pomiary bazowe na Tecrze (oryginał, potem z `VertexBufEnable`=1).
 4. Pośrednik `hal/` przetestować na Tecrze (`docs/04-budowanie-win98.md`), potem
    rozbudować o pomiary callbacków; dalej własny `DriverInit` ze strukturą G.

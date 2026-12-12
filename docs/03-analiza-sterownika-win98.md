@@ -12,7 +12,7 @@ Instalator `t820vid8.exe` (2 275 256 B, SHA-256 `5fccacbe…3bda3c`) to samorozp
 | --- | --- | --- |
 | `trid9910.drv` | NE 16-bit, 170 368 B | ministerownik ekranu na silniku DIB („DIB Engine based Trident driver”); eksporty GDI (`BITBLT`, `OUTPUT`, `EXTTEXTOUT`, `STRETCHBLT`, `DIBBLT`…), przyspieszenie 2D przez rejestry 0x2124–0x2184 |
 | `trid9910.dll` | PE 32-bit, 415 232 B (MSVC) | HAL DirectDraw i Direct3D (model DX7), dekoder MC/IDCT dla DVD; jedyny eksport `DriverInit` |
-| `tvdd9910.vxd` | LE, 42 377 B | mini-VDD; obsługuje `DeviceIoControl` („MiniVDD\_W32\_AGPAlloc”) dla buforów AGP |
+| `tvdd9910.vxd` | LE, 42 377 B | mini-VDD: prywatne API dla `.drv` (adresy flag, selektory, bufory AGP), przejścia do DOS-a i zarządzanie energią, `DeviceIoControl` 0x8002 („MiniVDD\_W32\_AGPAlloc”) dla buforów AGP HAL-a |
 | `vgartd.vxd` | LE, 25 584 B | własny sterownik GART Tridenta, ładowany statycznie; opcje `DebugGART`, `Force1XRate`, `CommitOverhead` |
 | `tguimm.vxd` | LE, 14 501 B | usługi multimedialne (HAL otwiera `\\.\tguimm.VXD` przy DVD) |
 | `thotkey.vxd`, `trid_key.dll`, `tridhk32.dll` | LE, NE, PE | klawisze Fn, przełączanie wyświetlaczy, okienko informacyjne |
@@ -28,16 +28,21 @@ HAL nie ma własnej konfiguracji sprzętu: wszystko bierze ze wspólnej struktur
 
 `DriverInit(dwContext)` (0xB00B21D0) przyjmuje wskaźnik 16:16 i zamienia go na liniowy przez `MapSLFix`. Dalej nazywam tę strukturę G.
 
+G leży w segmencie danych `trid9910.drv` (DGROUP:0x652A, 0x127 B); szczegóły od strony `.drv` są w sekcji o sterowniku 16-bitowym.
+
 | Pole G | Znaczenie |
 | --- | --- |
+| +0x02 | punkt wejścia API VDD (używa go tylko `.drv`) |
 | +0x06 | rodzaj wyświetlacza (1 lub 2 zmienia konfigurację D3D) |
 | +0x16 | indeks urządzenia; dane urządzeń to tablica po 0x460 B pod adresem z +0x7A |
 | +0x20 | liniowy adres framebuffera (adresy powierzchni liczone jako offset od niego) |
 | +0x4C | liniowy adres MMIO (BAR1); wszystkie rejestry 0x2xxx są względem niego |
-| +0x56, +0x5A, +0x5E, +0x62, +0x66 | flagi konfiguracji, m.in. AGP, listy komend, tryb resetu |
+| +0x54 | selektor MMIO dla kodu 16-bitowego |
+| +0x56, +0x5A, +0x5E, +0x62, +0x66 | flagi konfiguracji, m.in. AGP, listy komend, tryb resetu; układ bitów z rejestru Windows w tabeli przy ustawieniach `.drv` |
 | +0x72 | wskaźnik 16:16 do danych DirectDraw (P): `DDHALINFO` (0x1CC B na urządzenie) i tabele callbacków |
+| +0x88 | bajt „silnik zajęty”: 0xFF na czas pracy z układem; ustawiają go `.drv` i HAL, a mini-VDD rejestruje go w VDD jako flagę wstrzymującą przełączanie ekranu (sekcja o mini-VDD) |
 | +0xD9 | callback runtime’u `D3dParseUnknownCommand` |
-| +0xDD…+0x10D | opis buforów listy komend dla sterownika 16-bitowego |
+| +0xDD…+0x10D | opis obszaru AGP wypełniany przez HAL (m.in. +0xE1, +0xE9, +0xF1); +0x10D to liniowy początek obszaru AGP, od którego `.drv` opisuje w `DDHALINFO` stertę nielokalną 16 MB. Wcześniejszy opis „bufory listy komend dla `.drv`” był błędny |
 
 Po mapowaniu `DriverInit` wypełnia tabele callbacków w P. Sterownik 16-bitowy wkłada je do `DDHALINFO`.
 
@@ -58,7 +63,7 @@ Po mapowaniu `DriverInit` wypełnia tabele callbacków w P. Sterownik 16-bitowy 
 
 `GetDriverInfo` obsługuje GUID-y: Miscellaneous, Miscellaneous2, DDMoreSurfaceCaps, ZPixelFormats, NonLocalVidMemCaps, D3DExtendedCaps, D3DParseUnknownCommandCallback, D3DCallbacks3, VideoPortCallbacks, VideoPortCaps, KernelCallbacks, KernelCaps i ColorControlCallbacks. Na inne odpowiada `DDERR_CURRENTLYNOTAVAIL`.
 
-Przy starcie HAL otwiera `\\.\TRID9910.vxd` i wywołuje `DeviceIoControl(0x8002)` ze strukturą 0x14 B. Mini-VDD przydziela w pamięci AGP pierścień buforów listy komend: domyślnie 5 po 3 MB albo 4 po 2 MB, zależnie od flagi w P+0x543 lub rozmiaru zwróconego przez VxD. Sterta tekstur AGP to (RAM − bufory − 12 MB)/2, najwyżej 20 MB, o ile nie nadpisze jej wartość z rejestru (`AGPTextureSize`).
+Przy starcie HAL otwiera `\\.\TRID9910.vxd` i wywołuje `DeviceIoControl(0x8002)` ze strukturą 0x14 B (pola i działanie VxD w sekcji o mini-VDD). Żąda 15 MB na pierścień 5 buforów listy komend po 3 MB albo, przy P+0x543 bit 3, 16 MB: 4 bufory listy po 2 MB i drugi pierścień 4 × 2 MB, prawdopodobnie na wierzchołki ścieżki C. Gdy VxD przydzieli mniej, HAL bierze 4 bufory po (przydzielone MB × 64 KB). Gdy nie przydzieli nic albo wywołanie się nie uda, HAL zapala G+0x56 bit 18 (`AGPCmdListOff`) i pracuje bez list komend (pewne). Sterta tekstur AGP to (RAM − bufory − 12 MB)/2, najwyżej 20 MB, o ile nie nadpisze jej wartość z rejestru (`AGPTextureSize`).
 
 ## Możliwości Direct3D zgłaszane przez sterownik
 
@@ -115,7 +120,9 @@ Adresy są względem BAR1 (MMIO). Znaczenia pochodzą z tego, jak HAL używa rej
 
 | Rejestr | Zawartość |
 | --- | --- |
-| 0x2120 | stan silnika; bit 2 = zajęty (czekanie przed zapisem bufora komend) |
+| 0x2120 | stan silnika; HAL, `.drv` i mini-VDD czekają, aż bit 2 będzie 1, więc 1 znaczy gotowość (wcześniejszy opis „bit 2 = zajęty” był odwrotny) |
+| 0x216C | mini-VDD wpisuje 0x04000000 przed przejściem do VGA i przed uśpieniem, między dwoma czekaniami na 0x2120 bit 2 (znaczenie nieznane; może zatrzymanie silnika) |
+| 0x2110 | mini-VDD wpisuje 0x10000000 przed przejściem do VGA, ale tylko dla starszych układów (nie XP) |
 | 0x2124 | słowo komendy: bajt 0 = operacja (1 = BLT), bajt 1 = kod formatu pikseli, bajt 2 = flagi, bajt 3 = ROP; zapis uruchamia operację |
 | 0x2128 | flagi rysowania (kierunek, klucz koloru źródła/celu; wartości 3, 4, 7 oraz bity 0x1000 i 0x10000) |
 | 0x2130, 0x2134 | klucze koloru (dolna i górna granica?) |
@@ -125,6 +132,8 @@ Adresy są względem BAR1 (MMIO). Znaczenia pochodzą z tego, jak HAL używa rej
 | 0x2150 | powierzchnia celu: bity 0–20 = offset/16, bity 22–31 = pitch/16 |
 | 0x2154 | powierzchnia źródła, kodowanie jak 0x2150 |
 | 0x2158, 0x215C | kolor pierwszego planu i tła |
+| 0x2126 | bit 0 ustawiany przy inicjalizacji, bit 1 przy `InternalBusIs128` (z `.drv`) |
+| 0x2180–0x21FF | okno danych: wzór 8×8 i dane jednobarwne, do 32 słów naraz (z `.drv`) |
 
 **Listy komend (bus master)**
 
@@ -143,7 +152,8 @@ Układ rejestrów od 0x2300 zgadza się z opisem bus mastera w karcie katalogowe
 
 | Rejestr | Zawartość |
 | --- | --- |
-| 0x2800 | stan 3D; bit 0 = bezczynny, bit 31 = gotowy po resecie |
+| 0x2800 | stan 3D; bit 0 = bezczynny, bit 31 = gotowy po resecie; `.drv` uznaje cały układ za bezczynny przy 0x2800 & 0xC1FF77FF = 0x80AA02FF |
+| 0x2804 | `.drv` wpisuje przy ustawianiu trybu stałą 0x19980824 (znaczenie nieznane) |
 | 0x2818 | format wierzchołka (bit 0x1000 = specular, 0x4000 = perspektywa, 0x8000 = Z) |
 | 0x281C | komenda prymitywu; wzór 0x1FFF00 w bitach 8–20 oznacza zawieszenie |
 | 0x2820–0x2864 | port danych wierzchołków (do 18 słów) |
@@ -174,6 +184,9 @@ Układ rejestrów od 0x2300 zgadza się z opisem bus mastera w karcie katalogowe
 | --- | --- |
 | 0x2FFC | klucz odblokowania; przed każdym zapisem do 0x2F40–0x2F50 HAL wpisuje kolejno 0x46455858 i 0x41584998 |
 | 0x2F40–0x2F50 | parametry silnika 3D przywracane po resecie (stałe wartości) |
+| 0x2F70, 0x2F74 | `.drv` wpisuje tu te same dwie wartości klucza co HAL do 0x2FFC, raz przed serią zapisów |
+| 0x2F00–0x2F08 | obszar 256 KB w pamięci karty: adres/16, rozmiar/16 − 1, 0x882000; włącza go bit 22 rejestru 0x2C04 (sekcja o `.drv`) |
+| GR2A bit 0 | `.drv` gasi go na czas odpytywania stanu i na stałe po załadowaniu HAL-a; znaczenie nieznane |
 
 Pełne pary „offset rejestru cieniowego → rejestr” są w skrypcie `re/tools/regmap.py` w przestrzeni roboczej. Nie publikuję tu kodu ani listingów Tridenta, tylko wnioski o rejestrach sprzętu.
 
@@ -240,9 +253,27 @@ Oba moduły mają sporo przełączników. Część z nich przyda się do pomiar�
 | `ZDualPort`, `TDualPort` | `D3DPerformance` | sprawdzane tylko przy jednej z flag konfiguracji G; dotyczą obszaru 16 MB za początkiem framebuffera; znaczenie niejasne |
 | `OperationFlags`, `TextureFormatCnt`, `ViewPortAdjust` | `BladeXP.dat` | profil dla programu: sekcja INI to ścieżka pliku programu; pliku nie ma w pakiecie |
 
-**Sterownik 2D (`trid9910.drv`)**, wartości w kluczu sterownika: `AGPCmdListOff`, `2DAGPCmdListOn`, `AGPTextureOff`, `AGPTextureOnly`, `ForceAGP1X`, `ForceDVDAGP1X`, `AGPFlagEffect`, `InternalBusIs128`, `EnableDualPort`, `EnableMemPatch`, `EnableS2MPatch`, `CubemapTexture`, `GraphicEngineDisable`, `EnableAGPDrvDefault` oraz grupa ustawień obrotu ekranu i TV.
+**Sterownik 2D (`trid9910.drv`)** czyta podklucz `tConfig` przy starcie. Większość wartości to pojedyncze bity w słowach flag G, opisane w tablicy (nazwa, słowo, maska, wartość domyślna). Wartość tekstowa „1” ustawia bit, który domyślnie jest zgaszony; w drugiej grupie domyślnie zapalony bit gasi dopiero „0”. Inna wartość albo brak wpisu zostawia ustawienie domyślne (pewne). Bity czyta też HAL, więc część z tych przełączników działa na Direct3D.
 
-Dwie wartości są szczególnie ciekawe. `2DAGPCmdListOn` sugeruje, że domyślnie 2D nie korzysta z listy komend. `GraphicEngineDisable` pozwala wyłączyć akcelerację 2D i zmierzyć sam silnik DIB.
+| Wartość | Bit w G | Domyślnie | INF | Do czego służy (wg kodu) |
+| --- | --- | --- | --- | --- |
+| `NotBiosDefRef` | +0x56 bit 12 | 0 | – | |
+| `MonitorDeviceSwitching` | +0x62 bit 5 | 0 | – | |
+| `PCIRetryOff` | +0x62 bit 19 | 0 | 0 | |
+| `OffScreenDeviceBitmap` | +0x62 bit 10 | 0 | 1 | bitmapy GDI w pamięci karty |
+| `AGPCmdListOff` | +0x56 bit 18 | 0 | 0 | HAL nie używa list komend |
+| `2DAGPCmdListOn` | +0x5A bit 15 | 0 | – | lista komend dla 2D (niżej) |
+| `PCICmdListOff` | +0x56 bit 17 | 0 | 0 | wyłącza obszar 256 KB z rejestrów 0x2F00–0x2F08 (niżej) |
+| `AGPTextureOff`, `AGPTextureOnly`, `ForceAGP1X` | +0x5A bity 1, 2, 3 | 0 | – | |
+| `ForceDVDAGP1X` | +0x56 bit 8 | 0 | – | |
+| `AGPFlagEffect` | +0x5A bit 5 | 0 | – | |
+| `TVBypassIsOff` | +0x5A bit 18 | 0 | – | |
+| `DrvSupportSubtitle`, `InternalBusIs128`, `MonitorHas2State` | +0x5E bity 0, 2, 5 | 0 | – | `InternalBusIs128` ustawia bit 1 rejestru 0x2126 |
+| `PowerSavingOn` | +0x5E bit 11 | 0 | – | |
+| `EnableDualPort`, `EnableMemPatch`, `EnableS2MPatch` | +0x5E bity 3, 7, 10 | 1 | – | |
+| `CubemapTexture`, `HSCBOff`, `EnableAGPDrvDefault` | +0x5E bity 12, 13, 14 | 1 | – | |
+
+Poza tablicą: `GraphicEngineDisable` = 1 ustawia flagę obu urządzeń, przez którą całe GDI idzie do silnika DIB (dobry przełącznik do pomiaru), a obrót ekranu i ustawienia TV są czytane osobno.
 
 **Wyjątki dla gier.** HAL rozpoznaje aplikacje po klasie okna, tytule albo nazwie pliku i wtedy zmienia zachowanie, najczęściej liczbę zgłaszanych formatów tekstur lub ustawienia viewportu:
 
@@ -256,6 +287,223 @@ HAL czyta też plik `\BladeXP.dat` z katalogu systemowego. To baza profili gier 
 
 Ta lista to najpewniej lista gier, w których sterownik miał znane błędy. Warto z niej zrobić zestaw testów zgodności nowego sterownika.
 
+## Sterownik 16-bitowy `trid9910.drv`
+
+Wnioski z pełnej dekompilacji (555 funkcji). Adresy jak w Ghidrze: segmenty kodu 1000–1040, dane (DGROUP) 1048. Pewność: „pewne” oznacza wprost z kodu, „prawdopodobne” to interpretacja, „do sprawdzenia” wymaga Tecry albo innego modułu.
+
+### Budowa
+
+- Ministerownik na silniku DIB Microsoftu. Każdy eksport GDI albo programuje układ, albo oddaje pracę funkcji silnika DIB o tym samym znaczeniu. Proste eksporty (`COLORINFO`, `PIXEL`, `SCANLR` i podobne) od razu skaczą do silnika DIB (pewne).
+- `BITBLT` i `EXTTEXTOUT` skaczą przez dwa wskaźniki w DGROUP (0x2D90 i 0x2D98). Domyślnie wskazują wersje z zapisem rejestrów przez MMIO (1028:0110, 1000:8100). Gdy działa lista komend 2D, sterownik podmienia je na wersje z listą (1030:0110, 1000:99A0). `OUTPUT`, `DIBTODEVICE` i `STRETCHDIBITS` mają obie wersje w sobie i wybierają je flagą G+0x56 bit 19 (pewne).
+- Segment 1020 obsługuje programowy obrót ekranu (90°, 180°, 270°) przez bufor cienia (prawdopodobne).
+- Importuje tylko KERNEL, DIBENG i WIN87EM. Z mini-VDD rozmawia przez API VDD, a z HAL-em przez strukturę G (pewne).
+
+### Struktura G i stan sterownika
+
+G to fragment segmentu danych `.drv` pod DGROUP:0x652A, długości 0x127 B, zerowany przy starcie. Punkt wejścia API VDD (+0x02) sterownik pobiera zaraz potem przez INT 2Fh, AX=1684h, BX=000Ah (pewne). Pola wspólne z HAL-em opisuje tabela w sekcji o inicjalizacji.
+
+Stan sterownika trzymany w słowach flag, wybór (pewne z kodu, nazwy moje):
+
+| Bit | Znaczenie |
+| --- | --- |
+| +0x56 bit 0 | Windows w tle (pełnoekranowy DOS): nie dotykać układu |
+| +0x56 bit 2 | przechwycenia INT 10h i INT 2Fh są założone |
+| +0x56 bit 19 | lista komend 2D gotowa i używana |
+| +0x5A bit 9 | obszar 256 KB z rejestrów 0x2F00–0x2F08 włączony |
+| +0x5A bit 27 | działa DirectDraw (obiekt sterownika istnieje) |
+| +0x62 bit 4 | Windows 98 lub nowszy (wersja ≥ 4.10 z `GetVersionEx`) |
+| +0x62 bit 11 | DirectDraw ma utworzony obiekt sterownika (licznik w P) |
+| +0x62 bit 15 | numer kompilacji systemu ≥ 0x403; Windows 98 to spełnia. Od tego bitu zależy, czy funkcje czekania sprawdzają transfer listy komend |
+
+### Współpraca z DirectDraw i HAL-em
+
+Sterownik obsługuje polecenia DCI, którymi DirectDraw w Windows 98 rozmawia ze sterownikiem ekranu (escape w `CONTROL`, funkcja 1008:A5F6; pewne):
+
+- `DDGET32BITDRIVERNAME` zwraca nazwę `TRID9910.DLL`, wejście `DriverInit` i wskaźnik 16:16 na G jako kontekst. Zaraz potem `.drv` zapamiętuje rejestr GR2A i gasi jego bit 0.
+- `DDCREATEDRIVEROBJECT` buduje `DDHALINFO` (1008:DC4E) i zwraca jego adres. Stertę pamięci nielokalnej opisuje od adresu z G+0x10D na 16 MB, więc HAL musi wypełnić to pole w `DriverInit`, zanim to polecenie przyjdzie (prawdopodobne: tak wynika z kolejności poleceń DCI).
+- `DestroyDriver` to 16-bitowy callback `.drv` (1008:DB62) wpisany do `DDHAL_DDCALLBACKS`.
+
+**Wejście w tryb DirectDraw.** Utworzenie obiektu sterownika (1008:DABA, wołane też po zmianie trybu) robi kolejno (pewne):
+
+1. zwiększa licznik użyć i ustawia G+0x62 bit 11;
+2. zwalnia bufory listy komend 2D w mini-VDD i przełącza `BITBLT` z powrotem na MMIO;
+3. ustawia „działa DirectDraw” (G+0x5A bit 27);
+4. czeka na bezczynność układu i gasi bit 22 rejestru 0x2C04 (obszar 256 KB);
+5. wypełnia `DDHALINFO` i woła funkcję z P+0x0C.
+
+`DestroyDriver` cofa te zmiany: przywraca GR2A, gasi bit 27, włącza obszar 256 KB i listę komend 2D, jeśli była włączona w rejestrze.
+
+**Skutek flagi „działa DirectDraw”.** Przed każdą przyspieszoną operacją GDI `.drv` czeka na koniec bieżącego transferu listy komend i na bezczynność całego układu. To samo robi `deBeginAccess` (1008:8A1A), callback, który silnik DIB woła przed każdym programowym dostępem do pamięci karty. Bez DirectDraw ten callback czeka tylko na bezczynność układu (pewne).
+
+**Bajt „silnik zajęty” (G+0x88).** `.drv` wpisuje 0xFF na czas pętli rysowania glifów i części blitów, HAL na czas Lock, Blt i DrawPrimitives2; po pracy oba wpisują 0. Żaden z nich go nie czyta. Mini-VDD przekazuje adres bajtu do VDD Microsoftu usługą `Set_Sleep_Flag_Addr` (pewne), więc VDD nie przełącza ekranu, np. na pełnoekranowy DOS, dopóki bajt jest niezerowy (prawdopodobne, ze znaczenia usługi). Adres dostaje też każdy program, który zapyta przez prywatną escape (kod 0x6C).
+
+**API VDD.** `.drv` woła punkt wejścia z G+0x02 z EAX = 0x83, numerem podfunkcji w ECX i argumentem w EDX (pewne). Wywołanie trafia do funkcji `REGISTER_DISPLAY_DRIVER` mini-VDD. Po ustawieniu trybu `.drv` przekazuje adresy bajtu zajętości i słów flag oraz liniowe adresy MMIO i framebuffera; podfunkcje 8, 9 i 0xC obsługują bufory listy komend 2D. Pełna tabela podfunkcji jest w sekcji o mini-VDD.
+
+**Prywatna escape.** Kody 0x64–0x6D w `CONTROL` (1000:B294) zwracają liniowe adresy: MMIO, słów flag, G+0xDD, bajtu zajętości i struktur urządzeń. Korzystają z niej prawdopodobnie narzędzia Tridenta, nie HAL.
+
+### Czekanie na układ
+
+| Funkcja | Czeka, aż |
+| --- | --- |
+| 1000:4B9B | cały układ jest bezczynny: 0x2800 & 0xC1FF77FF = 0x80AA02FF |
+| 1000:4ADF | (tylko przy G+0x5A bit 6) 0x2120 bit 2 = 1; potem skończy się transfer listy komend (0x2370 bit 8 = 0, tylko przy G+0x62 bit 15); potem jak 4B9B |
+| 1000:4CD5 | sprawdza to samo co 4ADF jeden raz i zwraca wynik; używa go `MOVECURSOR` |
+| 1000:4C0B | 0x2120 bit 2 = 1; przy ustawianiu trybu i powrocie z DOS-a |
+
+Wszystkie czekają bez limitu czasu, w przeciwieństwie do HAL-a. Na czas odpytywania gaszą bit 0 rejestru GR2A, jeśli był zapalony, i potem go przywracają; po załadowaniu HAL-a bit jest zgaszony na stałe (pewne). Znaczenie bitu nieznane. Hipoteza do sprawdzenia: steruje wstrzymywaniem magistrali (PCI retry) przy zapisie do zajętego silnika.
+
+Wzorzec bezczynności z 0x2800 jest ostrzejszy niż w HAL-u, który patrzy tylko na bity 0 i 31. Wymaga jedynek w bitach 0–7, 9, 17, 19, 21, 23 i 31 oraz zer w bitach 8, 10, 12–14, 16, 18, 20, 22, 24 i 30. `.drv` sprawdza go przed każdym programowym dostępem do pamięci karty, więc wzorzec obejmuje też silnik 2D (prawdopodobne).
+
+### Ścieżki 2D
+
+**MMIO (domyślna).** Sterownik wpisuje parametry do rejestrów 2D (0x2125–0x215C), a na końcu kod operacji do 0x2124 (pewne). Nie sprawdza przy tym stanu silnika ani miejsca w kolejce, czyli zakłada, że układ przyjmie albo wstrzyma zapis (prawdopodobne). Może w tym pomagać obszar 256 KB (niżej). Wzór 8×8 i dane jednobarwne (glify, bitmapy mono) idą przez okno 0x2180–0x21FF. Sterownik pisze tam najwyżej 32 słowa naraz i kolejną porcję znów od 0x2180, więc okno działa jak port danych (pewne co do zapisu).
+
+**Lista komend 2D (domyślnie wyłączona).** Włącza ją dopiero `2DAGPCmdListOn` = 1, którego INF nie ustawia. Do tego mini-VDD musi przydzielić bufory, G+0x62 bit 15 musi być zapalony, a DirectDraw nie może działać (pewne). Pakiety mają ten sam format co w HAL-u (`0x7F88iiiM` i wartość, NOP-y do 16 B).
+
+Sterownik ma dwa bufory po 4 MB i używa ich na zmianę (pewne):
+
+1. Przed startem nowej listy czeka na koniec poprzedniej (4ADF).
+2. Startuje listę zapisami: 0x236C = 0xF0000000, długość do 0x234C, adres do 0x2350, 0 do 0x2354, 0xB0000 do 0x2368. HAL wpisuje do 0x2368 0xA0000 albo 0xA0001.
+3. Zamienia bufory.
+
+W locie jest więc najwyżej jedna lista. `DIBTODEVICE` i `STRETCHDIBITS` czekają zaraz po starcie, więc u nich lista nic nie daje.
+
+**Co jest przyspieszone** (prawdopodobne, ze struktury kodu; szczegóły do rozpisania):
+
+| Eksport | Sprzętowo | Do silnika DIB |
+| --- | --- | --- |
+| `BITBLT` | wypełnienia kolorem i wzorem, kopie w pamięci karty, rozwijanie bitmap mono, ROP-y z tablicy skoków | cel poza pamięcią karty, translacja palety, bit BUSY w urządzeniu, Windows w tle, `GraphicEngineDisable` |
+| `EXTTEXTOUT` | glify przez okno danych 0x2180 | pozostałe przypadki |
+| `OUTPUT` | style 4, 5, 18, 22, 80 i 81: scanlines, linie, wielokąty, serie scanlines | pozostałe style |
+| `DIBTODEVICE`, `STRETCHDIBITS` | część przypadków | reszta |
+| `STRETCHBLT`, `DIBBLT`, `BITMAPBITS` | nic | wszystko, po czekaniu na układ |
+
+`.drv` na czas własnego blitu ustawia bit BUSY (0x10) w polu flag urządzenia ekranu i sam odsyła do silnika DIB operacje na urządzeniu z tym bitem. Zgodnie z konwencją silnika DIB ten bit ustawia też DirectDraw, gdy aplikacja trzyma zablokowaną powierzchnię ekranu (prawdopodobne).
+
+### Ustawianie trybu, DOS i rejestry ukryte
+
+- Funkcja ustawiania trybu (1008:3066) programuje m.in.: SR11 = 0x92 (tę samą wartość daje `EnableAGPAdjust` w HAL-u), 0x2126 = 1 albo 3 przy `InternalBusIs128`, CR39, SR7A, SR7C, SR7D, SR7E i CR91 (pewne; znaczenie bitów nieznane).
+- Rejestry ukryte: 0x2804 = 0x19980824, klucz w parze 0x2F70/0x2F74 (te same dwie wartości, które HAL wpisuje kolejno do 0x2FFC przed każdym zapisem), 0x2F00 = 0, 0x2F04 = 0x80000800, 0x2F08 = 0x550200. Do 0x2F40–0x2F50 trafiają te same stałe co przy resecie w HAL-u (pewne).
+- **Obszar 256 KB.** Sterownik zabiera 256 KB z początku wolnej pamięci karty, wpisuje 0x2F00 = adres/16, 0x2F04 = 0x3FFF (rozmiar/16 − 1), 0x2F08 = 0x882000 i zapala bit 22 rejestru 0x2C04 (pewne). Obszar jest włączony tylko wtedy, gdy nie działa DirectDraw, a wyłącza go `PCICmdListOff` = 1. Hipoteza do sprawdzenia: to bufor w pamięci karty, do którego układ przelewa komendy zapisane przez MMIO, gdy kolejka wewnętrzna jest pełna.
+- INT 10h: przed ustawieniem trybu przez BIOS (AH = 0) `.drv` przygotowuje układ (1000:2194), chyba że Windows jest w tle (pewne).
+- INT 2Fh 4001h i 4002h: przejście w tło (pełnoekranowy DOS) zapala G+0x56 bit 0. Powrót ustawia tryb i stan silnika od nowa (pewne).
+
+### Wnioski dla nowego HAL-a
+
+1. Gdy działa DirectDraw, `.drv` przed każdym dostępem do układu czeka na koniec transferu listy i bezczynność silników. Nowy HAL może więc wracać z wywołań z listą w trakcie wykonywania, tak jak oryginał (pewne).
+2. `.drv` nie wie o buforach, które HAL wstawił do kolejki, ale jeszcze nie wystartował. Nowy HAL nie może ich startować poza swoimi wywołaniami (np. z timera ani przerwania), bo zbiegnie się to z zapisem rejestrów 2D przez GDI. Do sprawdzenia: czy runtime DirectX w Windows 98 trzyma Win16Mutex w czasie wywołań HAL-a. Jeśli nie, ten wyścig istnieje już w oryginale.
+3. W aplikacjach w oknie każda operacja GDI czeka na całą pracę układu, więc im dłuższa kolejka HAL-a, tym dłużej stoi GDI. W grach pełnoekranowych GDI prawie nie pracuje.
+4. Nowy HAL musi wypełniać G+0x10D przed `DDCREATEDRIVEROBJECT` i ustawiać bajt G+0x88 na czas pracy z układem. Od tego bajtu zależy, czy VDD przełączy ekran (np. na DOS) w trakcie zapisu do rejestrów (sekcja o mini-VDD).
+5. `2DAGPCmdListOn` nie pomoże grom, bo lista 2D jest wyłączana, gdy działa DirectDraw. Na pulpicie daje najwyżej jedną listę w locie.
+
+## Mini-VDD `tvdd9910.vxd`
+
+Wnioski z pełnej dekompilacji (210 funkcji). VxD jest spłaszczony przez `tools/le2flat.py` i wczytany do Ghidry pod 0xC0000000 skryptem `tools/ghidra/VxdSetup.java`, który zamienia wywołania usług VxD (INT 20h) na nazwane wywołania. Adresy poniżej są liniowe w tym obrazie. Nazwy funkcji mini-VDD pochodzą z numeracji DDK, którą powtarza m.in. otwarty projekt vmdisp9x (MIT); pozycja w tablicy to numer × 4. Zgodność z kodem sprawdziłem na funkcjach zarządzania energią i `GET_NUM_UNITS`.
+
+### Start i tablica funkcji
+
+Przy inicjalizacji mini-VDD (pewne):
+
+- czyta wersję VMM, wynik CPUID(0) i identyfikator układu z SR0B (musi być 0xF3) oraz SR09 (rewizja). Rewizje 0x60–0x67 (i część 0x70–0x77) traktuje jako 0x9910, a Tecra ma 0x63; rewizje 0x80–0x87 jako 0x8820. Tylko te dwa układy mają w mini-VDD ścieżki z czekaniem na rejestr 0x2120;
+- dla części starszych rewizji liczy sumę kontrolną fragmentu własnego kodu (cel nieznany);
+- pobiera od VDD tablicę mini-VDD (usługa VDD `Get_Mini_Dispatch_Table`) i wpisuje do niej swoje funkcje.
+
+| Nr | Funkcja DDK | Adres | Co robi |
+| --- | --- | --- | --- |
+| 0 | `REGISTER_DISPLAY_DRIVER` | 0xC0007000 | prywatne API dla `.drv` (niżej) |
+| 1 | `GET_VDD_BANK` | 0xC0009000 | nierozpisane |
+| 4, 5 | `PRE_HIRES_TO_VGA`, `POST_HIRES_TO_VGA` | 0xC000900A, 0xC0009378 | przejście do pełnoekranowego DOS-a i powrót (niżej) |
+| 11, 12 | `ACCESS_VGA_MEMORY_MODE`, `ACCESS_LINEAR_MEMORY_MODE` | 0xC00000DD, 0xC0000145 | zapala i gasi G+0x56 bit 10 |
+| 13, 14 | `ENABLE_TRAPS`, `DISABLE_TRAPS` | 0xC0009467, 0xC0009487 | nierozpisane |
+| 19 | `VIRTUALIZE_SEQUENCER_OUT` | 0xC00094C9 | tylko dla układu o identyfikatorze 0xF339, nie dla XP |
+| 26 | `DISPLAY_DRIVER_DISABLING` | 0xC00077D9 | wyłącza pułapki (woła nr 14) |
+| 29 | `POST_CRTC_MODE_CHANGE` | 0xC000754D | nierozpisane |
+| 49 | `GET_NUM_UNITS` | 0xC0007587 | zwraca 1, chyba że ustawienie w rejestrze Windows mówi inaczej |
+| 52–55 | `SET`/`GET_ADAPTER_POWER_STATE(_CAPS)`, `SET`/`GET_MONITOR_POWER_STATE(_CAPS)` | 0xC000053B, 0xC00003D2, 0xC00003F0, 0xC00003EA | tylko od Windows 98 (VMM ≥ 4.10); stany D0–D3, w Windows Me także hibernacja |
+| 57, 58 | `I2C_OPEN`, `I2C_ACCESS` | 0xC0003BF0, 0xC0003DBF | tylko od Windows 98 |
+
+Mini-VDD nie ma funkcji `MAKE_HARDWARE_NOT_BUSY` (nr 15). VDD nie pyta go więc o zajętość silnika przed przełączeniem ekranu i zdaje się na bajt zajętości G+0x88 (niżej).
+
+### Prywatne API dla `.drv`
+
+`.drv` woła VDD z EAX = 0x83, numerem podfunkcji w ECX i argumentem w EDX. VDD przekazuje to wywołanie do funkcji nr 0 (prawdopodobne: tak działa ten mechanizm według DDK, a kodu VDD nie oglądałem). Adresy 16:16 mini-VDD zamienia na liniowe (`Map_Flat`) i zapamiętuje (pewne):
+
+| ECX | Argument od `.drv` | Co robi mini-VDD |
+| --- | --- | --- |
+| 0 | liczba | zapamiętuje; od niej zależy dodatkowe wywołanie BIOS przy przejściu do VGA |
+| 1 | adres G+0x88 | raz przekazuje adres do VDD usługą `Set_Sleep_Flag_Addr` |
+| 2, 0x20, 0x21, 3, 0xE | adresy G+0x56, G+0x5A, G+0x5E, G+0x62, G+0x66 | zapamiętuje, potem czyta i zmienia bity (tabela niżej) |
+| 0xF, 0x10 | liniowe adresy MMIO (G+0x4C) i framebuffera (G+0x20) | zapamiętuje; przez MMIO czeka na silnik i pisze rejestry VGA (pod tymi samymi offsetami co porty) |
+| 8 | – | przydziela w aperturze AGP dwa bufory po 4 MB (usługi VMM `_GARTReserve` i `_GARTCommit`, tylko przy VMM > 4.02) i zwraca ich adresy liniowe i fizyczne |
+| 9 | – | tworzy dla tych buforów selektory danych |
+| 0xC | – | zwalnia bufory |
+| 0xA | przesunięcie w EDX, adres fizyczny framebuffera w ESI | woła usługę urządzenia VxD 0x4A z typem 2 dla pamięci od przesunięcia do końca zmapowanego obszaru. To prawdopodobnie włączenie write-combining dla framebuffera przez MTRR (do sprawdzenia) |
+| 0xB | – | gdy bit 0 GR5B = 0, gasi bit 4 GR33 (znaczenie nieznane) |
+| 4, 5, 0xF0 | – | ładowanie i zwalnianie `thotkey.vxd` przez VXDLDR (prawdopodobne) |
+| każda inna wartość | ECX = rozmiar, EDX = adres fizyczny | mapuje pamięć fizyczną, tworzy selektor LDT maszyny systemowej i zgłasza go VDD (`Register_Extra_Screen_Selector`). Zwraca adres liniowy w EDX, a selektor w EAX. Tak `.drv` dostaje selektory framebuffera, drugiego obszaru pamięci i MMIO (1008:3516, 1008:361C) |
+
+**Bity słów flag `.drv` zmieniane przez mini-VDD** (pewne, chyba że zaznaczono):
+
+| Bit | Kiedy | Kto reaguje |
+| --- | --- | --- |
+| G+0x56 bit 10 | zapalony od `ACCESS_VGA_MEMORY_MODE` do `ACCESS_LINEAR_MEMORY_MODE`, gdy VDD daje maszynie DOS dostęp do pamięci VGA | HAL: Lock zwraca `DDERR_WASSTILLDRAWING`, a funkcja czytająca 0x2120 ustawia przedtem GR06 = 5 |
+| G+0x56 bit 5 | zapalany w stanie D3, gaszony w D0 | `.drv` sprawdza go w `REENABLE` |
+| G+0x5E bit 9 | przy każdej zmianie stanu zasilania karty | `.drv` w `REENABLE`, `VALIDATEMODE` i przy przełączaniu wyświetlaczy (szczegóły nierozpisane) |
+| G+0x5E bit 17 | przed przejściem do VGA i przy komunikacie `Begin_Message_Mode` (niebieski ekran systemu) | `.drv` przy przełączaniu wyświetlaczy (1008:9134, 1008:9FB2) |
+| G+0x5E bit 15 | tylko w Windows 95, po wybudzeniu | nierozpisane |
+| G+0x5A bit 16 | czyta go `SET_MONITOR_POWER_STATE` | – |
+| G+0x62 bity 2, 3 | czyta je `PRE_HIRES_TO_VGA`; zapalone dokładają wywołania BIOS przy przejściu do VGA (prawdopodobnie zależne od aktywnego wyświetlacza) | – |
+
+Dla porządku: Lock w HAL-u przy G+0x56 bit 0 (Windows w tle) zwraca `DDERR_SURFACELOST`.
+
+### Przejście do pełnoekranowego DOS-a
+
+`PRE_HIRES_TO_VGA` na XP robi kolejno (pewne):
+
+1. zapala G+0x5E bit 17;
+2. czeka, aż zapali się bit 2 rejestru 0x2120, najwyżej 65 535 odczytów;
+3. gasi bit 1 CR59, wpisuje 0x216C = 0x04000000 i znów czeka na bit 2 rejestru 0x2120;
+4. zeruje 300 KB od początku framebuffera;
+5. zapamiętuje indeksy rejestrów VGA i woła BIOS.
+
+Mini-VDD nie czeka przy tym na koniec transferu listy komend (0x2370) ani na wzorzec bezczynności 0x2800. Przed przełączeniem w środku pracy chroni więc bajt zajętości, który HAL ustawia na czas swoich wywołań. Listy wysłane wcześniej mogą jednak wciąż się wykonywać (prawdopodobne; do sprawdzenia, czy to problem w praktyce).
+
+### Zarządzanie energią
+
+- **Windows 98** (`SET_ADAPTER_POWER_STATE`): przy D3 zapisuje stan karty przez VBE 4F04h i zapala G+0x56 bit 5. Przy D0 odtwarza stan tą samą funkcją VBE i gasi bit. D1 i D2 zmieniają tylko bity wyjścia obrazu (pewne co do wywołań; znaczenie bitów prawdopodobne).
+- **Windows 95** (VMM < 4.10) nie ma tych funkcji. Mini-VDD przechwytuje wtedy `WM_POWERBROADCAST` (`SHELL_HookSystemBroadcast`). Przed uśpieniem czeka na 0x2120 bit 2 i wpisuje 0x216C = 0x04000000. Po wybudzeniu ustawia od nowa 0x2126, 0x2C04 = 0, 0x2804 = 0x19980824, klucz 0x2F70/0x2F74, 0x2F00 = 0, 0x2F04 = 0x80000800, 0x2F08 = 0x550200, 0x2F40–0x2F50 oraz CR3A (0x34 i 0x30, dwa razy). Tecra z Windows 98 tej ścieżki nie używa. To jednak najkrótsza znana lista rejestrów, które trzeba odtworzyć, żeby silnik ruszył po utracie zasilania (prawdopodobne).
+
+### `DeviceIoControl`
+
+| Kod | Działanie |
+| --- | --- |
+| 0x8002 | bufor list komend HAL-a w AGP (niżej) |
+| 0x10000002–0x10000005, 0x10000010, 0x10000020, 0x10000021 | prywatne: m.in. I2C (te same funkcje co nr 57 i 58 tablicy). HAL na uchwycie `TRID9910.vxd` woła tylko 0x8002, więc to kody dla narzędzi Tridenta (prawdopodobne) |
+| 0, 0xFFFFFFFF | otwarcie i zamknięcie uchwytu |
+
+**IOCTL 0x8002** (0xC0000CCB, pewne). Bufor wejściowy i wyjściowy to ta sama struktura pięciu dwordów:
+
+| Offset | Pole |
+| --- | --- |
+| +0x00 | żądana wielkość w MB (wejście) |
+| +0x04 | 1, gdy przydzielono mniej niż żądano |
+| +0x08 | przydzielona wielkość w MB |
+| +0x0C | adres liniowy obszaru |
+| +0x10 | adres obszaru w aperturze AGP |
+
+1. Mini-VDD zwalnia obszar z poprzedniego wywołania, jeśli był.
+2. Rezerwuje w aperturze MB × 256 stron (`_GARTReserve`). Przy niepowodzeniu zmniejsza żądanie o 1 MB i próbuje dalej, aż się uda albo dojdzie do zera.
+3. Zatwierdza (`_GARTCommit`) cały zarezerwowany obszar.
+
+Rodzaj pamięci to 1, gdy CPUID(0) zwraca w EAX 1 (stare procesory), w przeciwnym razie 2. Te wartości to prawdopodobnie flagi niebuforowanej i write-combining pamięci GART, więc na Pentium III-M Tecry obszar byłby write-combining. Przy VMM < 4.03 (Windows 95 bez AGP) VxD nic nie przydziela.
+
+### Wnioski dla nowego sterownika
+
+1. Nowy HAL może zostawić IOCTL 0x8002 bez zmian albo żądać innego rozmiaru. VxD sam zmniejszy przydział, gdy apertura jest za mała (pewne).
+2. Mini-VDD nie wie nic o listach komend HAL-a. Przed przejściem do DOS-a czeka tylko na 0x2120 bit 2 i na bajt zajętości. Nowy HAL powinien trzymać bajt G+0x88 w trakcie zapisu do rejestrów, tak jak oryginał. Do sprawdzenia na Tecrze: czy przełączenie na DOS w trakcie pracy listy coś psuje.
+3. Lock przy G+0x56 bit 10 i bit 0 musi kończyć się błędem, tak jak w oryginale. Inaczej aplikacja pisałaby do pamięci karty w czasie, gdy VDD przemapował ją dla DOS-a.
+4. Write-combining framebuffera ustawia mini-VDD na prośbę `.drv` (podfunkcja 0xA). Nowy HAL nie musi tego robić sam, ale warto sprawdzić na Tecrze, czy MTRR rzeczywiście jest ustawiony (prawdopodobne).
+
 ## Gdzie oryginał traci wydajność
 
 To wnioski z kodu, nie z pomiarów. Każdy punkt trzeba potwierdzić na Tecrze, zanim nowy sterownik zacznie coś robić inaczej. Kolejność to moja ocena wagi.
@@ -268,7 +516,7 @@ To wnioski z kodu, nie z pomiarów. Każdy punkt trzeba potwierdzić na Tecrze, 
 | 4 | **Czekanie przez aktywne odpytywanie MMIO.** Wszystkie pętle czytają rejestry stanu bez przerwy, z limitem do 5 mln odczytów. | CPU nie robi nic użytecznego w tym czasie, a każdy odczyt przez magistralę trwa długo. | Czekać rzadziej (punkt 1), a gdzie się musi, sprawdzać licznik w pamięci zamiast rejestru, jeśli układ potrafi go zapisać. |
 | 5 | **Renderowanie wieloprzebiegowe** wysyła całą geometrię ponownie dla każdego przebiegu. | W ścieżce B oznacza to podwójne kopiowanie wierzchołków. | Przy pobieraniu przez układ drugi przebieg kosztuje tylko indeksy. |
 | 6 | **Brak OpenGL ICD w Windows 98.** | Gry OpenGL działają programowo albo wcale. | Osobny etap: własny ICD, np. na bazie Mesy z końcówką dla tego układu. |
-| 7 | **2D w `trid9910.drv` jeszcze nieprzebadane.** Istnienie przełącznika `2DAGPCmdListOn` sugeruje, że domyślnie 2D programuje silnik bezpośrednio przez MMIO. | Nieznany. | Najpierw pomiar i analiza segmentów kodu 2D. |
+| 7 | **GDI czeka na cały układ, gdy działa DirectDraw.** `.drv` domyślnie programuje 2D przez MMIO bez czekania, ale przy istniejącym obiekcie DirectDraw każdą operację GDI i każdy dostęp silnika DIB poprzedza czekanie na koniec listy komend i bezczynność silników, bez limitu czasu. Lista komend 2D jest wtedy wyłączona. | W aplikacjach w oknie GDI stoi, dopóki układ nie skończy pracy 3D. Na pulpicie bez DirectDraw 2D jest lekkie. | Nie wydłużać bez potrzeby kolejki HAL-a w trybie okienkowym; zmierzyć koszt GDI przy działającym D3D. Zmiana zachowania `.drv` wymagałaby własnego `.drv`. |
 
 Co oryginał robi dobrze i warto zachować:
 
@@ -289,8 +537,11 @@ Punkty 1–4 dotyczą tylko HAL-a Direct3D i DirectDraw. Dobra wiadomość jest 
 | Bity formatu wierzchołka i układ składowych | pole kontekstu +0x4E8, tablica półbajtów +0x41C…+0x420, funkcje zapisu wierzchołków z tablicy 0xB010E3BC | format danych dla układu |
 | Bity 21–22 słów `0xFF8…` i kody 0x4600/0x7000/0x3800 | emitery ścieżek B i C | pełny opis komend prymitywów |
 | Przełączanie bufora ekranu | funkcja 0xB00B4BCE, rejestr ukryty 0x2F10 | flip bez czekania |
-| Struktura IOCTL 0x8002 i przydział AGP | `tvdd9910.vxd`, `vgartd.vxd` | własne bufory komend i wierzchołków |
-| Akceleracja 2D w GDI | segmenty kodu `trid9910.drv` (Ghidra rozkłada je dotąd częściowo) | etap 2: szybsze 2D w Windows |
+| Sterownik GART `vgartd.vxd`: jak obsługuje `_GARTReserve`/`_GARTCommit` i ile wynosi apertura (IOCTL 0x8002 w `tvdd9910.vxd` jest już opisany) | `vgartd.vxd` | własne bufory komend i wierzchołków |
+| Akceleracja 2D w GDI: dokładne przypadki w `BITBLT` (tablica ROP-ów), `DIBTODEVICE`, `STRETCHDIBITS` | `trid9910.drv`, 1028:0110, 1000:5E60, 1000:510A | etap 2: szybsze 2D w Windows |
+| Urządzenie VxD 0x4A (podfunkcja 0xA): czy to MTRR i write-combining framebuffera | `tvdd9910.vxd`, test na Tecrze | koszt zapisu do pamięci karty przez CPU |
+| Win16Mutex w czasie wywołań HAL-a | runtime DirectX (`ddraw.dll`, `d3dim.dll`) albo doświadczenie | bezpieczne startowanie list komend |
+| GR2A bit 0, wzorzec 0x2800, rejestr 0x2804, obszar 256 KB | doświadczenia na Tecrze | pełny opis synchronizacji |
 | `ZDualPort`, `TDualPort`, obszar FB+16 MB | inicjalizacja D3D (0xB00BCAD0) | rozkład pamięci przy 16 MB |
 
 **Metoda.**
