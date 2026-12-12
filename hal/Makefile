@@ -30,12 +30,12 @@ LDFLAGS := -shared -nostdlib -s \
            -Wl,--exclude-all-symbols
 LIBS    := -lkernel32 -luser32 -lgcc
 
-OBJS    := build/proxy.o build/measure.o build/newhal.o build/crt.o
+OBJS    := build/proxy.o build/measure.o build/newhal.o build/capture.o build/crt.o
 DLL     := build/trid9910.dll
 
 all: $(DLL) check
 
-build/%.o: %.c measure.h newhal.h ../tools/tecra/tridev.h | build
+build/%.o: %.c measure.h newhal.h capture.h ../tools/tecra/tridev.h ../tools/tecra/tridcap.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(DLL): $(OBJS) trid9910.def

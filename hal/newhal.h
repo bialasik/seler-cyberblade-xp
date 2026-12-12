@@ -20,6 +20,9 @@ IMPL new_impl_for(DWORD id);
  * na układzie (docs/06, „Jeden właściciel silnika”). Poza trybem new nic nie robi. */
 void new_before_orig(void);
 
+/* 1: oryginał to analizowana wersja 6.50.6046 (adresy jego danych są znane). */
+int new_original_known(HMODULE original);
+
 /* Włączone grupy podmian (NEW_*), do pamięci współdzielonej. */
 DWORD new_groups(void);
 

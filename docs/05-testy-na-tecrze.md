@@ -17,9 +17,11 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 | `fakeagent.py` | Mac, `tools/tecra/` | atrapa agenta w Pythonie do sprawdzania `tecractl.py` bez laptopa |
 | HAL | `hal/` | przy pierwszym `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; w trybie `measure` liczy czas callbacków oryginału w pamięci współdzielonej, którą czyta agent |
 | `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus`, blit z pracą CPU w tle, blit do jednej powierzchni z Lock drugiej, kopia z kluczem koloru i sprawdzenie poprawności odczytem (wypełnienie, kopia, klucz źródła, klucz celu), na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
-| `D3DBENCH.EXE` | Tecra, źródła w `tools/tecra/bench/` | test Direct3D 7: osiem scen (Clear, wypełnianie, trójkąty z pamięci aplikacji, indeksowane i z bufora wierzchołków, Lock tekstury w środku klatki, zmiany tekstur), pełny ekran 640×480×16 z Flip albo okno; czasy do pliku, znacznik przed każdym testem, opcjonalnie zrzuty klatek do BMP, a w oknie też porównanie okna na ekranie z buforem rysowania po każdym teście. Opcje opisuje nagłówek `d3dbench.c`. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
+| `D3DBENCH.EXE` | Tecra, źródła w `tools/tecra/bench/` | test Direct3D 7: 19 scen (Clear, wypełnianie, trójkąty z pamięci aplikacji, indeksowane, z bufora wierzchołków, paski, małe i duże trójkąty, Lock tekstury, Lock tylnego bufora, zmiany tekstur, tekstury małe i z mipmapami; lista w sekcji „Diagnoza 3D”), pełny ekran 640×480×16 z Flip albo okno; czasy do pliku, znacznik przed każdym testem, opcjonalnie zrzuty klatek do BMP, a w oknie też porównanie okna na ekranie z buforem rysowania po każdym teście. Opcje opisuje nagłówek `d3dbench.c`. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
 | `ENGTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | eksperymenty z silnikiem 2D przez MMIO (pytania etapu N1 z `docs/06`): odczyt rejestrów, przebieg bitów stanu w trakcie wypełnienia, kopia z nakładaniem, blity bez dodatkowych 1×1, druga operacja po bicie 31, zapis 0x216C, NOVSYNC przez CR51 bit 2 (test h), kolejka zapisów w pamięci karty (test q). Adresy MMIO i framebuffera bierze z pamięci współdzielonej pośrednika (tryb `measure` albo `new`). Każdy test idzie pod blokadą powierzchni ekranu (Win16Mutex), żeby GDI nie programowało silnika w tym samym czasie |
 | `FLIPTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | pełny ekran 640×480×16 z jednym tylnym buforem: Flip z vsync i bez, klatka 2D (wypełnienie i 50 sprite'ów) z vsync i bez, Flip z Lock, `GetFlipStatus`, poprawność obrazu po Flipie, klatka 2D ze sprite'ami z kluczem źródła (test 8), klatka 2D z 1 ms pracy CPU przed Flipem (test 9); trzeci argument wybiera testy |
+| `LISTTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | koszt pakietów listy komend: pożycza wolny bufor AGP z pierścienia oryginału (tylko przy pustym pierścieniu i znanej wersji HAL-a), wpisuje własną listę (NOP-y, zapisy rejestrów, serie) i uruchamia ją jak oryginał; czas od startu do końca transferu i bezczynności. Działa pod blokadą powierzchni ekranu, zawartość bufora przywraca |
+| `CAPDUMP.EXE`, `capdec.py` | Tecra i Mac | zapis list komend oryginału: pośrednik z `[hal] capture=KB` (`tecractl.py hal-new --capture KB`) po każdym callbacku kopiuje słowa, które oryginał dopisał do pierścienia, do pamięci współdzielonej (`tools/tecra/tridcap.h`, do KB na znacznik testu); `CAPDUMP` zapisuje ją do pliku, `capdec.py` na Macu rozkłada na pakiety (podsumowanie na test, zapisy rejestrów, zrzut pakietów). Kopiowanie z pamięci AGP spowalnia testy, więc czasy bierze się z przebiegu, w którym limit jest już wyczerpany |
 | `GDISTRES.EXE` | Tecra, źródła w `tools/tecra/bench/` | GDI równolegle z innym programem testowym: uruchamia go jako proces potomny i w tym czasie rysuje we własnym oknie na wierzchu (wypełnienia, kopie, tekst, piksele), sprawdzając wynik odczytem. Próbki z miejsc zasłoniętych pomija, bo `GetPixel` w Win98 zwraca tam piksel okna zasłaniającego, a nie błąd |
 
 Agent łączy się z Makiem, a nie odwrotnie. Na Tecrze nie trzeba nic otwierać, po restarcie agent sam wraca, a decyzje podejmuje Mac.
@@ -156,8 +158,8 @@ Wnioski:
 
 - **Pełny ekran: kolejka do 4 klatek.** `DrawPrimitives2` i Clear nie czekają na układ, a Flip czeka dopiero wtedy, gdy w kolejce są już 4 klatki; Lock na końcu testu opróżnia całą kolejkę (pewne: z vsync trwa dokładnie 66,6 ms = 4 × 16,67 ms, przy filltex 133 ms = 4 × 33,3 ms). Procesor i układ pracują więc równolegle, a Flip to czekanie na wolne miejsce w kolejce. Koszt: opóźnienie obrazu względem wejścia do 4 klatek. W teście vb czekanie przypada na `DrawPrimitives2` (duża partia czeka na wolny bufor listy komend), nie na Flip (prawdopodobne).
 - **Pełny ekran: wszystkie testy są ograniczone przez układ.** tris, itris i vb dają te same ~4,2 ms na klatkę, choć koszt `DrawPrimitives2` po stronie procesora różni się sześciokrotnie (80 µs na 100 trójkątów bez indeksów, 13 µs z indeksami); różnica przechodzi tylko w dłuższy Flip. Clear 640×480 (kolor i Z) zajmuje układ ok. 1,8 ms, więc 2000 trójkątów 10×10 px to ok. 2,4 ms, czyli ok. 1,2 µs na trójkąt w ścieżce B (prawdopodobne). Do rozstrzygnięcia, czy to ustawianie trójkąta, czy pobieranie listy komend: porównanie z `VertexBufEnable` = 1 i z krótszym formatem wierzchołka.
-- **Zmiana tekstury kosztuje układ ok. 16 µs.** W teście state klatka trwa 11,1 ms; po odjęciu Clear i 1000 małych trójkątów zostaje ok. 8 ms na 500 zmian (prawdopodobne; do sprawdzenia w kodzie `DrawPrimitives2`, czy przy zmianie tekstury wstawia czekanie albo przeładowanie całego stanu).
-- **Lock tekstury w pełnym ekranie trwa ok. 15 ms** i trzyma klatki na równo 60,0 fps, także z `DDFLIP_NOVSYNC`. W oknie ten sam Lock trwa 4,4 ms (52 fps). Samo opróżnienie kolejki (poprzednia klatka i Clear, ok. 4 ms) tego nie tłumaczy: Lock czeka też na coś związanego z odświeżaniem ekranu, najpewniej na wykonanie Flipa z listy komend (prawdopodobne; do sprawdzenia w kodzie Lock i Flip, 0xB00B405E i 0xB00B3A3E).
+- ~~Zmiana tekstury kosztuje układ ok. 16 µs.~~ **Błędny wniosek, poprawiony 13.12.2026** (sekcja „Diagnoza 3D”): 8 ms z 11,1 ms to trójkąty 10×10 px z całą teksturą 256×256 bez mipmap (ok. 8 µs każdy), a sama zmiana tekstury kosztuje 1,7–2,2 µs.
+- ~~Lock tekstury w pełnym ekranie trwa ok. 15 ms i czeka na odświeżenie.~~ **Błędny wniosek, poprawiony 13.12.2026:** w teście texlock 2000 trójkątów rysowało się z tą samą teksturą 256×256 zmniejszoną do 10×10 px, co daje ok. 16 ms pracy układu na klatkę; Lock czekał na tę pracę, a równe odstępy ok. 16,67 ms to jej czas, nie odświeżanie (panel ma 60,6 Hz, czyli 16,5 ms). Po poprawce testu Lock przy D3D kosztuje 0,2–0,8 ms na klatkę.
 - **Okno: wszystko synchronicznie.** Każde `DrawPrimitives2` czeka na koniec swojej pracy w układzie (w fill 10,9 ms na wywołanie, tyle co cała praca klatki), a Blt na ekran trwa 2,2 ms i też czeka. Lock na końcu testu trwa 17 µs, więc nic nie zostaje w kolejce (pewne). Procesor i układ nigdy nie pracują równolegle: tris w oknie 8,0 ms na klatkę wobec 4,2 ms w pełnym ekranie. Dlaczego `DrawPrimitives2` czeka tylko w oknie, do sprawdzenia w kodzie (warunek zależny od celu rysowania albo od obiektu DirectDraw w trybie współpracy z GDI).
 - **Skąd biorą się wierzchołki** (flagi `D3DHALDP2_*` w zdarzeniach, pośrednik od 12.12.2026): `DrawPrimitive` z 300 wierzchołkami z pamięci aplikacji runtime DX7 przekazuje bez kopiowania (flagi 0x09: `USERMEMVERTICES` i `SWAPCOMMANDBUFFER`), a małe wywołania po 6 wierzchołków (fill, filltex, state, prostokąt w texlock) kopiuje do własnego bufora wierzchołków i przekazuje razem z buforem komend (0x0C: `SWAPVERTEXBUFFER` i `SWAPCOMMANDBUFFER`, czasem z `REQVERTEXBUFSIZE`). Bufor wierzchołków aplikacji (test vb) przychodzi z flagą 0x08. Flaga `VIDMEMVERTEXBUF` nie pojawia się nigdzie, więc wszystkie bufory wierzchołków leżą w pamięci systemowej (pewne dla tego programu).
 - **Przyczyna synchronicznej pracy w oknie** (pewne, kod i pomiar): ContextCreate (0xB00BEDE0) uznaje kontekst za pełnoekranowy (pole +0x284) tylko wtedy, gdy cel rysowania ma rozmiar trybu ekranu. W pozostałych kontekstach Clear (0xB00F7DE0) oraz EndScene (stan `D3DRENDERSTATE_SCENECAPTURE` = 0, funkcja 0xB00BDCAE) zamykają listę komend, puszczają wszystkie zaległe i czekają na bezczynność układu; Clear robi to przed wypełnieniem i po nim. W zdarzeniach klatki okna widać to wprost: `DrawPrimitives2` z Clear 1,4 ms, 20 wywołań z trójkątami po 13 µs bez czekania, potem 12-bajtowe wywołanie z EndScene 3,2 ms (praca 2000 trójkątów), potem Blt 2,2 ms.
@@ -323,6 +325,56 @@ Kryterium z `docs/06`. Każda runda to GDISTRES razem z `DDTEST` (mnożnik 3), `
 - **Obraz poprawny** (pewne dla tych testów): zrzuty bufora rysowania z okna są identyczne co do bajtu z `shots-orig`, z E1 i bez. Nowe sprawdzenie w `D3DBENCH` (opcja `s` w oknie: po teście okno na ekranie porównane z buforem) daje 0 złych pikseli w każdym teście. Dwa przebiegi z GDISTRES: 0 złych pikseli GDI i zrzuty bez zmian.
 - **Pełny ekran bez zmian:** czasy jak przedtem, zrzuty identyczne (kontekst pełnoekranowy ma to pole już ustawione).
 - **Reszta różnicy do pełnego ekranu** to Blt 640×480 na ekran zamiast Flipa: ok. 2,3 ms pracy układu na klatkę, licząc z kopii 256×256 w `DDTEST` (prawdopodobne).
+
+## Diagnoza 3D: zapis list, `LISTTEST`, warianty `D3DBENCH` (13.12.2026)
+
+Cel: ustalić, gdzie idzie czas klatki D3D w oryginale i ile może dać własny `DrawPrimitives2` (N3). Sterownik Toshiby, tryb `new` (D3D w całości w oryginale), pełny ekran 640×480×16, Z 16 bit, Flip bez vsync, procesor 847 MHz.
+
+**D1: zapis list komend oryginału** (`hal-new --capture 512`, `CAPDUMP`, `capdec.py`; `work/results/cap-d3d.bin`, `cap-d2.bin`). Wszystkie słowa z przebiegu `D3DBENCH` rozkładają się na znane pakiety, bez nieznanych słów. Format pakietów i to, jak oryginał koduje trójkąty, paski, Clear i zmianę tekstury, opisuje `docs/03` („Format pakietów listy komend”).
+
+**D3: `LISTTEST`** (`work/results/listtest-1.txt`, bufor AGP 3 MB pożyczony z pierścienia oryginału):
+
+| Lista | Czas |
+| --- | --- |
+| 16 NOP-ów (sam narzut uruchomienia) | 7,1 µs |
+| NOP, od 16 K słów | 23 ns na słowo (ok. 174 MB/s) |
+| zapis rejestru 3D 0x2D94, stała albo zmienna wartość | 46 ns na pakiet (2 słowa) |
+| zapis rejestru 2D 0x2130 | 46 ns na pakiet |
+| seria 16 słów do 0x2CC0 | 397 ns (17 słów) |
+
+Układ wykonuje zapisy rejestrów w tempie pobierania słów: koszt pakietu to tylko jego długość, 23 ns na słowo (pewne dla tych rejestrów). Narzut jednej listy to ok. 7 µs.
+
+**D2: warianty `D3DBENCH`** (czas na klatkę; Clear w każdej klatce 1,84 ms; `work/results/d3d-d2-2.txt`, `d3d-tex-3.txt`, `d3d-base-fs2.txt`, `d3d-mip.txt`):
+
+| Test | Klatka | Na trójkąt, po odjęciu Clear |
+| --- | --- | --- |
+| 4 tris: 2000 trójkątów 10×10 px bez tekstury | 4205 µs | 1,18 µs |
+| 9 tiny: to samo, 2×2 px | 2765–3143 µs | 0,46–0,68 µs |
+| 10 big: to samo, 30×30 px | 11 104 µs | 4,6 µs (ok. 97 Mpix/s z Z) |
+| 11 strip: komórki 10×10 w paskach (6 słów na trójkąt zamiast 16) | 4193 µs | 1,18 µs |
+| 12 tex1: 500 × 2 trójkąty 10×10 z całą teksturą 256×256, bez zmiany tekstury | 10 014 µs | 8,2 µs |
+| 13 same: jak tex1, `SetTexture` tej samej tekstury co partię | 10 025 µs | 8,2 µs |
+| 8 state: jak tex1, tekstura zmieniana co partię | 11 125 µs | 9,3 µs (+2,2 µs na zmianę) |
+| 14 stex1: jak tex1, tekstura 8×8 | 3330 µs | 1,5 µs |
+| 15 stex: jak stex1, zmiana co partię | 4164 µs | 2,3 µs (+1,7 µs na zmianę) |
+| 19 mip: jak tex1, tekstura z 9 poziomami mipmap | 3213 µs | 1,4 µs |
+| 18 nolock: prostokąt z teksturą i 2000 trójkątów bez tekstury | 7950–8358 µs | – |
+| 7 texlock: to samo z Lock tekstury użytej przez prostokąt | 8676–8759 µs | – |
+| 17 texfree: to samo z Lock tekstury nieużywanej | 8450–8538 µs | – |
+| 16 bblock: tris i Lock tylnego bufora po scenie | 5535–5601 µs | – |
+
+Wnioski (pewne dla tych scen):
+
+- **Trójkąty kosztują tyle, ile pracy ma układ.** Mały trójkąt bez tekstury to 0,46–0,68 µs (rozrzut między przebiegami), 50 px 1,18 µs, potem ok. 97 Mpix/s z buforem Z. Paski (6 słów na trójkąt zamiast 16) i indeksy nie zmieniają czasu trójkątów 10×10, więc ilość danych w liście ich nie ogranicza. Dla najmniejszych trójkątów pobieranie 16 słów (0,37 µs) to większość ich czasu, więc tam krótsze kodowanie może coś dać (do sprawdzenia testem małych trójkątów w paskach).
+- **Zmiana tekstury kosztuje 1,7–2,2 µs**, z czego ok. 0,7 µs to pakiety stanu (ok. 15 zapisów rejestrów i seria do 0x2D50). `SetTexture` tej samej tekstury nic nie kosztuje (runtime albo oryginał je pomija).
+- **Najdroższe są tekstury zmniejszone bez mipmap:** trójkąt 10×10 px z całą teksturą 256×256 kosztuje ok. 8 µs, z mipmapami 1,4 µs, tyle co z teksturą 8×8. Oryginał zgłasza mipmapy (`TextureFilterCaps` 0x1F03073F) i układ je obsługuje, więc to wybór aplikacji, nie strata sterownika. Oryginał zgłasza też tekstury w AGP: 20 MB obok 15 MB lokalnych.
+- **Lock przy D3D kosztuje 0,2–0,8 ms na klatkę** (texlock i texfree wobec nolock): Lock opróżnia kolejkę, więc w tej klatce CPU i układ przestają pracować równolegle. Lock tekstury nieużywanej kosztuje tyle samo co używanej. Lock tylnego bufora dokłada 1,3 ms, ale tam czekanie na koniec rysowania jest konieczne.
+- **Eksperyment E2** (Lock tekstury przy D3D: opróżnienie list funkcjami oryginału, bez czekania na 0x2120 bit 2): czasy texlock, texfree i nolock bez zmian (8759, 8450, 7977 µs), zrzuty identyczne z oryginałem. Czekanie na zmianę początku obrazu w Locku nic nie kosztuje; kod E2 usunięty.
+- **CPU w `DrawPrimitives2`:** 18,5 µs na wywołanie ze 100 trójkątami (0,19 µs na trójkąt), czyli ok. 15% czasu, jaki te trójkąty zajmują układ.
+
+**Gdzie idzie czas klatki D3D w pełnym ekranie:** prawie cały w układzie (wypełnianie, Z, tekstury, ustawianie trójkątów). Oryginał trzyma do 4 klatek w kolejce, nie czeka w `DrawPrimitives2` ani w Clear i wysyła tylko zmienione rejestry. Własny `DrawPrimitives2` może zmniejszyć głównie koszt po stronie CPU (0,19 µs na trójkąt) i trochę narzutu zmiany tekstury; przepustowości układu nie zwiększy. Wnioski dla etapów: `docs/06`.
+
+Po usunięciu kodu E2 HAL wgrany ponownie: `D3DBENCH` z czasami jak wyżej (`work/results/d3d-final.txt`), zrzuty testów 1–6 i 8 identyczne z oryginałem (`shots-orig`).
 
 ## Zmiana sterownika
 

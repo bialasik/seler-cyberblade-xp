@@ -45,7 +45,7 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/05-testy-na-tecrze.md` | stanowisko testowe: agent na Tecrze w sieci lokalnej, `tecractl.py` na Macu, tryby HAL-a, zawieszenia, pomiary |
 | `docs/06-tryb-new.md` | projekt trybu `new`: co zostaje w oryginale, jeden właściciel silnika, etapy N0–N3, testy i kryteria |
 | `hal/` | nowy `trid9910.dll`: pośrednik ładujący oryginał, tryby `orig`, `measure` i `new` (`newhal.c`, etapy N0–N1 z `docs/06`), `make` w tym katalogu |
-| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`), `tecractl.py` (sterowanie z Maca), `fakeagent.py` (atrapa do testów), `tridev.h` (liczniki i pierścień zdarzeń HAL-a) |
+| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`, `GDISTRES.EXE`, `LISTTEST.EXE`, `CAPDUMP.EXE`), `tecractl.py` (sterowanie z Maca), `capdec.py` (dekoder zapisu list komend), `fakeagent.py` (atrapa do testów), `tridev.h` i `tridcap.h` (liczniki, pierścień zdarzeń i zapis list HAL-a) |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
 | `tools/le2flat.py` | spłaszcza VxD (format LE) z relokacjami do importu w Ghidrze |
@@ -115,8 +115,10 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    `stats`, zdarzenia `watch` + `calls`), `DDTEST.EXE` i `D3DBENCH.EXE` z pierwszymi
    wynikami (`docs/05`, punkty 8–10 tabeli strat w `docs/03`). Wyjaśnione: synchroniczna
    praca w oknie (Clear i EndScene czekają, gdy cel rysowania nie ma rozmiaru ekranu);
-   `VertexBufEnable`=1 jest wolniejsze i zawiesza układ (zostaje wyłączone). Otwarte:
-   Lock tekstury ~15 ms w pełnym ekranie (60 Hz), koszt zmiany tekstury (~16 µs układu).
+   `VertexBufEnable`=1 jest wolniejsze i zawiesza układ (zostaje wyłączone). Diagnoza 3D
+   (13.12.2026, `docs/05`): w pełnym ekranie oryginał jest blisko granic układu; zmiana
+   tekstury 1,7–2,2 µs, Lock przy D3D 0,2–0,8 ms na klatkę (wcześniejsze 16 µs i 15 ms były
+   błędem testu: tekstura 256×256 bez mipmap na trójkątach 10×10), pakiet listy 23 ns na słowo.
 4. Tryb `new` według `docs/06-tryb-new.md`: hybryda, w której oryginał zostaje
    przy `DriverInit`, stertach i powierzchniach, a callbacki silnika przechodzą do
    naszego kodu etapami: N0 szkielet, N1 2D przez MMIO bez D3D (Blt, Lock, Flip,
@@ -134,7 +136,9 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    naszego Blt: wywołanie 1,1 µs zamiast 8–9 µs, klatka 2D z 1 ms CPU 1663 µs zamiast
    3327 µs w oryginale. Pętla stabilności z GDI (`GDISTRES`, 4 min) bez błędów. Eksperyment E1
    (D3D w oknie bez opróżniania, `[new] e1=1`): `vb` w oknie 6,7 ms zamiast 9,7 ms, obraz bez
-   zmian; zostaje test przełączania na DOS. Następne: N2 (listy głównie pod D3D).
+   zmian; zostaje test przełączania na DOS. Diagnoza 3D (`docs/06`): własny `DrawPrimitives2`
+   (N2, N3) da w pełnym ekranie najwyżej kilka procent; duże różnice zostały w oknie (E1) i w
+   OpenGL (w pakiecie Toshiby tylko programowy).
 5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom
    dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

@@ -724,6 +724,11 @@ static int original_known(HMODULE m)
         && nt->OptionalHeader.SizeOfImage == ORIG_IMAGESIZE;
 }
 
+int new_original_known(HMODULE original)
+{
+    return original && original_known(original);
+}
+
 /* Cykle RDTSC na milisekundę, z licznika wydajności (2 ms czekania). Zmiana taktowania
  * (SpeedStep) przesuwa limity czekania najwyżej kilkukrotnie, co tu nie przeszkadza. */
 static unsigned long long calibrate(void)

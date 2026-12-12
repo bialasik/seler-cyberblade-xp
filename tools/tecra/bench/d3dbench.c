@@ -22,8 +22,20 @@
  *   5 itris    to samo indeksowane (DrawIndexedPrimitive, 50 czworokątów na wywołanie)
  *   6 vb       to samo z bufora wierzchołków (DrawPrimitiveVB), wypełnianego co klatkę z DISCARD
  *   7 texlock  prostokąt z teksturą, w środku sceny Lock tej tekstury i zmiana wiersza, potem
- *              trójkąty z nią (strata 1 z tabeli w docs/03)
+ *              2000 trójkątów bez tekstury (strata 1 z tabeli w docs/03; do 13.12.2026 trójkąty
+ *              miały tę teksturę i ich koszt zasłaniał koszt Locka)
  *   8 state    500 partii po 2 trójkąty, między partiami zmiana tekstury
+ *   9 tiny     jak tris, trójkąty ok. 2x2 px (koszt na trójkąt bez pikseli)
+ *  10 big      jak tris, trójkąty 30x30 px (koszt pikseli)
+ *  11 strip    2000 trójkątów jako 20 pasków po 100 (TRIANGLESTRIP), komórki 10x10 px
+ *  12 tex1     500 partii po 2 trójkąty 10x10 z teksturą 256x256, bez zmiany tekstury
+ *  13 same     jak tex1, SetTexture tej samej tekstury przed każdą partią
+ *  14 stex1    jak tex1, tekstura 8x8
+ *  15 stex     jak state, dwie tekstury 8x8 na zmianę
+ *  16 bblock   jak tris, po scenie Lock tylnego bufora i zapis wiersza
+ *  17 texfree  jak texlock, ale Lock drugiej tekstury, której klatka nie używa
+ *  18 nolock   jak texlock bez Locka (punkt odniesienia dla 7 i 17)
+ *  19 mip      jak tex1, tekstura z pełnym łańcuchem mipmap i filtrem liniowym między poziomami
  *
  * Kod wyjścia: 0 = OK, inaczej numer kroku z błędem (test * 100 + krok). Bez CRT. Kod własny.
  */
@@ -34,6 +46,7 @@
 #define NTRI   2000
 #define BATCH  100                          /* trójkątów w jednym wywołaniu */
 #define TEXSZ  256
+#define STEXSZ 8                                /* mała tekstura: cała mieści się w pamięci podręcznej */
 
 typedef struct TLV {
     float x, y, z, rhw;
@@ -48,7 +61,8 @@ static DWORD g_w = 640, g_h = 480;
 static LPDIRECTDRAW7 g_dd;
 static LPDIRECT3D7 g_d3d;
 static LPDIRECT3DDEVICE7 g_dev;
-static LPDIRECTDRAWSURFACE7 g_primary, g_back, g_z, g_tex[2];
+static LPDIRECTDRAWSURFACE7 g_primary, g_back, g_z, g_tex[2], g_stex[2], g_mip;
+static DWORD g_mip_levels;                 /* poziomy g_mip; 0: HAL nie dał mipmap */
 static LPDIRECTDRAWCLIPPER g_clip;
 static LPDIRECT3DVERTEXBUFFER7 g_vb;
 static DDPIXELFORMAT g_zpf, g_texpf;
@@ -56,6 +70,9 @@ static int g_have_z, g_have_tex;
 
 static TLV g_quad[6];                       /* cały ekran, u,v do 2,5 */
 static TLV g_tris[NTRI * 3];                /* trójkąty bez indeksów */
+static TLV g_tiny[NTRI * 3], g_big[NTRI * 3]; /* to samo, trójkąty 2 px i 30 px */
+#define STRIPV (BATCH + 2)                  /* wierzchołki paska ze 100 trójkątami */
+static TLV g_strip[NTRI / BATCH * STRIPV];
 static TLV g_qv[NTRI * 2];                  /* czworokąty: 4 wierzchołki na 2 trójkąty */
 static WORD g_qi[BATCH * 3];                /* indeksy jednej partii (50 czworokątów) */
 
@@ -180,18 +197,18 @@ static int setup_windowed(void)
     return 0;
 }
 
-static int fill_texture(LPDIRECTDRAWSURFACE7 t, int variant)
+static int fill_texture(LPDIRECTDRAWSURFACE7 t, int variant, DWORD size)
 {
     DDSURFACEDESC2 d;
-    DWORD x, y;
+    DWORD x, y, sh = size >= 64 ? 5 : 1;
 
     ZeroMemory(&d, sizeof d);
     d.dwSize = sizeof d;
     CHECK(40, IDirectDrawSurface7_Lock(t, NULL, &d, DDLOCK_WAIT | DDLOCK_WRITEONLY, NULL));
-    for (y = 0; y < TEXSZ; y++) {
+    for (y = 0; y < size; y++) {
         WORD *row = (WORD *)((BYTE *)d.lpSurface + y * d.lPitch);
-        for (x = 0; x < TEXSZ; x++) {
-            int check = ((x >> 5) ^ (y >> 5)) & 1;
+        for (x = 0; x < size; x++) {
+            int check = ((x >> sh) ^ (y >> sh)) & 1;
             row[x] = variant ? pack(&g_texpf, check ? 255 : 40, x, 255 - y)
                              : pack(&g_texpf, x, y, check ? 255 : 60);
         }
@@ -229,6 +246,32 @@ static void build_geometry(void)
         t[0].rhw = t[1].rhw = t[2].rhw = 1.0f;
         t[0].color = t[1].color = t[2].color = col;
         t[0].spec = t[1].spec = t[2].spec = 0;
+        CopyMemory(&g_tiny[i * 3], t, 3 * sizeof *t);
+        CopyMemory(&g_big[i * 3], t, 3 * sizeof *t);
+        g_tiny[i * 3 + 1].x = x + 2.0f;
+        g_tiny[i * 3 + 2].y = y + 2.0f;
+        if (cx > g_w - 32)
+            x = (float)(g_w - 32);
+        if (cy > g_h - 32)
+            y = (float)(g_h - 32);
+        g_big[i * 3].x = x;
+        g_big[i * 3].y = y;
+        g_big[i * 3 + 1].x = x + 30.0f;
+        g_big[i * 3 + 1].y = y;
+        g_big[i * 3 + 2].x = x;
+        g_big[i * 3 + 2].y = y + 30.0f;
+    }
+    for (i = 0; i < NTRI / BATCH * STRIPV; i++) {   /* paski: wstęgi komórek 10x10 */
+        DWORD s = i / STRIPV, k = i % STRIPV;
+        TLV *v = &g_strip[i];
+        v->x = 20.0f + (float)(k / 2) * 10.0f;
+        v->y = 10.0f + (float)s * 22.0f + (k & 1 ? 10.0f : 0.0f);
+        v->z = (float)s / 40.0f;
+        v->rhw = 1.0f;
+        v->color = 0xFF000000u | ((s * 2654435761u) >> 8);
+        v->spec = 0;
+        v->u = (float)(k / 2);
+        v->v = (float)(k & 1);
     }
     for (i = 0; i < NTRI / 2; i++) {        /* czworokąty dla wersji indeksowanej */
         DWORD cx = (i * 97u) % (g_w - 12) + 1, cy = (i * 41u + (i / 7) * 5u) % (g_h - 12) + 1;
@@ -342,6 +385,22 @@ static int init(void)
     out("urzadzenie: HAL, DevCaps %08lx, tekstury do %lux%lu, rasteryzacja %08lx\r\n",
         caps.dwDevCaps, caps.dwMaxTextureWidth, caps.dwMaxTextureHeight,
         caps.dpcTriCaps.dwRasterCaps);
+    out("tekstury: TextureCaps %08lx, TextureFilterCaps %08lx (mipmapy: %s)\r\n",
+        caps.dpcTriCaps.dwTextureCaps, caps.dpcTriCaps.dwTextureFilterCaps,
+        (caps.dpcTriCaps.dwTextureFilterCaps & (D3DPTFILTERCAPS_MIPNEAREST | D3DPTFILTERCAPS_MIPLINEAR
+            | D3DPTFILTERCAPS_LINEARMIPNEAREST | D3DPTFILTERCAPS_LINEARMIPLINEAR
+            | D3DPTFILTERCAPS_MIPFPOINT | D3DPTFILTERCAPS_MIPFLINEAR)) ? "tak" : "nie");
+    {
+        DDSCAPS2 c;
+        DWORD lt = 0, lf = 0, nt = 0, nf = 0;
+        ZeroMemory(&c, sizeof c);
+        c.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
+        IDirectDraw7_GetAvailableVidMem(g_dd, &c, &lt, &lf);
+        c.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY | DDSCAPS_NONLOCALVIDMEM;
+        IDirectDraw7_GetAvailableVidMem(g_dd, &c, &nt, &nf);
+        out("pamiec na tekstury: lokalna %lu KB (wolne %lu KB), AGP %lu KB (wolne %lu KB)\r\n",
+            lt >> 10, lf >> 10, nt >> 10, nf >> 10);
+    }
 
     vp.dwX = vp.dwY = 0;
     vp.dwWidth = g_w;
@@ -356,17 +415,49 @@ static int init(void)
         g_hr = E_FAIL;
         return -1;
     }
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < 4; i++) {
+        LPDIRECTDRAWSURFACE7 *t = i < 2 ? &g_tex[i] : &g_stex[i - 2];
+        DWORD size = i < 2 ? TEXSZ : STEXSZ;
         ZeroMemory(&d, sizeof d);
         d.dwSize = sizeof d;
         d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
-        d.dwWidth = d.dwHeight = TEXSZ;
+        d.dwWidth = d.dwHeight = size;
         d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY;
         d.ddpfPixelFormat = g_texpf;
-        CHECK(31, create_surface(&d, &g_tex[i]));
-        if (fill_texture(g_tex[i], i) < 0)
+        CHECK(31, create_surface(&d, t));
+        if (fill_texture(*t, i & 1, size) < 0)
             return -1;
     }
+
+    /* Tekstura 256x256 z pełnym łańcuchem mipmap (9 poziomów), jeśli HAL ją przyjmie. */
+    ZeroMemory(&d, sizeof d);
+    d.dwSize = sizeof d;
+    d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT | DDSD_MIPMAPCOUNT;
+    d.dwWidth = d.dwHeight = TEXSZ;
+    d.dwMipMapCount = 9;
+    d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_MIPMAP | DDSCAPS_COMPLEX | DDSCAPS_VIDEOMEMORY;
+    d.ddpfPixelFormat = g_texpf;
+    if (SUCCEEDED(create_surface(&d, &g_mip))) {
+        LPDIRECTDRAWSURFACE7 lvl = g_mip, next;
+        DDSCAPS2 mc;
+        DWORD size = TEXSZ;
+        IDirectDrawSurface7_AddRef(lvl);
+        for (;;) {
+            if (fill_texture(lvl, 0, size) < 0)
+                return -1;
+            g_mip_levels++;
+            ZeroMemory(&mc, sizeof mc);
+            mc.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_MIPMAP;
+            next = NULL;
+            if (size == 1 || FAILED(IDirectDrawSurface7_GetAttachedSurface(lvl, &mc, &next)) || !next)
+                break;
+            IDirectDrawSurface7_Release(lvl);
+            lvl = next;
+            size >>= 1;
+        }
+        IDirectDrawSurface7_Release(lvl);
+    }
+    out("tekstura z mipmapami: %lu poziomow\r\n", g_mip_levels);
 
     ZeroMemory(&vbd, sizeof vbd);
     vbd.dwSize = sizeof vbd;
@@ -392,6 +483,12 @@ static void cleanup(void)
 {
     if (g_vb)
         IDirect3DVertexBuffer7_Release(g_vb);
+    if (g_mip)
+        IDirectDrawSurface7_Release(g_mip);
+    if (g_stex[1])
+        IDirectDrawSurface7_Release(g_stex[1]);
+    if (g_stex[0])
+        IDirectDrawSurface7_Release(g_stex[0]);
     if (g_tex[1])
         IDirectDrawSurface7_Release(g_tex[1]);
     if (g_tex[0])
@@ -540,6 +637,18 @@ static int draw_tris(const TLV *v, int test)
 }
 
 static int f_clear(DWORD f) { (void)f; return 0; }
+static int f_tiny(DWORD f) { (void)f; return draw_tris(g_tiny, 9); }
+static int f_big(DWORD f) { (void)f; return draw_tris(g_big, 10); }
+
+static int f_strip(DWORD f)
+{
+    int b;
+    (void)f;
+    for (b = 0; b < NTRI / BATCH; b++)
+        CHECK(1110, IDirect3DDevice7_DrawPrimitive(g_dev, D3DPT_TRIANGLESTRIP, FVF_TLV,
+                  (LPVOID)(g_strip + b * STRIPV), STRIPV, D3DDP_WAIT));
+    return 0;
+}
 
 static int f_fill(DWORD f)
 {
@@ -577,21 +686,58 @@ static int f_vb(DWORD f)
     return 0;
 }
 
-static int f_texlock(DWORD f)
+/* Klatka: prostokąt na cały ekran z teksturą 0, potem (opcjonalnie) Lock tekstury i 2000
+ * trójkątów bez tekstury. Trójkąty bez tekstury, bo 10x10 px z całą teksturą 256x256 kosztują
+ * układ ok. 8 µs każdy (test tex1) i zasłaniałyby koszt samego Locka.
+ * lock: -1 bez Locka, 0: Lock tekstury użytej przez prostokąt, 1: Lock tekstury nieużywanej. */
+static int tex_frame(DWORD f, int lock, int test)
 {
     DDSURFACEDESC2 d;
     WORD *row;
     DWORD x;
 
-    CHECK(710, IDirect3DDevice7_DrawPrimitive(g_dev, D3DPT_TRIANGLELIST, FVF_TLV, g_quad, 6, D3DDP_WAIT));
+    if (set_tex(g_tex[0]) < 0)
+        return -1;
+    CHECK(test * 100 + 10, IDirect3DDevice7_DrawPrimitive(g_dev, D3DPT_TRIANGLELIST, FVF_TLV, g_quad, 6,
+              D3DDP_WAIT));
+    if (lock >= 0) {
+        ZeroMemory(&d, sizeof d);
+        d.dwSize = sizeof d;
+        CHECK(test * 100 + 11, IDirectDrawSurface7_Lock(g_tex[lock], NULL, &d,
+                  DDLOCK_WAIT | DDLOCK_WRITEONLY, NULL));
+        row = (WORD *)((BYTE *)d.lpSurface + (f % TEXSZ) * d.lPitch);
+        for (x = 0; x < TEXSZ; x++)
+            row[x] = (WORD)(f * 0x0821u);
+        IDirectDrawSurface7_Unlock(g_tex[lock], NULL);
+    }
+    if (set_tex(NULL) < 0)
+        return -1;
+    return draw_tris(g_tris, test);
+}
+
+static int f_texlock(DWORD f) { return tex_frame(f, 0, 7); }
+static int f_texfree(DWORD f) { return tex_frame(f, 1, 17); }
+static int f_nolock(DWORD f) { return tex_frame(f, -1, 18); }
+
+/* Lock tylnego bufora po scenie (np. napisy rysowane przez CPU). */
+static int f_bblock(DWORD f)
+{
+    DDSURFACEDESC2 d;
+    WORD *row;
+    DWORD x;
+
+    if (draw_tris(g_tris, 16) < 0)
+        return -1;
+    CHECK(1601, IDirect3DDevice7_EndScene(g_dev));
     ZeroMemory(&d, sizeof d);
     d.dwSize = sizeof d;
-    CHECK(711, IDirectDrawSurface7_Lock(g_tex[0], NULL, &d, DDLOCK_WAIT | DDLOCK_WRITEONLY, NULL));
-    row = (WORD *)((BYTE *)d.lpSurface + (f % TEXSZ) * d.lPitch);
-    for (x = 0; x < TEXSZ; x++)
-        row[x] = (WORD)(f * 0x0821u);
-    IDirectDrawSurface7_Unlock(g_tex[0], NULL);
-    return draw_tris(g_tris, 7);
+    CHECK(1602, IDirectDrawSurface7_Lock(g_back, NULL, &d, DDLOCK_WAIT | DDLOCK_WRITEONLY, NULL));
+    row = (WORD *)((BYTE *)d.lpSurface + (f % 8) * d.lPitch);
+    for (x = 0; x < 64; x++)
+        row[x] = 0xFFFF;
+    IDirectDrawSurface7_Unlock(g_back, NULL);
+    CHECK(1603, IDirect3DDevice7_BeginScene(g_dev));
+    return 0;
 }
 
 static int f_state(DWORD f)
@@ -607,10 +753,45 @@ static int f_state(DWORD f)
     return 0;
 }
 
+/* Warianty testu state (500 porcji po 2 trójkąty 10x10 z teksturą): bez zmiany
+ * tekstury, z ustawianiem tej samej, z małymi teksturami 8x8. */
+static int f_batches(int mode)
+{
+    int b;
+    for (b = 0; b < 500; b++) {
+        if (mode == 1 && set_tex(g_tex[0]) < 0)
+            return -1;
+        if (mode == 2 && set_tex(g_stex[b & 1]) < 0)
+            return -1;
+        CHECK(820 + mode, IDirect3DDevice7_DrawPrimitive(g_dev, D3DPT_TRIANGLELIST, FVF_TLV,
+                  (LPVOID)(g_tris + b * 6), 6, D3DDP_WAIT));
+    }
+    return 0;
+}
+
+static int f_tex1(DWORD f) { (void)f; return f_batches(0); }
+
+/* Jak tex1, ale tekstura z mipmapami i filtrem między poziomami. */
+static int f_mip(DWORD f)
+{
+    int r;
+    (void)f;
+    if (!g_mip_levels)
+        return 0;
+    if (set_tex(g_mip) < 0)
+        return -1;
+    CHECK(1901, IDirect3DDevice7_SetTextureStageState(g_dev, 0, D3DTSS_MIPFILTER, D3DTFP_LINEAR));
+    r = f_batches(0);
+    CHECK(1902, IDirect3DDevice7_SetTextureStageState(g_dev, 0, D3DTSS_MIPFILTER, D3DTFP_NONE));
+    return r;
+}
+static int f_same(DWORD f) { (void)f; return f_batches(1); }
+static int f_stex(DWORD f) { (void)f; return f_batches(2); }
+
 typedef struct TEST {
     const char *name;
     int (*frame)(DWORD f);
-    int tex;                                /* -1: bez tekstury, 0/1: g_tex[n] */
+    int tex;                                /* -1: bez tekstury, 0/1: g_tex[n], 2/3: g_stex[n-2] */
     int z;
     DWORD per_frame;                        /* piksele albo trójkąty na klatkę */
     int pixels;                             /* 1: per_frame to piksele */
@@ -621,7 +802,7 @@ static int run_test(int num, const TEST *t, DWORD frames)
     LONGLONG t0, t_shot = 0;
     DWORD f, tu, fps10, rate10;
 
-    if (set_tex(t->tex < 0 ? NULL : g_tex[t->tex]) < 0)
+    if (set_tex(t->tex < 0 ? NULL : t->tex >= 2 ? g_stex[t->tex - 2] : g_tex[t->tex]) < 0)
         return -1;
     CHECK(num * 100 + 1, IDirect3DDevice7_SetRenderState(g_dev, D3DRENDERSTATE_ZENABLE,
               t->z ? D3DZB_TRUE : D3DZB_FALSE));
@@ -670,6 +851,17 @@ static int run_all(DWORD mult)
         { "vb", f_vb, -1, 1, NTRI, 0 },
         { "texlock", f_texlock, 0, 1, NTRI + 2, 0 },
         { "state", f_state, 0, 1, 1000, 0 },
+        { "tiny", f_tiny, -1, 1, NTRI, 0 },
+        { "big", f_big, -1, 1, NTRI, 0 },
+        { "strip", f_strip, -1, 1, NTRI, 0 },
+        { "tex1", f_tex1, 0, 1, 1000, 0 },
+        { "same", f_same, 0, 1, 1000, 0 },
+        { "stex1", f_tex1, 2, 1, 1000, 0 },
+        { "stex", f_stex, 2, 1, 1000, 0 },
+        { "bblock", f_bblock, -1, 1, NTRI, 0 },
+        { "texfree", f_texfree, 0, 1, NTRI + 2, 0 },
+        { "nolock", f_nolock, 0, 1, NTRI + 2, 0 },
+        { "mip", f_mip, 0, 1, 1000, 0 },
     };
     int i;
 

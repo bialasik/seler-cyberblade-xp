@@ -217,6 +217,16 @@ Tani eksperyment za przełącznikiem w `HAL.INI` (`[new] e1=1`, `tecractl.py hal
 
 Docelowo (N3) to samo da nasz `DrawPrimitives2` bez opróżniania; do tego czasu E1 może zostać w hybrydzie.
 
+### Diagnoza 3D przed N2 i N3 (13.12.2026)
+
+Zapis list oryginału, koszt pakietów (`LISTTEST`) i warianty `D3DBENCH`, wyniki w `docs/05` („Diagnoza 3D”). Najważniejsze dla planu:
+
+- **W pełnym ekranie oryginał jest blisko granic układu.** Trójkąty, wypełnianie, Z i tekstury kosztują tyle, ile pracy ma układ; paski i indeksy nie skracają czasu trójkątów 10×10, a zapis rejestru w liście kosztuje tylko pobranie dwóch słów (46 ns). Oryginał nie czeka w `DrawPrimitives2` ani w Clear, wysyła tylko zmienione grupy rejestrów i trzyma do 4 klatek w kolejce.
+- **Dwie „straty” z wcześniejszych pomiarów były błędami testu** (poprawione w `docs/03` i `docs/05`): zmiana tekstury kosztuje 1,7–2,2 µs, nie 16 µs, a Lock tekstury przy D3D 0,2–0,8 ms na klatkę, nie 15 ms. W obu przypadkach czas zajmowały trójkąty z teksturą 256×256 zmniejszoną do 10×10 px bez mipmap (ok. 8 µs każdy).
+- **Eksperyment E2** (Lock tekstury przy D3D bez czekania na 0x2120 bit 2, z opróżnieniem list funkcjami oryginału) nie zmienił czasów; kod usunięty.
+- **Co zostaje dla własnego D3D (N3):** CPU w `DrawPrimitives2` (0,19 µs na trójkąt, ok. 15% czasu układu dla tych trójkątów), ok. 0,5 µs na zmianę tekstury, Lock czekający tylko na potrzebne bufory (do 0,8 ms na klatkę przy aplikacjach blokujących tekstury) i krótsza kolejka klatek (opóźnienie, nie przepustowość). Przy grach ograniczonych przez CPU (programowe T&L w runtime) to kilka procent; przepustowości układu N3 nie zwiększy.
+- **Wniosek:** N2 i N3 nie dadzą dużego przyrostu w pełnoekranowym D3D. Duże różnice zostały tam, gdzie oryginał czeka albo nie ma przyspieszenia wcale: D3D w oknie (E1), 2D DirectDraw (N1, zrobione) i OpenGL, które w tym pakiecie działa wyłącznie programowo (`docs/03`).
+
 ## Kryteria przejścia do następnego etapu
 
 - `DDTEST` i `D3DBENCH` (pełny ekran, okno, vsync) przechodzą, a czasy nie są gorsze od oryginału w żadnym teście.

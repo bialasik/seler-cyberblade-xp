@@ -2,7 +2,7 @@
 # Opis: docs/05-testy-na-tecrze.md.
 #
 #   make          buduje build/ddtest.exe, build/d3dbench.exe, build/engtest.exe, build/fliptest.exe
-#               i build/gdistres.exe, sprawdza je
+#               build/gdistres.exe i build/capdump.exe, sprawdza je
 #   make clean
 
 CROSS   ?= i686-w64-mingw32-
@@ -25,11 +25,11 @@ LDFLAGS := -nostdlib -s \
 LIBS    := -lddraw -ldxguid -lgdi32 -luser32 -lkernel32 -lgcc
 
 EXES    := build/ddtest.exe build/d3dbench.exe build/engtest.exe build/fliptest.exe \
-           build/gdistres.exe
+           build/gdistres.exe build/capdump.exe build/listtest.exe
 
 all: $(EXES) check
 
-build/%.o: %.c bench.h ../tridev.h | build
+build/%.o: %.c bench.h ../tridev.h ../tridcap.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 build/crt.o: $(ROOT)/hal/crt.c | build

@@ -473,7 +473,7 @@ def cmd_hal_new(conf, args):
     bad = off - set(names)
     if bad:
         raise AgentError("nieznane grupy: %s (są: %s)" % (", ".join(sorted(bad)), ", ".join(names)))
-    text = "[hal]\r\nmode=new\r\n[new]\r\n" + "".join(
+    text = "[hal]\r\nmode=new\r\n" + ("capture=%d\r\n" % args.capture if args.capture else "") + "[new]\r\n" + "".join(
         "%s=%d\r\n" % (n, 0 if n in off else 1) for n in names)
     if args.e1:
         text += "e1=1\r\n"
@@ -971,6 +971,8 @@ def main(argv):
     s.add_argument("cmdline", nargs=argparse.REMAINDER)
     s = sub.add_parser("hal-new", help="tryb new z przełącznikami grup (cały HAL.INI od nowa)")
     s.add_argument("--off", help="grupy do wyłączenia, po przecinku: blt,lock,flip,status,queue")
+    s.add_argument("--capture", type=int, default=0, metavar="KB",
+                   help="zapis list komend oryginału, KB na znacznik testu (tridcap.h, CAPDUMP.EXE)")
     s.add_argument("--e1", action="store_true",
                    help="eksperyment E1: kontekst D3D w oknie bez opróżniania (docs/06)")
     s = sub.add_parser("hal-mode", help="tryb HAL-a w C:\\TRIDTEST\\HAL.INI")

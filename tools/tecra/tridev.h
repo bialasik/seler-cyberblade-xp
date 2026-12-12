@@ -56,7 +56,8 @@ typedef struct TRIDEV_RING {
     volatile unsigned int fb;           /* adres liniowy framebuffera (G+0x20) */
     volatile unsigned int agp;          /* adres liniowy obszaru AGP (G+0x10D) */
     volatile unsigned int new_groups;   /* tryb new: włączone grupy podmian (NEW_* w newhal.h) */
-    unsigned int reserved[3];
+    volatile unsigned int last_mark;    /* numer ostatniego znacznika TRIDEV_T_MARK (zapis list, tridcap.h) */
+    unsigned int reserved[2];
     TRIDEV_STAT stat[TRIDEV_SLOTS];     /* od offsetu 0x40 */
     TRIDEV_REC rec[TRIDEV_COUNT];       /* od offsetu 0x840 */
 } TRIDEV_RING;

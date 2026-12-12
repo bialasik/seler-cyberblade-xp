@@ -38,6 +38,7 @@ void mark(DWORD test)
     r->a = test;
     r->b = r->c = r->d = 0;
     __atomic_store_n(&r->seq, n + 1, __ATOMIC_RELEASE);
+    g_ring->last_mark = test;
 }
 
 int bench_ring(void)

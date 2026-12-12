@@ -21,6 +21,7 @@
 #include "tridev.h"
 #include "measure.h"
 #include "newhal.h"
+#include "capture.h"
 
 #define A(x, v) _Static_assert((x) == (v), #x)
 A(sizeof(DDHALINFO), 0x1CC);
@@ -162,10 +163,12 @@ static DWORD slot_call(unsigned i, void *data)
     const SLOT *s = &g_slot[i];
     unsigned long long t0, dt;
     DWORD r, dt32;
+    CAPPOS cp;
     int regs = g_ring && g_ring->events && (s->kind == K_LOCK || s->kind == K_FLIP);
 
     if (regs)
         regs_event(s->id, 0);
+    cap_before(&cp);
     t0 = rdtsc();
     if (s->impl) {
         r = s->impl(data, s->fn);
@@ -174,6 +177,9 @@ static DWORD slot_call(unsigned i, void *data)
         r = s->fn(data);
     }
     dt = rdtsc() - t0;
+    if (cp.ptr)
+        cap_after(&cp, s->id, s->kind == K_DP2
+                  ? ((D3DHAL_DRAWPRIMITIVES2DATA *)data)->dwCommandLength : 0);
     if (regs)
         regs_event(s->id, 1);
     if (s->kind == K_GDI)
@@ -375,6 +381,7 @@ int measure_patch(HMODULE original, DWORD context)
     if (!g_text_lo)
         return -1;
     measure_ring();
+    cap_init(original);
     g = hal_mapsl(context);
     if (!g)
         return -1;
