@@ -12,73 +12,11 @@
  * zdarzenia pośrednika da się przypisać do testów. Kod wyjścia: 0 = OK, inaczej numer
  * kroku, na którym DirectDraw zwrócił błąd. Bez CRT. Kod własny.
  */
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "bench.h"
 #include <ddraw.h>
-#include "tridev.h"
 
 #define SURF_W 256
 #define SURF_H 256
-
-static HANDLE g_out;
-static TRIDEV_RING *g_ring;
-static LARGE_INTEGER g_qpf;
-
-static void out(const char *fmt, ...)
-{
-    char buf[512];
-    DWORD n, w;
-    va_list ap;
-
-    va_start(ap, fmt);
-    n = (DWORD)wvsprintfA(buf, fmt, ap);
-    va_end(ap);
-    WriteFile(g_out, buf, n, &w, NULL);
-}
-
-static void mark(DWORD test)
-{
-    DWORD n;
-    TRIDEV_REC *r;
-    unsigned long long t;
-
-    if (!g_ring)
-        return;
-    __asm__ __volatile__("rdtsc" : "=A"(t));
-    n = __atomic_fetch_add(&g_ring->head, 1, __ATOMIC_RELAXED);
-    r = &g_ring->rec[n & (TRIDEV_COUNT - 1)];
-    r->type = TRIDEV_T_MARK;
-    r->tsc_lo = (DWORD)t;
-    r->tsc_hi = (DWORD)(t >> 32);
-    r->a = test;
-    r->b = r->c = r->d = 0;
-    __atomic_store_n(&r->seq, n + 1, __ATOMIC_RELEASE);
-}
-
-static void ring_open(void)
-{
-    HANDLE m = OpenFileMappingA(FILE_MAP_WRITE, FALSE, TRIDEV_NAME);
-    TRIDEV_RING *r;
-
-    if (!m)
-        return;
-    r = (TRIDEV_RING *)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0);
-    if (r && r->magic == TRIDEV_MAGIC && r->version == TRIDEV_VERSION && r->count == TRIDEV_COUNT)
-        g_ring = r;
-}
-
-static LONGLONG now(void)
-{
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return t.QuadPart;
-}
-
-/* Mikrosekundy z różnicy liczników QPC. */
-static DWORD us(LONGLONG dt)
-{
-    return (DWORD)(dt * 1000000 / g_qpf.QuadPart);
-}
 
 /* Czeka, aż układ skończy pracę na powierzchni (Lock z DDLOCK_WAIT). */
 static HRESULT sync(LPDIRECTDRAWSURFACE s)
@@ -200,40 +138,12 @@ fail:
 #undef CHECK
 }
 
-/* Argumenty: [plik] [mnożnik]; ścieżki bez spacji. */
-static char *next_arg(char **p)
-{
-    char *s = *p, *r;
-    while (*s == ' ')
-        s++;
-    if (!*s)
-        return NULL;
-    r = s;
-    while (*s && *s != ' ')
-        s++;
-    if (*s)
-        *s++ = 0;
-    *p = s;
-    return r;
-}
-
 void WinMainCRTStartup(void)
 {
-    char cmd[512], *p = cmd, *a, *path = "C:\\TRIDTEST\\DDTEST.TXT";
+    char *p = bench_args(), *a, *path = "C:\\TRIDTEST\\DDTEST.TXT";
     DWORD mult = 1;
     int code;
 
-    lstrcpynA(cmd, GetCommandLineA(), sizeof cmd);
-    if (*p == '"') {                            /* nazwa programu w cudzysłowie */
-        p++;
-        while (*p && *p != '"')
-            p++;
-        if (*p)
-            p++;
-    } else {
-        while (*p && *p != ' ')
-            p++;
-    }
     if ((a = next_arg(&p)))
         path = a;
     if ((a = next_arg(&p))) {
@@ -243,16 +153,12 @@ void WinMainCRTStartup(void)
         if (mult < 1 || mult > 100)
             mult = 1;
     }
-    g_out = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
-                        FILE_ATTRIBUTE_NORMAL, NULL);
-    if (g_out == INVALID_HANDLE_VALUE)
+    if (bench_open(path) < 0)
         ExitProcess(255);
-    QueryPerformanceFrequency(&g_qpf);
-    ring_open();
-    out("DDTEST, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, (DWORD)g_qpf.QuadPart,
-        g_ring ? "tak" : "nie");
+    out("DDTEST, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
+        bench_ring() ? "tak" : "nie");
     code = run(mult);
     out("koniec, kod %d\r\n", code);
-    CloseHandle(g_out);
+    bench_close();
     ExitProcess((UINT)code);
 }

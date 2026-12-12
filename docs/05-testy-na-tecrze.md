@@ -12,12 +12,12 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 
 | Element | Gdzie | Rola |
 | --- | --- | --- |
-| `tecractl.py` | Mac, `tools/tecra/` | Python, tylko biblioteka standardowa. Każde wywołanie otwiera port TCP, czeka na agenta i wykonuje polecenie; `watch` odbiera puls i zdarzenia po UDP i zapisuje je do `work/results/`. Protokół opisuje nagłówek skryptu |
+| `tecractl.py` | Mac, `tools/tecra/` | Python, tylko biblioteka standardowa. Każde wywołanie otwiera port TCP, czeka na agenta i wykonuje polecenie; `watch` odbiera puls i zdarzenia po UDP i zapisuje je do `work/results/`, a `calls` podsumowuje taki zapis osobno dla każdego znacznika testu. Protokół opisuje nagłówek skryptu |
 | `TAGENT.EXE` | Tecra, `C:\TRIDTEST\`, źródła w `tools/tecra/agent/` | C, MinGW, Win32 i Winsock 1.1, bez CRT. Startuje z systemem, łączy się z Makiem i wykonuje zadania: wyślij plik, pobierz plik, uruchom program z limitem czasu, ustaw tryb HAL-a, podmień plik przy starcie, restart. Tworzy pamięć współdzieloną z licznikami i pierścieniem zdarzeń (`tools/tecra/tridev.h`); `STATS` oddaje liczniki pośrednika, `HALEVENTS` włącza zdarzenia z każdego callbacku |
 | `fakeagent.py` | Mac, `tools/tecra/` | atrapa agenta w Pythonie do sprawdzania `tecractl.py` bez laptopa |
 | HAL | `hal/` | przy pierwszym `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; w trybie `measure` liczy czas callbacków oryginału w pamięci współdzielonej, którą czyta agent |
 | `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus` na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
-| `d3dbench.exe` | Tecra, źródła w `tools/tecra/bench/` | (później) własny program testowy pod DirectX 7: sceny, czasy, zrzuty ekranu. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
+| `D3DBENCH.EXE` | Tecra, źródła w `tools/tecra/bench/` | test Direct3D 7: osiem scen (Clear, wypełnianie, trójkąty z pamięci aplikacji, indeksowane i z bufora wierzchołków, Lock tekstury w środku klatki, zmiany tekstur), pełny ekran 640×480×16 z Flip albo okno; czasy do pliku, znacznik przed każdym testem, opcjonalnie zrzuty klatek do BMP. Opcje opisuje nagłówek `d3dbench.c`. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
 
 Agent łączy się z Makiem, a nie odwrotnie. Na Tecrze nie trzeba nic otwierać, po restarcie agent sam wraca, a decyzje podejmuje Mac.
 
@@ -90,7 +90,7 @@ Na wypadek gorszej awarii zostaje menu startowe Windows 98 (F8): tryb awaryjny z
 
 ## Poprawność obrazu
 
-Program testowy robi zrzut każdej sceny do BMP przez GDI (BitBlt z kontekstu ekranu), czyli niezależnie od Lock w HAL-u, i wysyła go na Maca. Wzorcem jest zrzut z oryginału. Mac porównuje piksele z tolerancją i zapisuje obraz różnic.
+`D3DBENCH` z opcją `s` zapisuje ostatnią klatkę każdego testu do `C:\TRIDTEST\D3Dn.BMP` (16 bpp z maskami kolorów). Zrzut idzie przez Lock bufora rysowania tuż przed Flip, więc zależy od Lock w HAL-u; zrzut przez GDI odpada w pełnym ekranie. Wzorce z oryginału leżą w `work/results/shots-orig/` (12.12.2026, obraz sprawdzony wzrokowo). Porównanie pikseli z tolerancją i obraz różnic dojdą razem z trybem `new`.
 
 ## Pierwsza sesja: wyniki (12.12.2026)
 
@@ -120,6 +120,43 @@ Sterownik Toshiby, 1024×768 w 16 bpp, procesor 847 MHz, powierzchnie 256×256 w
 - Lock: 1002 wywołania, średnio 15,2 µs w HAL-u, zawsze z wynikiem `DDHAL_DRIVER_NOTHANDLED` (zdarzenia `CALL`). Oryginał nic nie liczy, tylko czeka na bezczynność układu, a adres powierzchni wylicza DirectDraw (pewne). Unlock i `GetBltStatus` po ok. 0,1 µs.
 - `GetDriverInfo`: 16 wywołań, 3 z błędem, czyli GUID-y, których oryginał nie zna (oczekiwane). Opakowane funkcje: 17 przy `DriverInit`, 7 z `GetDriverInfo`.
 - Zdarzenia `CALL` przy ok. 5500 wywołaniach w 0,9 s doszły wszystkie, bez strat; znaczniki `DDTEST` są na swoich miejscach.
+
+## Pomiary Direct3D: `D3DBENCH` (12.12.2026)
+
+Sterownik Toshiby, pośrednik w trybie `measure`, procesor 847 MHz, 640×480 w 16 bpp, bufor Z 16 bit, tekstury 256×256 w 16 bpp. W oknie pulpit ma 1024×768. Po jednym przebiegu na konfigurację, 100 klatek na test; czas na klatkę z `QueryPerformanceCounter`, łącznie z dokończeniem pracy układu na końcu testu. Panel ma odświeżanie 60 Hz (Flip z synchronizacją daje równo 16,66 ms na klatkę).
+
+| Test | pełny ekran, Flip bez vsync | pełny ekran, Flip z vsync | okno, Blt na ekran |
+| --- | --- | --- | --- |
+| 1 clear | 1834 µs (545 fps) | 16 418 µs | 3670 µs (272 fps) |
+| 2 fill: 8 × cały ekran, bez Z | 11 130 µs (221 Mpix/s) | 16 823 µs | 13 155 µs (187 Mpix/s) |
+| 3 filltex: to samo z teksturą | 20 009 µs (123 Mpix/s) | 33 315 µs (30 fps) | 23 321 µs (105 Mpix/s) |
+| 4 tris: 2000 trójkątów, 20 × `DrawPrimitive` | 4177 µs (479 tys./s) | 16 656 µs | 7974 µs (251 tys./s) |
+| 5 itris: to samo, `DrawIndexedPrimitive` | 4197 µs (477 tys./s) | 16 656 µs | 7023 µs (285 tys./s) |
+| 6 vb: to samo z bufora wierzchołków | 4215 µs (474 tys./s) | 16 657 µs | 9775 µs (205 tys./s) |
+| 7 texlock: Lock tekstury w środku klatki | 16 656 µs (60,0 fps) | 16 654 µs | 19 249 µs (52 fps) |
+| 8 state: 500 zmian tekstury, 1000 trójkątów | 11 096 µs (90 fps) | 16 658 µs | 14 949 µs (67 fps) |
+
+Rozbicie na callbacki (zdarzenia `CALL`, `tecractl.py calls`), pełny ekran bez vsync, na klatkę:
+
+| Test | `DrawPrimitives2` | Flip | Lock tekstury | Lock na końcu testu |
+| --- | --- | --- | --- | --- |
+| clear | 1 × 67 µs | 1672 µs | – | 7,7 ms |
+| fill | 1 × 35 µs | 10 606 µs | – | 44 ms |
+| filltex | 1 × 38 µs | 19 099 µs | – | 80 ms |
+| tris | 22 × 80 µs (300 wierzchołków) | 1443 µs | – | 20,5 ms |
+| itris | 22 × 13 µs (200 wierzchołków, 300 indeksów) | 3306 µs | – | 16,6 ms |
+| vb | 2 × 987 µs (6000 wierzchołków w jednym, maks. 5,2 ms) | 8 µs | – | 8 ms |
+| texlock | 22 × 19 µs | 16 µs | 15 018 µs | – |
+| state | 2 × 1444 µs (4,5 KB komend) | 6772 µs | – | 46 ms |
+
+Wnioski:
+
+- **Pełny ekran: kolejka do 4 klatek.** `DrawPrimitives2` i Clear nie czekają na układ, a Flip czeka dopiero wtedy, gdy w kolejce są już 4 klatki; Lock na końcu testu opróżnia całą kolejkę (pewne: z vsync trwa dokładnie 66,6 ms = 4 × 16,67 ms, przy filltex 133 ms = 4 × 33,3 ms). Procesor i układ pracują więc równolegle, a Flip to czekanie na wolne miejsce w kolejce. Koszt: opóźnienie obrazu względem wejścia do 4 klatek. W teście vb czekanie przypada na `DrawPrimitives2` (duża partia czeka na wolny bufor listy komend), nie na Flip (prawdopodobne).
+- **Pełny ekran: wszystkie testy są ograniczone przez układ.** tris, itris i vb dają te same ~4,2 ms na klatkę, choć koszt `DrawPrimitives2` po stronie procesora różni się sześciokrotnie (80 µs na 100 trójkątów bez indeksów, 13 µs z indeksami); różnica przechodzi tylko w dłuższy Flip. Clear 640×480 (kolor i Z) zajmuje układ ok. 1,8 ms, więc 2000 trójkątów 10×10 px to ok. 2,4 ms, czyli ok. 1,2 µs na trójkąt w ścieżce B (prawdopodobne). Do rozstrzygnięcia, czy to ustawianie trójkąta, czy pobieranie listy komend: porównanie z `VertexBufEnable` = 1 i z krótszym formatem wierzchołka.
+- **Zmiana tekstury kosztuje układ ok. 16 µs.** W teście state klatka trwa 11,1 ms; po odjęciu Clear i 1000 małych trójkątów zostaje ok. 8 ms na 500 zmian (prawdopodobne; do sprawdzenia w kodzie `DrawPrimitives2`, czy przy zmianie tekstury wstawia czekanie albo przeładowanie całego stanu).
+- **Lock tekstury w pełnym ekranie trwa ok. 15 ms** i trzyma klatki na równo 60,0 fps, także z `DDFLIP_NOVSYNC`. W oknie ten sam Lock trwa 4,4 ms (52 fps). Samo opróżnienie kolejki (poprzednia klatka i Clear, ok. 4 ms) tego nie tłumaczy: Lock czeka też na coś związanego z odświeżaniem ekranu, najpewniej na wykonanie Flipa z listy komend (prawdopodobne; do sprawdzenia w kodzie Lock i Flip, 0xB00B405E i 0xB00B3A3E).
+- **Okno: wszystko synchronicznie.** Każde `DrawPrimitives2` czeka na koniec swojej pracy w układzie (w fill 10,9 ms na wywołanie, tyle co cała praca klatki), a Blt na ekran trwa 2,2 ms i też czeka. Lock na końcu testu trwa 17 µs, więc nic nie zostaje w kolejce (pewne). Procesor i układ nigdy nie pracują równolegle: tris w oknie 8,0 ms na klatkę wobec 4,2 ms w pełnym ekranie. Dlaczego `DrawPrimitives2` czeka tylko w oknie, do sprawdzenia w kodzie (warunek zależny od celu rysowania albo od obiektu DirectDraw w trybie współpracy z GDI).
+- Wzorcowe zrzuty klatek: `work/results/shots-orig/` (sekcja „Poprawność obrazu”). Surowe zdarzenia w `work/results/`: `udp-20261212-155552.bin` (pełny ekran), `udp-20261212-155950.bin` (vsync), `udp-20261212-160226.bin` (okno).
 
 ## Zmiana sterownika
 
@@ -161,5 +198,5 @@ Wszystko to pokażą logi pośrednika i agenta:
 
 1. **Agent i `tecractl.py`** (zrobione: `tools/tecra/`; skrypt sprawdzony z atrapą, agent jeszcze nie na prawdziwym Windows 98). Agenta można sprawdzić bez Tecry w maszynie „p2 400” w 86Box: ma kartę RTL8139C+ z siecią SLiRP, więc Mac jest dla niej pod 10.0.2.2, a jej połączenia przychodzą z 127.0.0.1. Osobna konfiguracja: `TECRA_CONF=work/tecra-vm.ini tecractl.py init --mac-ip 10.0.2.2`, potem `serve-agent` i instalacja jak na Tecrze (do sprawdzenia, czy Windows w tej maszynie ma sterownik karty sieciowej).
 2. **Pośrednik.** Tryby, pierścień zdarzeń w pamięci współdzielonej, pomiar callbacków.
-3. **`d3dbench`.** Kilka scen, czasy, zrzuty. Logikę też sprawdzimy w 86Box (Voodoo3), wydajność już tylko na Tecrze.
+3. **`d3dbench`** (zrobione: `tools/tecra/bench/d3dbench.c`, pierwsze wyniki niżej). Logikę można też sprawdzić w 86Box (Voodoo3), wydajność już tylko na Tecrze.
 4. **Pierwsza sesja na Tecrze.** Przygotowanie z listy wyżej, odpowiedzi na pytania z poprzedniej sekcji, pomiary bazowe oryginału.

@@ -705,6 +705,62 @@ def cmd_watch(conf, args):
     return 0
 
 
+def read_udp_events(path):
+    """Rekordy zdarzeń (seq, typ, tsc, a, b, c, d) z zapisu polecenia watch, po kolei."""
+    d = open(path, "rb").read()
+    i, out, lost = 0, [], 0
+    while i + 12 <= len(d):
+        _, n = struct.unpack_from("<dI", d, i)
+        i += 12
+        pkt = d[i:i + n]
+        i += n
+        if len(pkt) < 16 or struct.unpack_from("<I", pkt)[0] != UDP_EV:
+            continue
+        cnt, ls = struct.unpack_from("<II", pkt, 8)
+        lost += ls
+        for k in range(cnt):
+            seq, typ, lo, hi, a, b, c, dd = struct.unpack_from("<8I", pkt, 16 + 32 * k)
+            out.append((seq, typ, (hi << 32) | lo, a, b, c, dd))
+    return out, lost
+
+
+def cmd_calls(conf, args):
+    """Podsumowanie zdarzeń CALL z zapisu watch, osobno dla każdego znacznika MARK."""
+    evs, lost = read_udp_events(args.file)
+    mhz = args.mhz
+    say("%s: %d zdarzeń, zgubione %d, zegar %d MHz" % (args.file, len(evs), lost, mhz))
+    segs = []                                   # [numer, tsc0, tsc1, {id: [n, cyk, maks, c, d]}]
+    cur = None
+    for seq, typ, tsc, a, b, c, d in evs:
+        if typ == 1:
+            if cur:
+                cur[2] = tsc
+            cur = [a, tsc, tsc, {}]
+            segs.append(cur)
+        elif typ == 6:
+            if not cur:
+                cur = [-1, tsc, tsc, {}]
+                segs.append(cur)
+            st = cur[3].setdefault(a & 0xFFFF, [0, 0, 0, 0, 0])
+            st[0] += 1
+            st[1] += b
+            st[2] = max(st[2], b)
+            st[3] += c
+            st[4] += d
+            cur[2] = tsc + b
+    for num, t0, t1, st in segs:
+        if not st and num == 0:
+            continue
+        say("znacznik %s, %.1f ms" % (num if num >= 0 else "-", (t1 - t0) / mhz / 1000.0))
+        for cid, (n, cyc, mx, c, d) in sorted(st.items(), key=lambda kv: -kv[1][1]):
+            extra = ""
+            if cid == (7 << 8 | 5):
+                extra = "  śr. %d B komend, %d wierzchołków" % (c // n, d // n)
+            say("  %-28s %6d  %9.1f ms  śr. %8.1f µs  maks. %8.1f µs%s" % (
+                cb_name(cid), n, cyc / mhz / 1000.0, cyc / mhz / n, mx / mhz, extra))
+    return 0
+
+
 # ---------- pierwsze wgranie agenta przez HTTP ----------
 
 def patched_agent(conf, exe):
@@ -839,6 +895,9 @@ def main(argv):
     s.add_argument("--no-reboot", action="store_true")
     s = sub.add_parser("restore-orig", help="przywróć oryginalny TRID9910.DLL i zrestartuj")
     s.add_argument("--no-reboot", action="store_true")
+    s = sub.add_parser("calls", help="zdarzenia CALL z zapisu watch, po znacznikach testów")
+    s.add_argument("file", help="work/results/udp-*.bin")
+    s.add_argument("--mhz", type=int, default=847, help="zegar procesora (domyślnie 847, Tecra)")
     s = sub.add_parser("watch", help="nasłuch pulsu i zdarzeń po UDP")
     s.add_argument("--seconds", type=int, default=0)
     s.add_argument("-v", "--verbose", action="store_true")
@@ -859,6 +918,7 @@ def main(argv):
         "run": cmd_run, "stats": cmd_stats, "hal-events": cmd_hal_events, "hal-mode": simple("HALMODE", "mode"), "mark": simple("MARK", "state"),
         "stream": cmd_stream, "reboot": cmd_reboot, "setup-orig": cmd_setup_orig,
         "deploy-hal": cmd_deploy_hal, "update-agent": cmd_update_agent, "restore-orig": cmd_restore_orig, "watch": cmd_watch,
+        "calls": cmd_calls,
     }
     try:
         return handlers[args.cmd](conf, args)

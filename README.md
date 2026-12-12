@@ -26,6 +26,6 @@ Szczegóły i test na Tecrze: [docs/04-budowanie-win98.md](docs/04-budowanie-win
 ## Stanowisko testowe (Tecra w sieci lokalnej)
 
 Agent: `cd tools/tecra/agent && make` → `build/tagent.exe`; programy testowe:
-`cd tools/tecra/bench && make` → `build/ddtest.exe`. Sterowanie z Maca:
+`cd tools/tecra/bench && make` → `build/ddtest.exe`, `build/d3dbench.exe`. Sterowanie z Maca:
 `python3 -I tools/tecra/tecractl.py --help` (najpierw `init --mac-ip …`, potem `serve-agent`).
 Opis: [docs/05-testy-na-tecrze.md](docs/05-testy-na-tecrze.md).

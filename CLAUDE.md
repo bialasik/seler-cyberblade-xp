@@ -109,9 +109,11 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
 2. Opisać przełączanie bufora ekranu (0xB00B4BCE, ukryty rejestr 0x2F10).
    Mini-VDD jest opisany w `docs/03`; z VxD zostaje `vgartd.vxd` (apertura, GART).
 3. Stanowisko testowe wg `docs/05-testy-na-tecrze.md` (Tecra w sieci lokalnej) działa:
-   agent, `tecractl.py`, pośrednik z trybami `orig`/`measure` (liczniki callbacków,
-   `tecractl.py stats`) i `DDTEST.EXE`. Dalej program `d3dbench` (Direct3D 7) i pomiary
-   bazowe (oryginał, potem z `VertexBufEnable`=1).
+   agent, `tecractl.py`, pośrednik z trybami `orig`/`measure` (liczniki callbacków
+   `stats`, zdarzenia `watch` + `calls`), `DDTEST.EXE` i `D3DBENCH.EXE` z pierwszymi
+   wynikami (`docs/05`, punkty 8–10 tabeli strat w `docs/03`). Dalej: przyczyny z kodu
+   (czekanie w `DrawPrimitives2` tylko w oknie, Lock tekstury ~15 ms w pełnym ekranie,
+   koszt zmiany tekstury) i pomiar z `VertexBufEnable`=1.
 4. Dalej własny `DriverInit` ze strukturą G (tryb `new`).
    Oryginalne `.drv` i VxD zostają na razie bez zmian.
 5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom

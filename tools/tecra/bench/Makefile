@@ -1,7 +1,7 @@
 # Programy testowe dla stanowiska na Tecrze (Windows 98, PE 32-bit, bez CRT).
 # Opis: docs/05-testy-na-tecrze.md.
 #
-#   make          buduje build/ddtest.exe i sprawdza go (pe9x.py check-exe)
+#   make          buduje build/ddtest.exe i build/d3dbench.exe, sprawdza je (pe9x.py check-exe)
 #   make clean
 
 CROSS   ?= i686-w64-mingw32-
@@ -21,19 +21,19 @@ LDFLAGS := -nostdlib -s \
            -Wl,--major-image-version,0,--minor-image-version,0 \
            -Wl,--file-alignment,0x200,--section-alignment,0x1000 \
            -Wl,--disable-dynamicbase,--disable-nxcompat
-LIBS    := -lddraw -luser32 -lkernel32 -lgcc
+LIBS    := -lddraw -ldxguid -lgdi32 -luser32 -lkernel32 -lgcc
 
-EXES    := build/ddtest.exe
+EXES    := build/ddtest.exe build/d3dbench.exe
 
 all: $(EXES) check
 
-build/%.o: %.c ../tridev.h | build
+build/%.o: %.c bench.h ../tridev.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 build/crt.o: $(ROOT)/hal/crt.c | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-build/%.exe: build/%.o build/crt.o
+build/%.exe: build/%.o build/bench.o build/crt.o
 	$(CC) $(LDFLAGS) -o $@ $^ $(LIBS)
 	$(PYTHON) $(ROOT)/tools/pe9x.py fixup-exe $@
 
