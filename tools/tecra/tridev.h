@@ -87,7 +87,8 @@ typedef struct TRIDEV_RING {
 #define TRIDEV_T_TIMEOUT    5u          /* przekroczony limit czekania: a = 0x2120, b = 0x2370, c = 0x2800 */
 #define TRIDEV_T_CALL       6u          /* wywołanie callbacku; tsc = początek;
                                            a = id | wynik << 16, b = cykle,
-                                           c, d: DrawPrimitives2 dwCommandLength, dwVertexLength;
+                                           c, d: DrawPrimitives2: c = 0x80000000 | (dwFlags & 0xFF) << 23
+                                           | dwCommandLength (23 bity), d = dwVertexLength;
                                            Lock, Blt, Flip: dwFlags, ddRVal;
                                            pozostałe: 0, ddRVal (0, gdy nieznane) */
 

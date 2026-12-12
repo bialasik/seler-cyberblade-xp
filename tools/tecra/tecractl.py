@@ -94,6 +94,9 @@ CB_TABLES = {
 }
 
 
+DP2_ID = 7 << 8 | 5                    # D3D3.DrawPrimitives2
+
+
 def cb_name(cid):
     tab, field = (cid >> 8) & 0xFF, cid & 0xFF
     name, fields = CB_TABLES.get(tab, ("T%d" % tab, []))
@@ -252,6 +255,15 @@ class Session:
                 pass
 
 
+def ping_once(host):
+    """Jeden ping bez czekania na wynik (proces w tle)."""
+    cmd = ["ping", "-c", "1", "-t" if sys.platform == "darwin" else "-W", "1", host]
+    try:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
 def wait_agent(conf, timeout, quiet=False, t0=None):
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -263,6 +275,7 @@ def wait_agent(conf, timeout, quiet=False, t0=None):
     srv.settimeout(1.0)
     deadline = time.time() + timeout
     next_note = (t0 + 60) if t0 else None
+    nudge = time.time() + 2
     if not quiet:
         say("czekam na agenta na porcie %d (do %d s)..." % (conf["port"], timeout))
     try:
@@ -271,6 +284,11 @@ def wait_agent(conf, timeout, quiet=False, t0=None):
                 s, addr = srv.accept()
             except socket.timeout:
                 now = time.time()
+                if conf["agent_ip"] and now >= nudge:
+                    # Tecra po starcie potrafi minutami nie znaleźć Maca w sieci (ARP przez
+                    # Wi-Fi, docs/05), dopóki Mac sam się do niej nie odezwie. Ping co 2 s.
+                    ping_once(conf["agent_ip"])
+                    nudge = now + 2
                 if now > deadline:
                     raise AgentError("agent nie połączył się w %d s" % timeout)
                 if next_note and now >= next_note:
@@ -741,7 +759,12 @@ def cmd_calls(conf, args):
             if not cur:
                 cur = [-1, tsc, tsc, {}]
                 segs.append(cur)
-            st = cur[3].setdefault(a & 0xFFFF, [0, 0, 0, 0, 0])
+            key = a & 0xFFFF
+            if key == DP2_ID and c & 0x80000000:
+                # wersja pośrednika z flagami: osobno wierzchołki z pamięci aplikacji i z bufora
+                key |= (0x10000 if (c >> 23) & 1 else 0x20000)
+                c &= 0x7FFFFF
+            st = cur[3].setdefault(key, [0, 0, 0, 0, 0])
             st[0] += 1
             st[1] += b
             st[2] = max(st[2], b)
@@ -754,10 +777,15 @@ def cmd_calls(conf, args):
         say("znacznik %s, %.1f ms" % (num if num >= 0 else "-", (t1 - t0) / mhz / 1000.0))
         for cid, (n, cyc, mx, c, d) in sorted(st.items(), key=lambda kv: -kv[1][1]):
             extra = ""
-            if cid == (7 << 8 | 5):
+            name = cb_name(cid & 0xFFFF)
+            if cid & 0xFFFF == DP2_ID:
                 extra = "  śr. %d B komend, %d wierzchołków" % (c // n, d // n)
-            say("  %-28s %6d  %9.1f ms  śr. %8.1f µs  maks. %8.1f µs%s" % (
-                cb_name(cid), n, cyc / mhz / 1000.0, cyc / mhz / n, mx / mhz, extra))
+                name += {0x10000: " [aplikacja]", 0x20000: " [bufor]"}.get(cid & 0x30000, "")
+            # pole czasu w zdarzeniu ma 32 bity: 0xFFFFFFFF znaczy „co najmniej tyle”
+            clip = "≥" if mx == 0xFFFFFFFF else " "
+            say("  %-40s %6d  %9.1f ms%s śr. %8.1f µs  maks.%s%9.1f µs%s" % (
+                name, n, cyc / mhz / 1000.0, clip if mx == 0xFFFFFFFF else " ", cyc / mhz / n,
+                clip, mx / mhz, extra))
     return 0
 
 

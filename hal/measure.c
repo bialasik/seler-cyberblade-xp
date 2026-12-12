@@ -168,7 +168,8 @@ static DWORD slot_call(unsigned i, void *data)
             DWORD c = 0, d = (DWORD)rv;
             if (s->kind == K_DP2) {
                 D3DHAL_DRAWPRIMITIVES2DATA *p = data;
-                c = p->dwCommandLength;
+                /* bit 31: flagi obecne, bity 23-30: dwFlags & 0xFF, bity 0-22: długość komend */
+                c = 0x80000000u | (p->dwFlags & 0xFFu) << 23 | (p->dwCommandLength & 0x7FFFFFu);
                 d = p->dwVertexLength;
             } else if (s->flags >= 0) {
                 c = *(DWORD *)((BYTE *)data + s->flags);

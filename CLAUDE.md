@@ -111,9 +111,10 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
 3. Stanowisko testowe wg `docs/05-testy-na-tecrze.md` (Tecra w sieci lokalnej) działa:
    agent, `tecractl.py`, pośrednik z trybami `orig`/`measure` (liczniki callbacków
    `stats`, zdarzenia `watch` + `calls`), `DDTEST.EXE` i `D3DBENCH.EXE` z pierwszymi
-   wynikami (`docs/05`, punkty 8–10 tabeli strat w `docs/03`). Dalej: przyczyny z kodu
-   (czekanie w `DrawPrimitives2` tylko w oknie, Lock tekstury ~15 ms w pełnym ekranie,
-   koszt zmiany tekstury) i pomiar z `VertexBufEnable`=1.
+   wynikami (`docs/05`, punkty 8–10 tabeli strat w `docs/03`). Wyjaśnione: synchroniczna
+   praca w oknie (Clear i EndScene czekają, gdy cel rysowania nie ma rozmiaru ekranu);
+   `VertexBufEnable`=1 jest wolniejsze i zawiesza układ (zostaje wyłączone). Otwarte:
+   Lock tekstury ~15 ms w pełnym ekranie (60 Hz), koszt zmiany tekstury (~16 µs układu).
 4. Dalej własny `DriverInit` ze strukturą G (tryb `new`).
    Oryginalne `.drv` i VxD zostają na razie bez zmian.
 5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom
