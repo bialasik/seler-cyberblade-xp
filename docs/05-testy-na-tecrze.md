@@ -160,6 +160,15 @@ Wnioski:
 - **Przyczyna synchronicznej pracy w oknie** (pewne, kod i pomiar): ContextCreate (0xB00BEDE0) uznaje kontekst za pełnoekranowy (pole +0x284) tylko wtedy, gdy cel rysowania ma rozmiar trybu ekranu. W pozostałych kontekstach Clear (0xB00F7DE0) oraz EndScene (stan `D3DRENDERSTATE_SCENECAPTURE` = 0, funkcja 0xB00BDCAE) zamykają listę komend, puszczają wszystkie zaległe i czekają na bezczynność układu; Clear robi to przed wypełnieniem i po nim. W zdarzeniach klatki okna widać to wprost: `DrawPrimitives2` z Clear 1,4 ms, 20 wywołań z trójkątami po 13 µs bez czekania, potem 12-bajtowe wywołanie z EndScene 3,2 ms (praca 2000 trójkątów), potem Blt 2,2 ms.
 - Wzorcowe zrzuty klatek: `work/results/shots-orig/` (sekcja „Poprawność obrazu”). Surowe zdarzenia w `work/results/`: `udp-20261212-155552.bin` (pełny ekran), `udp-20261212-155950.bin` (vsync), `udp-20261212-160226.bin` (okno).
 
+### Rejestry przy Lock i Flip (12.12.2026)
+
+Pośrednik przy włączonych zdarzeniach zapisuje też rejestry 0x2120, 0x2370 i 0x2800 na wejściu i wyjściu z Lock i Flip (zdarzenie `TRIDEV_T_REGS`), a `tecractl.py trace PLIK --mark N` pokazuje zdarzenia testu po kolei. Pełny ekran:
+
+- **tris:** Flip zastaje transfer listy (0x2370 = 0x100) i pracujący układ (0x2800 bit 31), czeka 1,3–2 ms na bezczynność i puszcza następną listę; na wyjściu 0x2120 = 0xA4.
+- **texlock:** Flip zastaje układ bezczynny (0x2800 = 0xA4AA8AFF) i wraca po 14 µs. Zaraz potem Lock tekstury zastaje transfer w toku, czeka ok. 15,4 ms na jego koniec i bezczynność, a kolejne wyjścia z Lock wypadają co 16,66–16,68 ms, czyli równo z odświeżaniem. Bit 2 rejestru 0x2120 jest zapalony i na wejściu, i na wyjściu.
+- Profil `BladeXP.dat` z `OperationFlags` = 1 (Lock bez czekania) albo 2 dla klasy okna `D3DBENCH` nie zmienił czasu Lock (14,9 ms), choć okno było na pierwszym planie przy tworzeniu urządzenia (`D3DBENCH` zapisuje to w wynikach). Plik usunięty.
+- Uwaga do wcześniejszych przebiegów z opcją `s`: zrzut wliczał się do czasu testu (ok. 2 ms na klatkę, zapis 600 KB na dysk). Poprawione; wyniki bez `s` są w porządku.
+
 ### `VertexBufEnable` = 1 (12.12.2026)
 
 Wartość „1” w `Display\0001\tCONFIG` (napis; HAL czyta ją przy `DriverInit`, więc potrzebny restart). Pełny ekran bez vsync:

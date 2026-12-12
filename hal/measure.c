@@ -60,6 +60,10 @@ static volatile LONG g_lock;
 static TRIDEV_RING *g_ring;
 static HANDLE g_map;
 static DWORD g_text_lo, g_text_hi;          /* zakres kodu oryginału */
+static BYTE *g_G;                           /* G (struktura sterownika) jako adres płaski */
+
+#define G_FLAGS56 0x56                      /* bit 0: Windows w tle, bit 10: VGA u DOS-a */
+#define G_MMIO    0x4C                      /* adres liniowy MMIO */
 
 static inline unsigned long long rdtsc(void)
 {
@@ -135,15 +139,36 @@ static const struct { const GUID *guid; DWORD tab; } k_gdi[] = {
 
 static void gdi_post(DDHAL_GETDRIVERINFODATA *g);
 
+/* Rejestry stanu układu w zdarzeniu TRIDEV_T_REGS. Tylko odczyt rejestrów, które oryginał
+ * sam odpytuje w pętlach; pomijamy, gdy pamięć karty należy do DOS-a albo Windows jest
+ * w tle (wtedy oryginał też nie dotyka układu albo przełącza GR06). */
+static void regs_event(DWORD id, DWORD phase)
+{
+    const volatile BYTE *m;
+
+    if (!g_G || (*(volatile DWORD *)(g_G + G_FLAGS56) & 0x401))
+        return;
+    m = *(BYTE *volatile *)(g_G + G_MMIO);
+    if (!m)
+        return;
+    ring_put(TRIDEV_T_REGS, rdtsc(), id | phase << 16, *(const volatile DWORD *)(m + 0x2120),
+             *(const volatile DWORD *)(m + 0x2370), *(const volatile DWORD *)(m + 0x2800));
+}
+
 static DWORD slot_call(unsigned i, void *data)
 {
     const SLOT *s = &g_slot[i];
     unsigned long long t0, dt;
     DWORD r, dt32;
+    int regs = g_ring && g_ring->events && (s->kind == K_LOCK || s->kind == K_FLIP);
 
+    if (regs)
+        regs_event(s->id, 0);
     t0 = rdtsc();
     r = s->fn(data);
     dt = rdtsc() - t0;
+    if (regs)
+        regs_event(s->id, 1);
     if (s->kind == K_GDI)
         gdi_post((DDHAL_GETDRIVERINFODATA *)data);
     if (g_ring) {
@@ -337,6 +362,7 @@ int measure_patch(HMODULE original, DWORD context)
     g = mapsl(context);
     if (!g)
         return -1;
+    g_G = g;
     p = mapsl(*(DWORD *)(g + G_P16));
     if (!p)
         return -1;

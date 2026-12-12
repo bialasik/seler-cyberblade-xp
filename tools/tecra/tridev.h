@@ -91,6 +91,9 @@ typedef struct TRIDEV_RING {
                                            | dwCommandLength (23 bity), d = dwVertexLength;
                                            Lock, Blt, Flip: dwFlags, ddRVal;
                                            pozostałe: 0, ddRVal (0, gdy nieznane) */
+#define TRIDEV_T_REGS       7u          /* rejestry stanu przy Lock i Flip (tylko przy zdarzeniach CALL):
+                                           a = id | faza << 16 (0 wejście, 1 wyjście),
+                                           b = [0x2120], c = [0x2370], d = [0x2800] */
 
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total

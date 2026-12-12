@@ -62,7 +62,7 @@ TEST_DIR = "C:\\TRIDTEST"
 
 UDP_HB = 0x42484454                    # "TDHB"
 UDP_EV = 0x56454454                    # "TDEV"
-EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL"}
+EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL", 7: "REGS"}
 HAL_MODES = {0: "-", 1: "orig", 2: "measure", 3: "new"}
 
 # Tabele callbacków (tools/tecra/tridev.h, TRIDEV_TAB_*): nazwa i pola od numeru 0
@@ -789,6 +789,46 @@ def cmd_calls(conf, args):
     return 0
 
 
+def cmd_trace(conf, args):
+    """Zdarzenia po kolei od znacznika testu: czasy względem znacznika, wywołania, rejestry."""
+    evs, lost = read_udp_events(args.file)
+    mhz = args.mhz
+    t_mark = None
+    shown = skipped = 0
+    for seq, typ, tsc, a, b, c, d in evs:
+        if typ == 1:
+            if t_mark is not None:
+                break
+            if a == args.mark:
+                t_mark = tsc
+                say("znacznik %d (zgubione zdarzenia w pliku: %d)" % (a, lost))
+            continue
+        if t_mark is None:
+            continue
+        if skipped < args.skip:
+            skipped += 1
+            continue
+        t = (tsc - t_mark) / mhz
+        if typ == 6:
+            name = cb_name(a & 0xFFFF)
+            extra = "c=%08x d=%08x" % (c, d)
+            if (a & 0xFFFF) == DP2_ID and c & 0x80000000:
+                extra = "flagi %02x, %d B komend, %d wierzchołków" % ((c >> 23) & 0xFF, c & 0x7FFFFF, d)
+            say("%10.1f µs  %-24s %9.1f µs  wynik %d  %s" % (t, name, b / mhz, a >> 16, extra))
+        elif typ == 7:
+            say("%10.1f µs  %-24s %s  2120=%08x 2370=%08x 2800=%08x" % (
+                t, cb_name(a & 0xFFFF), "wejście" if (a >> 16) == 0 else "wyjście", b, c, d))
+        else:
+            say("%10.1f µs  %s a=%08x b=%08x c=%08x d=%08x" % (t, EV_TYPES.get(typ, typ), a, b, c, d))
+        shown += 1
+        if shown >= args.limit:
+            break
+    if t_mark is None:
+        say("nie ma znacznika %d" % args.mark)
+        return 1
+    return 0
+
+
 # ---------- pierwsze wgranie agenta przez HTTP ----------
 
 def patched_agent(conf, exe):
@@ -926,6 +966,12 @@ def main(argv):
     s = sub.add_parser("calls", help="zdarzenia CALL z zapisu watch, po znacznikach testów")
     s.add_argument("file", help="work/results/udp-*.bin")
     s.add_argument("--mhz", type=int, default=847, help="zegar procesora (domyślnie 847, Tecra)")
+    s = sub.add_parser("trace", help="zdarzenia po kolei od znacznika testu w zapisie watch")
+    s.add_argument("file", help="work/results/udp-*.bin")
+    s.add_argument("--mark", type=int, required=True, help="numer testu (znacznik MARK)")
+    s.add_argument("--skip", type=int, default=0, help="pomiń tyle pierwszych zdarzeń")
+    s.add_argument("--limit", type=int, default=60, help="pokaż najwyżej tyle zdarzeń")
+    s.add_argument("--mhz", type=int, default=847)
     s = sub.add_parser("watch", help="nasłuch pulsu i zdarzeń po UDP")
     s.add_argument("--seconds", type=int, default=0)
     s.add_argument("-v", "--verbose", action="store_true")
@@ -946,7 +992,7 @@ def main(argv):
         "run": cmd_run, "stats": cmd_stats, "hal-events": cmd_hal_events, "hal-mode": simple("HALMODE", "mode"), "mark": simple("MARK", "state"),
         "stream": cmd_stream, "reboot": cmd_reboot, "setup-orig": cmd_setup_orig,
         "deploy-hal": cmd_deploy_hal, "update-agent": cmd_update_agent, "restore-orig": cmd_restore_orig, "watch": cmd_watch,
-        "calls": cmd_calls,
+        "calls": cmd_calls, "trace": cmd_trace,
     }
     try:
         return handlers[args.cmd](conf, args)

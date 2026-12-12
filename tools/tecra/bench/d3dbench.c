@@ -321,6 +321,19 @@ static int init(void)
     d.ddpfPixelFormat = g_zpf;
     CHECK(4, create_surface(&d, &g_z));
     CHECK(5, IDirectDrawSurface7_AddAttachedSurface(g_back, g_z));
+    /* Oryginalny HAL przy ContextCreate wybiera ustawienia dla programu po klasie okna
+     * na pierwszym planie (docs/03), więc zapisujemy, czyje to okno. */
+    SetForegroundWindow(g_hwnd);
+    pump();
+    {
+        char cls[64];
+        HWND fg = GetForegroundWindow();
+        cls[0] = 0;
+        if (fg)
+            GetClassNameA(fg, cls, sizeof cls);
+        out("pierwszy plan przy tworzeniu urzadzenia: %s (%s)\r\n", cls[0] ? cls : "-",
+            fg == g_hwnd ? "nasze okno" : "inne okno");
+    }
     CHECK(6, IDirect3D7_CreateDevice(g_d3d, &IID_IDirect3DHALDevice, g_back, &g_dev));
 
     ZeroMemory(&caps, sizeof caps);
@@ -571,7 +584,7 @@ typedef struct TEST {
 
 static int run_test(int num, const TEST *t, DWORD frames)
 {
-    LONGLONG t0;
+    LONGLONG t0, t_shot = 0;
     DWORD f, tu, fps10, rate10;
 
     if (set_tex(t->tex < 0 ? NULL : g_tex[t->tex]) < 0)
@@ -588,13 +601,16 @@ static int run_test(int num, const TEST *t, DWORD frames)
         if (t->frame(f) < 0)
             return -1;
         CHECK(num * 100 + 5, IDirect3DDevice7_EndScene(g_dev));
-        if (g_shots && f == frames - 1)
+        if (g_shots && f == frames - 1) {
+            LONGLONG s0 = now();             /* zapis na dysk nie wlicza się do czasu testu */
             shot(num);
+            t_shot = now() - s0;
+        }
         CHECK(num * 100 + 6, present());
         pump();
     }
     CHECK(num * 100 + 7, sync());
-    tu = us(now() - t0);
+    tu = us(now() - t0 - t_shot);
     if (!tu)
         tu = 1;
     fps10 = (DWORD)((unsigned long long)frames * 10000000 / tu);
