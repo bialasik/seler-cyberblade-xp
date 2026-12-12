@@ -11,6 +11,13 @@
   pe9x.py fixup-exe PLIK  dla zwykłego programu: tylko prawo zapisu dla sekcji z IAT
   pe9x.py check-exe PLIK  to samo co check dla zwykłego programu Win98 (agent, programy testowe):
                         bez wymagań HAL-a (wspólny obszar, SHARED, eksport DriverInit)
+  pe9x.py fixup-icd PLIK  dla sterownika OpenGL (tridgl.dll): zwykła biblioteka ładowana
+                        w procesie aplikacji, bez SHARED; tylko prawo zapisu dla sekcji z IAT
+  pe9x.py check-icd PLIK  wymagania Win98 dla ICD: baza poniżej 0x80000000, bez SHARED,
+                        importy także z msvcrt.dll, eksporty Drv*
+  pe9x.py check-imports PLIK KATALOG
+                        czy każda importowana funkcja istnieje w bibliotece o tej nazwie
+                        w KATALOGU (np. kopie KERNEL32.DLL, MSVCRT.DLL z Tecry)
 
 Uruchamiać przez python3 -I. Bez zależności poza biblioteką standardową.
 """
@@ -25,8 +32,17 @@ SCN_WRITE = 0x80000000
 # oznaczałyby zależność od CRT, której nie chcemy.
 ALLOWED_DLLS = {"kernel32.dll", "user32.dll", "advapi32.dll", "gdi32.dll", "ddraw.dll", "winmm.dll"}
 REQUIRED_EXPORTS = {"DriverInit"}
-# Programy testowe i agent mogą dodatkowo korzystać z Winsocka 1.1 i GDI.
-ALLOWED_DLLS_EXE = ALLOWED_DLLS | {"wsock32.dll"}
+# Programy testowe i agent mogą dodatkowo korzystać z Winsocka 1.1 i OpenGL (GLBENCH).
+ALLOWED_DLLS_EXE = ALLOWED_DLLS | {"wsock32.dll", "opengl32.dll"}
+# ICD OpenGL: rdzeń Mesy potrzebuje biblioteki C; msvcrt.dll jest w Win98 (wersja 6.x),
+# zgodność funkcji sprawdza check-imports na kopiach bibliotek z Tecry.
+ALLOWED_DLLS_ICD = ALLOWED_DLLS | {"msvcrt.dll"}
+REQUIRED_EXPORTS_ICD = {"DrvCopyContext", "DrvCreateContext", "DrvCreateLayerContext",
+                        "DrvDeleteContext", "DrvDescribeLayerPlane", "DrvDescribePixelFormat",
+                        "DrvGetLayerPaletteEntries", "DrvGetProcAddress", "DrvReleaseContext",
+                        "DrvRealizeLayerPalette", "DrvSetContext", "DrvSetLayerPaletteEntries",
+                        "DrvSetPixelFormat", "DrvShareLists", "DrvSwapBuffers",
+                        "DrvSwapLayerBuffers", "DrvValidateVersion"}
 
 
 class PE:
@@ -116,10 +132,11 @@ class PE:
         return self.section_of(va) if size else None
 
 
-def cmd_fixup(path, exe=False):
+def cmd_fixup(path, kind="hal"):
     data = bytearray(open(path, "rb").read())
     pe = PE(bytes(data))
     iat = pe.iat_section()
+    exe = kind != "hal"
     for s in pe.sections:
         if s["chars"] & SCN_DISCARDABLE:
             continue
@@ -135,9 +152,10 @@ def cmd_fixup(path, exe=False):
     return 0
 
 
-def cmd_check(path, exe=False):
+def cmd_check(path, kind="hal"):
     pe = PE(open(path, "rb").read())
     errors = []
+    exe = kind == "exe"
 
     def need(cond, msg):
         if not cond:
@@ -151,9 +169,12 @@ def cmd_check(path, exe=False):
     need(pe.osver[0] <= 4, "wersja systemu %d.%d: Win98 wymaga <= 4.x" % pe.osver)
     need(pe.subver[0] == 4, "wersja podsystemu %d.%d: Win98 wymaga 4.x" % pe.subver)
     need(pe.subsystem in (2, 3), "podsystem %d (oczekiwany GUI 2 albo konsola 3)" % pe.subsystem)
-    if not exe:
+    if kind == "hal":
         need(0x80000000 <= pe.base and pe.base + pe.size_image <= 0xC0000000,
              "baza %#x+%#x poza wspólnym obszarem 0x80000000-0xBFFFFFFF" % (pe.base, pe.size_image))
+    elif kind == "icd":
+        need(0x00400000 <= pe.base and pe.base + pe.size_image <= 0x80000000,
+             "baza %#x+%#x poza prywatnym obszarem procesu" % (pe.base, pe.size_image))
     need(pe.salign == 0x1000, "wyrównanie sekcji %#x (oczekiwane 0x1000)" % pe.salign)
     need(pe.falign >= 0x200, "wyrównanie w pliku %#x (Win9x: co najmniej 0x200)" % pe.falign)
     if not exe:
@@ -162,15 +183,18 @@ def cmd_check(path, exe=False):
     iat = pe.iat_section()
     need(iat is None or iat["chars"] & SCN_WRITE, "sekcja z IAT (%s) bez prawa zapisu" % (iat or {}).get("name"))
     for s in pe.sections:
-        if not s["chars"] & SCN_DISCARDABLE and not exe:
+        if not s["chars"] & SCN_DISCARDABLE and kind == "hal":
             need(s["chars"] & SCN_SHARED, "sekcja %s bez flagi SHARED" % s["name"])
+        if kind == "icd":
+            need(not s["chars"] & SCN_SHARED, "sekcja %s współdzielona między procesami" % s["name"])
         need(s["rsize"] % pe.falign == 0, "sekcja %s: rozmiar w pliku niewyrównany" % s["name"])
-    allowed = ALLOWED_DLLS_EXE if exe else ALLOWED_DLLS
+    allowed = {"hal": ALLOWED_DLLS, "exe": ALLOWED_DLLS_EXE, "icd": ALLOWED_DLLS_ICD}[kind]
     imps = pe.imports()
     for dll in imps:
         need(dll.lower() in allowed, "import z %s (dozwolone: %s)" % (dll, ", ".join(sorted(allowed))))
     exps = set(pe.exports())
-    for name in ([] if exe else REQUIRED_EXPORTS):
+    required = {"hal": REQUIRED_EXPORTS, "exe": set(), "icd": REQUIRED_EXPORTS_ICD}[kind]
+    for name in sorted(required):
         need(name in exps, "brak eksportu %s" % name)
 
     print("%s: baza %#x, rozmiar %#x, system %d.%d, podsystem %d %d.%d" %
@@ -188,13 +212,38 @@ def cmd_check(path, exe=False):
     return 1 if errors else 0
 
 
+def cmd_check_imports(path, libdir):
+    import os
+    pe = PE(open(path, "rb").read())
+    files = {f.lower(): os.path.join(libdir, f) for f in os.listdir(libdir)}
+    missing = 0
+    for dll, funcs in pe.imports().items():
+        lib = files.get(dll.lower())
+        if not lib:
+            print("BŁĄD: brak %s w %s" % (dll, libdir))
+            missing += 1
+            continue
+        have = set(PE(open(lib, "rb").read()).exports())
+        bad = [f for f in funcs if not f.startswith("#") and f not in have]
+        print("  %s: %d funkcji, brakuje %d%s" % (dll, len(funcs), len(bad),
+                                                 (": " + " ".join(bad)) if bad else ""))
+        missing += len(bad)
+    print("OK: wszystkie importy istnieją" if not missing else "%d brakujących importów" % missing)
+    return 1 if missing else 0
+
+
 def main(argv):
-    if len(argv) != 3 or argv[1] not in ("fixup", "fixup-exe", "check", "check-exe"):
+    if len(argv) == 4 and argv[1] == "check-imports":
+        return cmd_check_imports(argv[2], argv[3])
+    modes = {"fixup": ("fixup", "hal"), "fixup-exe": ("fixup", "exe"), "fixup-icd": ("fixup", "icd"),
+             "check": ("check", "hal"), "check-exe": ("check", "exe"), "check-icd": ("check", "icd")}
+    if len(argv) != 3 or argv[1] not in modes:
         print(__doc__)
         return 2
-    if argv[1].startswith("fixup"):
-        return cmd_fixup(argv[2], exe=argv[1] == "fixup-exe")
-    return cmd_check(argv[2], exe=argv[1] == "check-exe")
+    op, kind = modes[argv[1]]
+    if op == "fixup":
+        return cmd_fixup(argv[2], kind)
+    return cmd_check(argv[2], kind)
 
 
 if __name__ == "__main__":

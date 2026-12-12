@@ -1,0 +1,496 @@
+/*
+ * tridgl.dll, etap G0: kontekst Mesy z rysowaniem programowym (swrast).
+ *
+ * Bufory koloru, Z i szablonu są w pamięci (renderbuffery programowe Mesy,
+ * kolor zawsze RGBA 8888). SwapBuffers i glFlush przeliczają bufor do DIB-u
+ * w formacie ekranu i kopiują go do okna przez GDI. To rozwiązanie przejściowe:
+ * w G3 bufory staną się powierzchniami DirectDraw w pamięci karty.
+ *
+ * Tryb null (TRIDGL.INI: [gl] null=1): potok tnl liczy i buduje wierzchołki
+ * w układzie zbliżonym do sprzętowego, ale trójkąty, Clear i kopia na ekran
+ * nic nie robią. Służy do pomiaru kosztu samego rdzenia na wierzchołek.
+ */
+#include "tgl.h"
+
+#include "main/glheader.h"
+#include "main/context.h"
+#include "main/framebuffer.h"
+#include "main/renderbuffer.h"
+#include "main/formats.h"
+#include "main/extensions.h"
+#include "main/imports.h"
+#include "drivers/common/driverfuncs.h"
+#include "drivers/common/meta.h"
+#include "swrast/swrast.h"
+#include "swrast_setup/swrast_setup.h"
+#include "tnl/tnl.h"
+#include "tnl/t_context.h"
+#include "tnl/t_pipeline.h"
+#include "tnl/t_vertex.h"
+#include "vbo/vbo.h"
+
+struct tgl_fb {
+    struct gl_framebuffer *fb;
+    HWND hwnd;
+    struct tgl_pf pf;
+    void *dib;                  /* piksele w formacie ekranu, od dołu */
+    size_t dib_bytes;
+    struct {
+        BITMAPINFOHEADER h;
+        DWORD masks[3];
+    } bmi;
+    struct tgl_fb *next;
+};
+
+struct tgl_ctx {
+    GLcontext gl;
+    struct tgl_pf pf;
+    HDC hdc;                    /* DC z ostatniego DrvSetContext */
+    struct tgl_fb *draw;
+    int null_attrs;             /* tryb null: układ wierzchołka zainstalowany */
+};
+
+extern int _mesa_x86_cpu_features;     /* x86/common_x86.c */
+
+static struct tgl_fb *g_fbs;
+static CRITICAL_SECTION g_fb_cs;
+static LONG g_fb_cs_init;
+
+static void fb_lock(void)
+{
+    /* Pierwsze wywołanie zawsze z DrvSetContext, więc bez wyścigu w praktyce;
+     * InterlockedExchange chroni przed podwójną inicjalizacją. */
+    if (!InterlockedExchange(&g_fb_cs_init, 1))
+        InitializeCriticalSection(&g_fb_cs);
+    EnterCriticalSection(&g_fb_cs);
+}
+
+static void fb_unlock(void)
+{
+    LeaveCriticalSection(&g_fb_cs);
+}
+
+static struct tgl_ctx *tgl_of(const GLcontext *ctx)
+{
+    return (struct tgl_ctx *)ctx->DriverCtx;
+}
+
+static void client_size(HWND hwnd, GLuint *w, GLuint *h)
+{
+    RECT r;
+
+    if (!hwnd || !GetClientRect(hwnd, &r))
+        r.left = r.top = r.right = r.bottom = 0;
+    *w = r.right > r.left ? (GLuint)(r.right - r.left) : 1;
+    *h = r.bottom > r.top ? (GLuint)(r.bottom - r.top) : 1;
+}
+
+static GLvisual *make_visual(const struct tgl_pf *pf)
+{
+    int rgb = pf->color == 16 ? 5 : 8;
+    int g = pf->color == 16 ? 6 : 8;
+
+    return _mesa_create_visual(pf->db ? GL_TRUE : GL_FALSE, GL_FALSE,
+                               rgb, g, rgb, pf->alpha,
+                               pf->depth, pf->stencil,
+                               0, 0, 0, 0, 1);
+}
+
+/* ------------------------------------------------- bufory okien */
+
+static struct tgl_fb *fb_find(HWND hwnd)
+{
+    struct tgl_fb *f;
+
+    if (!hwnd)
+        return NULL;
+    for (f = g_fbs; f; f = f->next)
+        if (f->hwnd == hwnd)
+            return f;
+    return NULL;
+}
+
+/* Okno zniknęło: oddajemy bufory Mesy i DIB. Sam opis zostaje na liście (bez
+ * okna), bo kontekst może go jeszcze wskazywać w c->draw; to kilkadziesiąt
+ * bajtów na zniszczone okno. Uwaga: Windows może dać nowemu oknu ten sam
+ * uchwyt; wtedy bufor dostanie stary format. Do poprawy w G3. */
+static void fb_release(struct tgl_fb *f)
+{
+    f->hwnd = NULL;
+    _mesa_reference_framebuffer(&f->fb, NULL);
+    free(f->dib);
+    f->dib = NULL;
+    f->dib_bytes = 0;
+}
+
+static struct tgl_fb *fb_get(HWND hwnd, const struct tgl_pf *pf, GLcontext *ctx)
+{
+    struct tgl_fb *f = fb_find(hwnd);
+    GLvisual *vis;
+    GLuint w, h;
+
+    if (f && f->fb)
+        return f;
+    vis = make_visual(pf);
+    if (!vis)
+        return NULL;
+    f = calloc(1, sizeof(*f));
+    if (!f) {
+        _mesa_destroy_visual(vis);
+        return NULL;
+    }
+    f->hwnd = hwnd;
+    f->pf = *pf;
+    f->fb = _mesa_create_framebuffer(vis);
+    _mesa_destroy_visual(vis);
+    if (!f->fb) {
+        free(f);
+        return NULL;
+    }
+    _mesa_add_soft_renderbuffers(f->fb, GL_TRUE, pf->depth > 0, pf->stencil > 0,
+                                 GL_FALSE, GL_FALSE, GL_FALSE);
+    client_size(hwnd, &w, &h);
+    _mesa_resize_framebuffer(ctx, f->fb, w, h);
+    f->next = g_fbs;
+    g_fbs = f;
+    tgl_log("bufor okna %08lx: %ux%u", (DWORD)hwnd, w, h);
+    return f;
+}
+
+void tgl_forget_window(HWND hwnd)
+{
+    struct tgl_fb *f;
+
+    fb_lock();
+    f = fb_find(hwnd);
+    if (f)
+        fb_release(f);      /* kontekst, który go rysuje, trzyma własną referencję */
+    fb_unlock();
+}
+
+static void fb_check_size(GLcontext *ctx, struct tgl_fb *f)
+{
+    GLuint w, h;
+
+    client_size(f->hwnd, &w, &h);
+    if (w != f->fb->Width || h != f->fb->Height)
+        _mesa_resize_framebuffer(ctx, f->fb, w, h);
+}
+
+/* Kopia bufora koloru do okna. buffer: BUFFER_FRONT_LEFT albo BUFFER_BACK_LEFT. */
+static void present(GLcontext *ctx, struct tgl_fb *f, HDC hdc, int buffer)
+{
+    struct gl_renderbuffer *rb = f->fb->Attachment[buffer].Renderbuffer;
+    GLuint w = f->fb->Width, h = f->fb->Height, x, y;
+    int bpp = f->pf.color;
+    size_t pitch = ((size_t)w * (bpp / 8) + 3) & ~(size_t)3;
+    size_t need = pitch * h;
+    int src_px;
+
+    if (tgl_cfg.null || !rb || !rb->Data || !hdc)
+        return;
+    src_px = rb->Format == MESA_FORMAT_RGB888 ? 3 : 4;
+    if (need > f->dib_bytes) {
+        free(f->dib);
+        f->dib = malloc(need);
+        f->dib_bytes = f->dib ? need : 0;
+        if (!f->dib)
+            return;
+    }
+    for (y = 0; y < h; y++) {
+        const GLubyte *s = rb->GetPointer(ctx, rb, 0, y);
+        GLubyte *d = (GLubyte *)f->dib + pitch * y;
+
+        if (!s)
+            return;
+        if (bpp == 16) {
+            WORD *d16 = (WORD *)d;
+            for (x = 0; x < w; x++, s += src_px)
+                d16[x] = (WORD)(((s[0] & 0xF8) << 8) | ((s[1] & 0xFC) << 3) | (s[2] >> 3));
+        } else {
+            for (x = 0; x < w; x++, s += src_px, d += 4) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = 0;
+            }
+        }
+    }
+    ZeroMemory(&f->bmi, sizeof(f->bmi));
+    f->bmi.h.biSize = sizeof(f->bmi.h);
+    f->bmi.h.biWidth = w;
+    f->bmi.h.biHeight = h;          /* dodatnia: wiersz 0 na dole, jak w GL */
+    f->bmi.h.biPlanes = 1;
+    f->bmi.h.biBitCount = (WORD)bpp;
+    if (bpp == 16) {
+        f->bmi.h.biCompression = BI_BITFIELDS;
+        f->bmi.masks[0] = 0xF800;
+        f->bmi.masks[1] = 0x07E0;
+        f->bmi.masks[2] = 0x001F;
+    } else {
+        f->bmi.h.biCompression = BI_RGB;
+    }
+    SetDIBitsToDevice(hdc, 0, 0, w, h, 0, 0, 0, h, f->dib,
+                      (BITMAPINFO *)&f->bmi, DIB_RGB_COLORS);
+}
+
+/* ------------------------------------------------ funkcje sterownika */
+
+static const GLubyte *drv_get_string(GLcontext *ctx, GLenum name)
+{
+    (void)ctx;
+    switch (name) {
+    case GL_VENDOR:
+        return (const GLubyte *)"tecra-xp-driver";
+    case GL_RENDERER:
+        return (const GLubyte *)(tgl_cfg.null ? "CyberBlade XP (tridgl G0 null)"
+                                              : "CyberBlade XP (tridgl G0 software)");
+    default:
+        return NULL;
+    }
+}
+
+static void drv_update_state(GLcontext *ctx, GLuint new_state)
+{
+    _swrast_InvalidateState(ctx, new_state);
+    _swsetup_InvalidateState(ctx, new_state);
+    _vbo_InvalidateState(ctx, new_state);
+    _tnl_InvalidateState(ctx, new_state);
+}
+
+static void drv_get_buffer_size(GLframebuffer *fb, GLuint *w, GLuint *h)
+{
+    struct tgl_fb *f;
+
+    fb_lock();
+    for (f = g_fbs; f && f->fb != fb; f = f->next)
+        ;
+    if (f)
+        client_size(f->hwnd, w, h);
+    else
+        *w = fb->Width, *h = fb->Height;
+    fb_unlock();
+}
+
+static void drv_viewport(GLcontext *ctx, GLint x, GLint y, GLsizei w, GLsizei h)
+{
+    struct tgl_ctx *c = tgl_of(ctx);
+    (void)x; (void)y; (void)w; (void)h;
+    if (c->draw && c->draw->fb && ctx->DrawBuffer == c->draw->fb)
+        fb_check_size(ctx, c->draw);
+}
+
+static void drv_flush(GLcontext *ctx)
+{
+    struct tgl_ctx *c = tgl_of(ctx);
+
+    if (!c->draw || !c->draw->fb || ctx->DrawBuffer != c->draw->fb)
+        return;
+    if (!c->pf.db || ctx->DrawBuffer->_ColorDrawBufferIndexes[0] == BUFFER_FRONT_LEFT) {
+        _swrast_flush(ctx);
+        present(ctx, c->draw, c->hdc, BUFFER_FRONT_LEFT);
+    }
+}
+
+static void drv_clear_null(GLcontext *ctx, GLbitfield mask)
+{
+    (void)ctx; (void)mask;
+}
+
+/* ----------------------------------------------- tryb null (pomiar) */
+
+static void null_start(GLcontext *ctx)
+{
+    struct tgl_ctx *c = tgl_of(ctx);
+
+    if (!c->null_attrs) {
+        /* Wierzchołek jak TL w D3D z dwiema teksturami: xyzw, kolor BGRA, 2x uv. */
+        static const struct tnl_attr_map map[] = {
+            { _TNL_ATTRIB_POS,    EMIT_4F_VIEWPORT, 0 },
+            { _TNL_ATTRIB_COLOR0, EMIT_4UB_4F_BGRA, 0 },
+            { _TNL_ATTRIB_TEX0,   EMIT_2F,          0 },
+            { _TNL_ATTRIB_TEX1,   EMIT_2F,          0 },
+        };
+        _tnl_need_projected_coords(ctx, GL_TRUE);
+        _tnl_install_attrs(ctx, map, 4, ctx->Viewport._WindowMap.m, 0);
+        c->null_attrs = 1;
+    }
+}
+
+static void null_finish(GLcontext *ctx) { (void)ctx; }
+static void null_prim(GLcontext *ctx, GLenum p) { (void)ctx; (void)p; }
+static void null_reset_stipple(GLcontext *ctx) { (void)ctx; }
+static void null_points(GLcontext *ctx, GLuint a, GLuint b) { (void)ctx; (void)a; (void)b; }
+static void null_line(GLcontext *ctx, GLuint a, GLuint b) { (void)ctx; (void)a; (void)b; }
+static void null_tri(GLcontext *ctx, GLuint a, GLuint b, GLuint d)
+{ (void)ctx; (void)a; (void)b; (void)d; }
+static void null_quad(GLcontext *ctx, GLuint a, GLuint b, GLuint d, GLuint e)
+{ (void)ctx; (void)a; (void)b; (void)d; (void)e; }
+static void null_poly(GLcontext *ctx, const GLuint *e, GLuint n) { (void)ctx; (void)e; (void)n; }
+
+static void null_install(GLcontext *ctx)
+{
+    TNLcontext *tnl = TNL_CONTEXT(ctx);
+
+    tnl->Driver.Render.Start = null_start;
+    tnl->Driver.Render.Finish = null_finish;
+    tnl->Driver.Render.PrimitiveNotify = null_prim;
+    tnl->Driver.Render.ResetLineStipple = null_reset_stipple;
+    tnl->Driver.Render.BuildVertices = _tnl_build_vertices;
+    tnl->Driver.Render.CopyPV = _tnl_copy_pv;
+    tnl->Driver.Render.Interp = _tnl_interp;
+    tnl->Driver.Render.ClippedPolygon = null_poly;
+    tnl->Driver.Render.ClippedLine = null_line;
+    tnl->Driver.Render.Points = null_points;
+    tnl->Driver.Render.Line = null_line;
+    tnl->Driver.Render.Triangle = null_tri;
+    tnl->Driver.Render.Quad = null_quad;
+    tnl->Driver.Render.PrimTabVerts = _tnl_render_tab_verts;
+    tnl->Driver.Render.PrimTabElts = _tnl_render_tab_elts;
+    tnl->Driver.Render.Multipass = NULL;
+}
+
+/* ------------------------------------------------------- kontekst */
+
+struct tgl_ctx *tgl_ctx_create(HDC hdc, const struct tgl_pf *pf)
+{
+    struct dd_function_table f;
+    struct tgl_ctx *c;
+    GLcontext *ctx;
+    GLvisual *vis;
+
+    (void)hdc;
+    c = calloc(1, sizeof(*c));
+    if (!c)
+        return NULL;
+    c->pf = *pf;
+    vis = make_visual(pf);
+    if (!vis) {
+        free(c);
+        return NULL;
+    }
+
+    _mesa_init_driver_functions(&f);
+    f.GetString = drv_get_string;
+    f.UpdateState = drv_update_state;
+    f.GetBufferSize = drv_get_buffer_size;
+    f.Viewport = drv_viewport;
+    f.Flush = drv_flush;
+    f.Finish = drv_flush;
+    if (tgl_cfg.null)
+        f.Clear = drv_clear_null;
+
+    ctx = &c->gl;
+    if (!_mesa_initialize_context(ctx, vis, NULL, &f, c)) {
+        _mesa_destroy_visual(vis);
+        free(c);
+        return NULL;
+    }
+    _mesa_destroy_visual(vis);
+
+    /* Bez 2.0/2.1: GLSL jest wyłączony (glsl_stub.c). */
+    _mesa_enable_sw_extensions(ctx);
+    _mesa_enable_1_3_extensions(ctx);
+    _mesa_enable_1_4_extensions(ctx);
+    _mesa_enable_1_5_extensions(ctx);
+    _mesa_meta_init(ctx);
+
+    if (!_swrast_CreateContext(ctx) || !_vbo_CreateContext(ctx) ||
+        !_tnl_CreateContext(ctx) || !_swsetup_CreateContext(ctx)) {
+        tgl_log("tgl_ctx_create: brak pamięci na moduły Mesy");
+        _mesa_free_context_data(ctx);
+        free(c);
+        return NULL;
+    }
+    TNL_CONTEXT(ctx)->Driver.RunPipeline = _tnl_run_pipeline;
+    /* bit 5 = SSE (po sprawdzeniu, że system zapisuje rejestry XMM), 3 = MMX */
+    tgl_log("cechy CPU w Mesie: %08lx", (DWORD)_mesa_x86_cpu_features);
+    if (tgl_cfg.null)
+        null_install(ctx);
+    else
+        _swsetup_Wakeup(ctx);
+    return c;
+}
+
+void tgl_ctx_destroy(struct tgl_ctx *c)
+{
+    GLcontext *ctx = &c->gl;
+    GET_CURRENT_CONTEXT(cur);
+
+    if (cur == ctx)
+        _mesa_make_current(NULL, NULL, NULL);
+    _swsetup_DestroyContext(ctx);
+    _tnl_DestroyContext(ctx);
+    _vbo_DestroyContext(ctx);
+    _swrast_DestroyContext(ctx);
+    _mesa_meta_free(ctx);
+    _mesa_free_context_data(ctx);
+    free(c);
+}
+
+int tgl_ctx_make_current(struct tgl_ctx *c, HDC hdc)
+{
+    struct tgl_fb *f;
+    HWND hwnd;
+    int ok;
+
+    if (!c) {
+        _mesa_make_current(NULL, NULL, NULL);
+        return 1;
+    }
+    hwnd = WindowFromDC(hdc);
+    if (!hwnd)
+        return 0;           /* rysowanie do bitmapy w pamięci: nieobsługiwane */
+    fb_lock();
+    f = fb_get(hwnd, &c->pf, &c->gl);
+    if (f)
+        fb_check_size(&c->gl, f);
+    fb_unlock();
+    if (!f)
+        return 0;
+    ok = _mesa_make_current(&c->gl, f->fb, f->fb);
+    if (ok) {
+        c->hdc = hdc;
+        c->draw = f;
+    }
+    return ok;
+}
+
+int tgl_ctx_share(struct tgl_ctx *from, struct tgl_ctx *to)
+{
+    if (!from || !to)
+        return 0;
+    return _mesa_share_state(&to->gl, &from->gl);
+}
+
+int tgl_ctx_copy(struct tgl_ctx *src, struct tgl_ctx *dst, UINT mask)
+{
+    if (!src || !dst)
+        return 0;
+    _mesa_copy_context(&src->gl, &dst->gl, mask);
+    return 1;
+}
+
+int tgl_swap(HDC hdc)
+{
+    GET_CURRENT_CONTEXT(ctx);
+    HWND hwnd = WindowFromDC(hdc);
+    struct tgl_fb *f;
+
+    fb_lock();
+    f = fb_find(hwnd);
+    fb_unlock();
+    if (!f || !f->fb)
+        return 0;
+    if (!f->pf.db)
+        return 1;
+    if (ctx && ctx->DrawBuffer == f->fb) {
+        _mesa_notifySwapBuffers(ctx);   /* opróżnia wierzchołki i swrast */
+        _swrast_flush(ctx);
+        present(ctx, f, hdc, BUFFER_BACK_LEFT);
+        fb_check_size(ctx, f);
+    } else if (ctx) {
+        present(ctx, f, hdc, BUFFER_BACK_LEFT);
+    }
+    return 1;
+}

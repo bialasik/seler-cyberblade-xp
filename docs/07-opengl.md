@@ -1,0 +1,133 @@
+# OpenGL: własny ICD dla Windows 98
+
+Stan z 13.12.2026. Pewność wniosków jak w pozostałych dokumentach: pewne / prawdopodobne / do sprawdzenia na sprzęcie.
+
+## Cel
+
+Sprzętowe OpenGL na Tecrze 8200 z poziomem poprawności i wydajności, jakiego oczekiwało się od sterowników kart klasy Riva TNT2 (1999–2001): pełne OpenGL 1.2 z rozszerzeniami tamtych lat, bez błędów obrazu w grach, bez zawieszeń, a sterownik nie jest wąskim gardłem. Gra docelowa: **Quake 3 Arena**.
+
+Pakiet Toshiby nie ma sterownika OpenGL (ICD), więc dziś OpenGL działa wyłącznie programowo (implementacja Microsoftu, `docs/03`).
+
+## Jak Windows 98 znajduje ICD
+
+- `opengl32.dll` pyta sterownik ekranu escape'em `OPENGL_GETINFO` (0x1101) o nazwę ICD. `.drv` Toshiby obsługuje go (funkcja 1000:B450, pewne z kodu): `QUERYESCSUPPORT` potwierdza 0x1101 i 0x1100, a odpowiedź to wersja 2, wersja sterownika 1 i nazwa `TRID9910` (napis z DGROUP:0x001A). Potwierdzenie wyłącza się w niektórych trybach (bity 0–1 DGROUP:0x663F albo bit 0 DGROUP:0x6580; znaczenie do sprawdzenia, prawdopodobnie 8 bpp).
+- Nazwa wskazuje bibliotekę w rejestrze: `HKLM\Software\Microsoft\Windows\CurrentVersion\OpenGLdrivers`, wartość `"trid9910"="nazwa.dll"`. Tak rejestrował się ICD sterownika 6077 (`tridicdf.dll`, kopia `work/tecra/bak6077/OPENGL.REG`).
+- Biblioteka eksportuje funkcje `Drv*` (`DrvValidateVersion`, `DrvDescribePixelFormat`, `DrvSetPixelFormat`, `DrvCreateContext`, `DrvSetContext` zwracający tablicę funkcji GL, `DrvSwapBuffers`, `DrvGetProcAddress` i reszta).
+
+Własny ICD podłączamy więc samym wpisem w rejestrze, bez zmian w `.drv`. ICD Tridenta z 6077 rozmawia z `.drv` 6077 przez prywatne escape'y (importuje tylko KERNEL32, USER32, GDI32, ADVAPI32 i MSVCRT), więc z `.drv` Toshiby nie współpracuje i nie jest punktem wyjścia.
+
+## Co potrafi układ (caps oryginału, `docs/03`)
+
+2–3 tekstury w jednym przebiegu (`wMaxSimultaneousTextures` = 3), stencil 8 bit, Z 16 i 32 bit, bufor W, tekstury do 2048×2048, formaty 16 i 32 bpp, paletowe P4/P8, L8, A8L8, DXT1–5, filtrowanie dwu- i trójliniowe oraz anizotropowe 2×, LOD bias, Z bias. Brak sprzętowego T&L. Zmierzone (`docs/05`): ok. 220 Mpix/s bez tekstury, 123 Mpix/s z teksturą dwuliniową, trójkąt 10×10 px ok. 1,2 µs, lista komend 23 ns na słowo.
+
+## Architektura
+
+`tridgl.dll`, zarejestrowany jako `trid9910`:
+
+| Warstwa | Skąd | Rola |
+| --- | --- | --- |
+| ICD i WGL | nasza | funkcje `Drv*`, formaty pikseli, konteksty, okno i pełny ekran, SwapBuffers, obcinanie do okna, zmiany trybu, utrata powierzchni |
+| rdzeń OpenGL | Mesa 7.8.2 (licencja MIT) | cały stan i semantyka OpenGL, przekształcenia i oświetlenie na CPU (asembler SSE), listy wyświetlania, programowa rasteryzacja dla wszystkiego, czego układ nie umie |
+| sterownik sprzętowy | nasz | stan OpenGL na rejestry układu, tekstury w pamięci karty i AGP, wierzchołki prosto do list komend, Clear silnikiem 2D, przełączanie buforów |
+| pierścień list i podział silnika | nasz, w HAL-u | jeden pierścień list komend dla ICD i D3D oryginału, uzgodniony z GDI (`.drv`) |
+
+Dlaczego tak: rdzeń Mesy daje poprawność na poziomie specyfikacji (z niego korzystały sterowniki Linuksa dla Voodoo3, G400 i Rage128), a wydajność zależy od naszego sterownika, który programuje układ wprost, bez runtime'u Direct3D. Tłumaczenie OpenGL na Direct3D (GLDirect) odrzucone: część OpenGL nie ma odpowiednika w D3D7, a runtime D3D dokłada narzut.
+
+**Mesa 7.8.2** to ostatnia wersja z rdzeniem w czystym C (od 7.9 kompilator GLSL jest w C++) i z klasycznymi sterownikami sprzętowymi (`tdfx`, `r128`, `mga`, `savage` jako wzory). Źródła pobiera `scripts/fetch-mesa.sh` do `work/ext/` (MD5 zgodne z notą wydania na docs.mesa3d.org); nasze zmiany w Mesie trzymamy jako łatki w `gl/`. GLSL jest wyłączony (Quake 3 i sterowniki klasy TNT2 go nie potrzebują).
+
+## Wymagania Quake 3
+
+- OpenGL 1.1 z `GL_ARB_multitexture` (lightmapy w jednym przebiegu), `GL_EXT_compiled_vertex_array` (`glLockArraysEXT`), `GL_EXT_texture_env_add`, opcjonalnie S3TC.
+- Główna ścieżka rysowania: tablice wierzchołków z `glLockArraysEXT` i `glDrawElements`; to ona musi być najszybsza.
+- Jasność przez `SetDeviceGammaRamp` (GDI, `.drv`): sprawdzić, czy `.drv` Toshiby ją obsługuje.
+- Napis z rozszerzeniami nie może być za długi (stare silniki kopiują go do bufora stałej długości).
+
+## Etapy
+
+| Etap | Zakres | Kryterium |
+| --- | --- | --- |
+| G0 bramka | Mesa zbudowana MinGW-em pod Windows 98 i Pentium III; koszt rdzenia na wierzchołek zmierzony na Tecrze względem ścieżki D3D (runtime i HAL oryginału) dla tej samej sceny; Mesa z rasteryzacją programową jako ICD `trid9910` | rdzeń nie droższy od ścieżki D3D (albo jasna droga do szybkich ścieżek); ICD ładuje się w Windows 98 |
+| G1 opis silnika 3D | rejestry stanu, tekstur i kombinerów: program zmienia po jednym stanie D3D, zapis list (`docs/05`) pokazuje wartości wpisane przez oryginał; opis własnymi słowami | każdy stan potrzebny Quake 3 ma znane kodowanie |
+| G2 pierścień list | własny pierścień list w HAL-u, wspólny dla ICD i D3D, uzgodniony z GDI (etap N2 z `docs/06`) | pętla stabilności z GDI i D3D bez błędów |
+| G3 szkielet ICD | nasza warstwa ICD/WGL, Mesa z rasteryzacją programową do powierzchni DirectDraw | Quake 3 działa poprawnie (wolno), okno i pełny ekran, zmiana trybu |
+| G4 rasteryzacja sprzętowa | trójkąty, linie, punkty, Z, stencil, mieszanie, test alfa, mgła, tekstury (formaty, mipmapy, DXT), multitekstura, Clear, SwapBuffers; reszta programowo | zrzuty zgodne z rasteryzacją programową w granicach dokładności |
+| G5 wydajność | wierzchołki prosto do list AGP, szybkie ścieżki dla `glDrawElements` z zablokowanymi tablicami, tekstury przez AGP, bez czekania | Quake 3 co najmniej tak szybki jak ta sama scena w D3D oryginału |
+| G6 solidność | testy zgodności OpenGL 1.x (glean), Quake 3 i inne gry, pętle stabilności, przełączanie na DOS, zmiany trybu, wiele kontekstów | bez błędów obrazu i zawieszeń |
+
+## Budowanie i instalacja (stan G0)
+
+- Źródła Mesy: `scripts/fetch-mesa.sh` pobiera `MesaLib-7.8.2.tar.bz2` (sprawdza SHA-256 i MD5
+  z notatek wydania) i rozpakowuje do `work/ext/Mesa-7.8.2` (ignorowane przez git).
+- `cd gl && make` nakłada łatki z `gl/mesa-patches/` (każdą raz, znacznik `.tridgl-NAZWA`
+  w katalogu Mesy; zmiana nałożonej łatki wymaga ponownego rozpakowania), generuje `matypes.h`
+  (`gl/gen_matypes.py`: wartości z kompilacji skrośnej przez `-S`, bez uruchamiania programu),
+  buduje rdzeń jako `build/libmesacore.a` i linkuje `build/tridgl.dll`. Na końcu
+  `tools/pe9x.py fixup-icd` i `check-icd`.
+- Nasze pliki: `gl/icd.c` (eksporty `Drv*`, formaty pikseli, log), `gl/swctx.c` (kontekst Mesy,
+  bufory programowe, kopia na ekran przez `SetDIBitsToDevice`, tryb null), `gl/crt9x.c`
+  (`atexit` i `__mingw_raise_matherr`), `gl/glsl_stub.c` (GLSL wyłączony).
+- CRT: nagłówki i biblioteka `msvcrt-os` (`-mcrtdll=msvcrt-os`), czyli systemowe `msvcrt.dll`;
+  domyślne w mingw-w64 14 jest ucrt, którego Win98 nie ma. Bez `dllcrt2.o` (TLS, którego Win98
+  nie obsługuje w bibliotekach ładowanych przez `LoadLibrary`): wejście to nasz `DllMain`.
+  `tools/pe9x.py check-imports gl/build/tridgl.dll work/tecra/sysdll` sprawdza każdą importowaną
+  funkcję w kopiach bibliotek z Tecry (KERNEL32, USER32, GDI32, MSVCRT): wszystkie są (pewne).
+- Łatka `0001-sse-bez-testu-wyjatkow.patch`: Mesa wyłączała SSE, bo drugi test (niezamaskowany
+  wyjątek SIMD) kończy się w Windows 98 SE wyjątkiem nieprawidłowej instrukcji (prawdopodobnie
+  brak CR4.OSXMMEXCPT). Pierwszy test (czy system zapisuje rejestry XMM) przechodzi, a Mesa nigdy
+  nie odmaskowuje wyjątków SSE, więc drugi test pomijamy. Maska cech Mesy na Tecrze: 0x0b przed,
+  0x2b po łatce (bit 5 = SSE) (pewne).
+- Instalacja na Tecrze: `TRIDGL.DLL` do `C:\WINDOWS\SYSTEM`, wpis
+  `[HKLM\Software\Microsoft\Windows\CurrentVersion\OpenGLdrivers] "trid9910"="tridgl.dll"`
+  (`regedit /s`), ustawienia w `C:\TRIDTEST\TRIDGL.INI`: `[gl] log=1` (log wywołań `Drv*` do
+  `C:\TRIDTEST\TRIDGL.LOG`), `null=1` (bez rasteryzacji, Clear i kopii na ekran). Usunięcie
+  wpisu przywraca programowy OpenGL Microsoftu. Gdy wpis jest, każdy program OpenGL na Tecrze
+  dostaje nasz ICD.
+
+## Wyniki G0 (13.12.2026)
+
+`GLBENCH.EXE` (`tools/tecra/bench/glbench.c`), okno 640x480, pulpit 16 bpp, PIII-M 847 MHz.
+Klatka: Clear koloru i Z, scena, SwapBuffers; 2000 trójkątów, czas do `glFinish`.
+
+| Test | Microsoft GDI Generic | Mesa programowo | Mesa null, bez SSE | Mesa null, SSE |
+| --- | --- | --- | --- | --- |
+| 1 clear (µs/klatkę) | 11 544 | 24 255 | 24 | 28 |
+| 2 imm | 27 159 | 51 927 | 3 666 | 2 829 |
+| 3 arrays | 27 054 | 49 113 | 2 688 | 1 368 |
+| 4 elts | 25 192 | 48 423 | 2 113 | 1 076 |
+| 6 culled | 14 661 | 26 534 | 2 665 | 1 460 |
+| 7 tex | 92 581 | 376 094 | 2 719 | 1 397 |
+| 8 q3 | brak rozszerzeń | 1 000 272 | 987 | 550 |
+| 9 q3pass | 450 820 | 960 177 | 2 018 | 1 125 |
+
+- ICD działa w Windows 98: opengl32 znajduje go przez escape 0x1101 (`.drv` odpowiada: wersja 2,
+  sterownik 1, nazwa `TRID9910`), pokazuje 3 nasze formaty przed 24 formatami Microsoftu,
+  kontekst, `wglGetProcAddress` dla rozszerzeń i wszystkie testy bez błędów GL (pewne).
+- Koszt rdzenia (tryb null: API, vbo, przekształcenie, przycinanie, budowa wierzchołka
+  sprzętowego 36 B przez `_tnl_build_vertices`) z SSE: 0,28 µs na trójkąt w scenie q3
+  (`glLockArraysEXT` + `glDrawElements`, 66 wierzchołków na 100 trójkątów, dwie tekstury),
+  0,54 µs indeksowane, 0,68 µs bez indeksów, 1,4 µs w trybie natychmiastowym (pewne).
+- Wniosek bramki (prawdopodobne): rdzeń nie będzie wąskim gardłem. Układ potrzebuje ok. 1,2 µs
+  na trójkąt 10x10 px (`docs/05`), czyli ponad czterokrotnie więcej niż rdzeń w scenie q3.
+  Bezpośredniego porównania z D3D na nieprzekształconych wierzchołkach (T&L runtime'u) jeszcze
+  nie ma; ścieżka D3D z gotowymi wierzchołkami TL kosztuje w HAL-u 0,19 µs na trójkąt.
+- `q3pass` kosztuje dwa razy tyle co `q3`: Mesa 7.8 nie zachowuje przekształconych wierzchołków
+  między wywołaniami w obrębie `glLockArraysEXT`. Quake 3 z multiteksturą tej ścieżki nie
+  używa; do rozważenia w G5.
+- Rasteryzacja programowa Mesy jest ok. 2 razy wolniejsza od Microsoftu (Clear z kopią
+  RGBA8888 do DIB-u 565 i `SetDIBitsToDevice` 24 ms zamiast 11,5 ms). Bez znaczenia: w G3
+  bufory przejdą do pamięci karty.
+- Raz (przebieg po podmianie DLL-a) opengl32 nie załadował ICD i użył formatów Microsoftu,
+  bez śladu w logu `tridgl`; następny przebieg bez zmian zadziałał. `GLBENCH` zapisuje teraz
+  odpowiedź `.drv` na escape 0x1101, żeby przy powtórce rozstrzygnąć, czy to `.drv`
+  (warunek w 1000:B450: DGROUP:0x663F & 3 = 0 i G+0x56 bit 0 = 0) (do sprawdzenia).
+- Zostaje z G0: Quake 3 na ścieżce programowej (na Tecrze nie ma Quake 3).
+
+## Ryzyka
+
+| Ryzyko | Co robimy |
+| --- | --- |
+| Niepełny opis silnika 3D | G1 systematycznie, czarna skrzynka na zapisie list; czego nie umiemy, robi Mesa programowo |
+| ICD rysuje poza callbackami DirectDraw, równolegle z GDI | G2: kolejność przez wspólny pierścień i blokadę Win16Mutex przy uruchamianiu list; zbadać przed G4 |
+| CRT MinGW-w64 a Windows 98 | sprawdzać importy względem bibliotek z Tecry (`tools/pe9x.py`) |
+| SSE na Windows 98 | Mesa sprawdza obsługę SSE przez system w czasie działania; kod kompilowany bez SSE, asembler SSE tylko po wykryciu; test niezamaskowanych wyjątków pominięty łatką (G0) |
+| Koszt rdzenia Mesy na CPU | bramka G0; szybkie ścieżki w sterowniku |

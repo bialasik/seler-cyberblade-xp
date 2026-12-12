@@ -1,0 +1,401 @@
+/*
+ * tridgl.dll: warstwa ICD (Installable Client Driver) dla opengl32.dll z Windows 98.
+ *
+ * opengl32 znajduje nas przez escape OPENGL_GETINFO (0x1101) sterownika ekranu
+ * (nazwa "TRID9910") i wpis w HKLM\Software\Microsoft\Windows\CurrentVersion\
+ * OpenGLdrivers. Potem woła eksporty Drv*; DrvSetContext oddaje tablicę 336
+ * funkcji OpenGL 1.1, przez którą opengl32 przekazuje wywołania gl* aplikacji.
+ *
+ * Funkcje w tablicy to punkty wejścia Mesy (przestrzeń nazw mgl*, które skaczą
+ * przez bieżącą tablicę dyspozycji Mesy), więc zmiana stanu w Mesie nie wymaga
+ * przebudowy tablicy ICD.
+ */
+#include <stdarg.h>
+#include "tgl.h"
+
+/* Nie dołączamy GL/gl.h: prototypy mgl* niżej są celowo bez typów. */
+typedef void (*tgl_proc)(void);
+extern tgl_proc _glapi_get_proc_address(const char *name);
+
+struct tgl_cfg tgl_cfg;
+
+void tgl_run_atexit(void);      /* crt9x.c */
+
+/* ---------------------------------------------------------------- log */
+
+static CRITICAL_SECTION g_log_cs;
+
+void tgl_log(const char *fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+    HANDLE f;
+    DWORD n;
+    int len;
+
+    if (!tgl_cfg.log)
+        return;
+    len = wsprintfA(buf, "%08lu ", GetTickCount());
+    va_start(ap, fmt);
+    len += wvsprintfA(buf + len, fmt, ap);
+    va_end(ap);
+    if (len > (int)sizeof(buf) - 3)
+        len = sizeof(buf) - 3;
+    buf[len++] = '\r';
+    buf[len++] = '\n';
+
+    EnterCriticalSection(&g_log_cs);
+    f = CreateFileA(TGL_LOG, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        SetFilePointer(f, 0, NULL, FILE_END);
+        WriteFile(f, buf, len, &n, NULL);
+        CloseHandle(f);
+    }
+    LeaveCriticalSection(&g_log_cs);
+}
+
+/* ------------------------------------------------------- tablica ICD */
+
+#define ICD_TABLE_SIZE 336
+
+typedef struct {
+    DWORD size;
+    PROC table[ICD_TABLE_SIZE];
+} ICDTABLE;
+
+typedef void (APIENTRY *PFN_SETPROCTABLE)(const ICDTABLE *);
+
+/* Prototypy punktów wejścia Mesy w przestrzeni nazw mgl*. Typ nie ma znaczenia,
+ * do tablicy trafia tylko adres. */
+#define ICD_ENTRY(func) extern void APIENTRY mgl##func(void);
+#include "drivers/windows/icd/icdlist.h"
+#undef ICD_ENTRY
+
+static const ICDTABLE g_icd_table = { ICD_TABLE_SIZE, {
+#define ICD_ENTRY(func) (PROC)mgl##func,
+#include "drivers/windows/icd/icdlist.h"
+#undef ICD_ENTRY
+} };
+
+/* ---------------------------------------------------- formaty pikseli */
+
+/*
+ * Formaty zależą od głębi pulpitu (kolor bufora = kolor ekranu, żeby kopia na
+ * ekran nie przeliczała pikseli). Wszystkie są przyspieszone z punktu widzenia
+ * aplikacji: bez PFD_GENERIC_FORMAT, bo Quake 3 odrzuca formaty programowe.
+ */
+static const struct tgl_pf g_pf16[] = {
+    /* color alpha depth stencil db */
+    { 16, 0, 16, 0, 1 },
+    { 16, 0, 16, 8, 1 },
+    { 16, 0, 16, 0, 0 },
+};
+
+static const struct tgl_pf g_pf32[] = {
+    { 32, 8, 24, 8, 1 },
+    { 32, 0, 24, 8, 1 },
+    { 32, 8, 16, 0, 1 },
+    { 32, 8, 24, 8, 0 },
+};
+
+static const struct tgl_pf *pf_table(HDC hdc, int *count)
+{
+    int bpp = GetDeviceCaps(hdc, BITSPIXEL) * GetDeviceCaps(hdc, PLANES);
+
+    if (bpp == 16 || bpp == 15) {
+        *count = sizeof(g_pf16) / sizeof(g_pf16[0]);
+        return g_pf16;
+    }
+    if (bpp == 32 || bpp == 24) {
+        *count = sizeof(g_pf32) / sizeof(g_pf32[0]);
+        return g_pf32;
+    }
+    *count = 0;     /* 8 bpp z paletą: nie obsługujemy */
+    return NULL;
+}
+
+int tgl_pf_count(HDC hdc)
+{
+    int n;
+    pf_table(hdc, &n);
+    return n;
+}
+
+int tgl_pf_get(HDC hdc, int index, struct tgl_pf *out)
+{
+    int n;
+    const struct tgl_pf *t = pf_table(hdc, &n);
+
+    if (!t || index < 1 || index > n)
+        return 0;
+    *out = t[index - 1];
+    return 1;
+}
+
+static void fill_pfd(const struct tgl_pf *pf, PIXELFORMATDESCRIPTOR *d)
+{
+    ZeroMemory(d, sizeof(*d));
+    d->nSize = sizeof(*d);
+    d->nVersion = 1;
+    d->dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL;
+    if (pf->db)
+        d->dwFlags |= PFD_DOUBLEBUFFER | PFD_SWAP_COPY;
+    d->iPixelType = PFD_TYPE_RGBA;
+    d->iLayerType = PFD_MAIN_PLANE;
+    if (pf->color == 16) {
+        d->cColorBits = 16;
+        d->cRedBits = 5;   d->cRedShift = 11;
+        d->cGreenBits = 6; d->cGreenShift = 5;
+        d->cBlueBits = 5;  d->cBlueShift = 0;
+    } else {
+        d->cColorBits = 32;
+        d->cRedBits = 8;   d->cRedShift = 16;
+        d->cGreenBits = 8; d->cGreenShift = 8;
+        d->cBlueBits = 8;  d->cBlueShift = 0;
+        if (pf->alpha) {
+            d->cAlphaBits = 8;
+            d->cAlphaShift = 24;
+        }
+    }
+    d->cDepthBits = pf->depth;
+    d->cStencilBits = pf->stencil;
+}
+
+/* Format ustawiony oknu przez DrvSetPixelFormat. Win98 nie trzyma go za nas
+ * w GDI, a jedno okno może mieć format tylko raz, więc wystarczy mała tablica. */
+#define MAX_WINDOWS 32
+
+static struct { HWND hwnd; int pf; } g_win[MAX_WINDOWS];
+static CRITICAL_SECTION g_cs;
+
+int tgl_window_pf(HDC hdc)
+{
+    HWND w = WindowFromDC(hdc);
+    int i, pf = 0;
+
+    EnterCriticalSection(&g_cs);
+    for (i = 0; i < MAX_WINDOWS; i++) {
+        if (g_win[i].hwnd && g_win[i].hwnd == w) {
+            if (!IsWindow(w)) {
+                g_win[i].hwnd = NULL;       /* okno zniknęło, uchwyt wolny */
+                continue;
+            }
+            pf = g_win[i].pf;
+            break;
+        }
+    }
+    LeaveCriticalSection(&g_cs);
+    return pf;
+}
+
+static int set_window_pf(HDC hdc, int pf)
+{
+    HWND w = WindowFromDC(hdc);
+    int i, free_slot = -1, ok = 0;
+
+    if (!w)
+        return 0;
+    EnterCriticalSection(&g_cs);
+    for (i = 0; i < MAX_WINDOWS; i++) {
+        if (g_win[i].hwnd && !IsWindow(g_win[i].hwnd)) {
+            tgl_forget_window(g_win[i].hwnd);
+            g_win[i].hwnd = NULL;
+        }
+        if (g_win[i].hwnd == w) {
+            ok = (g_win[i].pf == pf);       /* drugi raz tylko ten sam format */
+            goto out;
+        }
+        if (!g_win[i].hwnd && free_slot < 0)
+            free_slot = i;
+    }
+    if (free_slot >= 0) {
+        g_win[free_slot].hwnd = w;
+        g_win[free_slot].pf = pf;
+        ok = 1;
+    }
+out:
+    LeaveCriticalSection(&g_cs);
+    return ok;
+}
+
+/* -------------------------------------------------------- eksporty Drv */
+
+BOOL APIENTRY DrvValidateVersion(ULONG version)
+{
+    tgl_log("DrvValidateVersion(%lu)", version);
+    return TRUE;
+}
+
+int APIENTRY DrvDescribePixelFormat(HDC hdc, int index, UINT bytes,
+                                    LPPIXELFORMATDESCRIPTOR pfd)
+{
+    struct tgl_pf pf;
+    int n = tgl_pf_count(hdc);
+
+    if (pfd && bytes >= sizeof(PIXELFORMATDESCRIPTOR) && tgl_pf_get(hdc, index, &pf))
+        fill_pfd(&pf, pfd);
+    else if (pfd && index != 0)
+        tgl_log("DrvDescribePixelFormat(%d, %u): zły indeks albo rozmiar", index, bytes);
+    return n;
+}
+
+BOOL APIENTRY DrvSetPixelFormat(HDC hdc, LONG index)
+{
+    struct tgl_pf pf;
+    BOOL ok = tgl_pf_get(hdc, index, &pf) && set_window_pf(hdc, index);
+
+    tgl_log("DrvSetPixelFormat(hwnd %08lx, %ld) = %d",
+            (DWORD)WindowFromDC(hdc), index, ok);
+    return ok;
+}
+
+HGLRC APIENTRY DrvCreateLayerContext(HDC hdc, int layer)
+{
+    struct tgl_pf pf;
+    struct tgl_ctx *c = NULL;
+    int index;
+
+    if (layer != 0) {
+        tgl_log("DrvCreateLayerContext: warstwa %d nieobsługiwana", layer);
+        return NULL;
+    }
+    index = tgl_window_pf(hdc);
+    if (!index || !tgl_pf_get(hdc, index, &pf)) {
+        tgl_log("DrvCreateContext: okno %08lx bez formatu pikseli",
+                (DWORD)WindowFromDC(hdc));
+        SetLastError(ERROR_INVALID_PIXEL_FORMAT);
+        return NULL;
+    }
+    c = tgl_ctx_create(hdc, &pf);
+    tgl_log("DrvCreateContext(hwnd %08lx, pf %d: %d/%d/%d/%d db %d) = %08lx",
+            (DWORD)WindowFromDC(hdc), index, pf.color, pf.alpha, pf.depth,
+            pf.stencil, pf.db, (DWORD)c);
+    return (HGLRC)c;
+}
+
+HGLRC APIENTRY DrvCreateContext(HDC hdc)
+{
+    return DrvCreateLayerContext(hdc, 0);
+}
+
+BOOL APIENTRY DrvDeleteContext(HGLRC h)
+{
+    tgl_log("DrvDeleteContext(%08lx)", (DWORD)h);
+    if (!h)
+        return FALSE;
+    tgl_ctx_destroy((struct tgl_ctx *)h);
+    return TRUE;
+}
+
+const ICDTABLE *APIENTRY DrvSetContext(HDC hdc, HGLRC h, PFN_SETPROCTABLE cb)
+{
+    (void)cb;
+    if (!tgl_ctx_make_current((struct tgl_ctx *)h, hdc)) {
+        tgl_log("DrvSetContext(hwnd %08lx, %08lx): błąd",
+                (DWORD)WindowFromDC(hdc), (DWORD)h);
+        return NULL;
+    }
+    tgl_log("DrvSetContext(hwnd %08lx, %08lx)", (DWORD)WindowFromDC(hdc), (DWORD)h);
+    return &g_icd_table;
+}
+
+BOOL APIENTRY DrvReleaseContext(HGLRC h)
+{
+    (void)h;
+    tgl_ctx_make_current(NULL, NULL);
+    return TRUE;
+}
+
+BOOL APIENTRY DrvShareLists(HGLRC from, HGLRC to)
+{
+    BOOL ok = tgl_ctx_share((struct tgl_ctx *)from, (struct tgl_ctx *)to);
+    tgl_log("DrvShareLists(%08lx, %08lx) = %d", (DWORD)from, (DWORD)to, ok);
+    return ok;
+}
+
+BOOL APIENTRY DrvCopyContext(HGLRC src, HGLRC dst, UINT mask)
+{
+    return tgl_ctx_copy((struct tgl_ctx *)src, (struct tgl_ctx *)dst, mask);
+}
+
+BOOL APIENTRY DrvSwapBuffers(HDC hdc)
+{
+    return tgl_swap(hdc);
+}
+
+BOOL APIENTRY DrvSwapLayerBuffers(HDC hdc, UINT planes)
+{
+    if (planes & WGL_SWAP_MAIN_PLANE)
+        return tgl_swap(hdc);
+    return FALSE;
+}
+
+PROC APIENTRY DrvGetProcAddress(LPCSTR name)
+{
+    char buf[128];
+    PROC p = NULL;
+    int i;
+
+    /* Mesa jest zbudowana z przestrzenią nazw mgl*, aplikacje pytają o gl*. */
+    if (name && name[0] == 'g' && name[1] == 'l') {
+        buf[0] = 'm';
+        for (i = 0; name[i] && i < (int)sizeof(buf) - 2; i++)
+            buf[i + 1] = name[i];
+        buf[i + 1] = 0;
+        p = (PROC)_glapi_get_proc_address(buf);
+    }
+    tgl_log("DrvGetProcAddress(%s) = %08lx", name ? name : "(null)", (DWORD)p);
+    return p;
+}
+
+BOOL APIENTRY DrvDescribeLayerPlane(HDC hdc, int pf, int layer, UINT bytes,
+                                    LPLAYERPLANEDESCRIPTOR d)
+{
+    (void)hdc; (void)pf; (void)layer; (void)bytes; (void)d;
+    return FALSE;
+}
+
+int APIENTRY DrvSetLayerPaletteEntries(HDC hdc, int layer, int start, int n,
+                                       const COLORREF *c)
+{
+    (void)hdc; (void)layer; (void)start; (void)n; (void)c;
+    return 0;
+}
+
+int APIENTRY DrvGetLayerPaletteEntries(HDC hdc, int layer, int start, int n,
+                                       COLORREF *c)
+{
+    (void)hdc; (void)layer; (void)start; (void)n; (void)c;
+    return 0;
+}
+
+BOOL APIENTRY DrvRealizeLayerPalette(HDC hdc, int layer, BOOL realize)
+{
+    (void)hdc; (void)layer; (void)realize;
+    return FALSE;
+}
+
+/* -------------------------------------------------------- start DLL */
+
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
+{
+    (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH) {
+        char exe[MAX_PATH];
+
+        DisableThreadLibraryCalls(inst);
+        InitializeCriticalSection(&g_cs);
+        InitializeCriticalSection(&g_log_cs);
+        tgl_cfg.log = GetPrivateProfileIntA("gl", "log", 1, TGL_INI);
+        tgl_cfg.null = GetPrivateProfileIntA("gl", "null", 0, TGL_INI);
+        if (!GetModuleFileNameA(NULL, exe, sizeof(exe)))
+            exe[0] = 0;
+        tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d",
+                exe, tgl_cfg.null);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        tgl_log("koniec procesu");
+        tgl_run_atexit();
+    }
+    return TRUE;
+}

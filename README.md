@@ -23,9 +23,15 @@ Skrypty są pod bash (Linux, macOS, WSL na Windows).
 Wynik: `hal/build/trid9910.dll`, sprawdzony pod kątem Win98 przez `tools/pe9x.py`.
 Szczegóły i test na Tecrze: [docs/04-budowanie-win98.md](docs/04-budowanie-win98.md).
 
+## Budowanie sterownika OpenGL (ICD)
+
+`scripts/fetch-mesa.sh` (źródła Mesy 7.8.2 do `work/ext/`), potem `cd gl && make`.
+Wynik: `gl/build/tridgl.dll`, sprawdzony przez `tools/pe9x.py check-icd`.
+Instalacja na Tecrze i wyniki: [docs/07-opengl.md](docs/07-opengl.md).
+
 ## Stanowisko testowe (Tecra w sieci lokalnej)
 
 Agent: `cd tools/tecra/agent && make` → `build/tagent.exe`; programy testowe:
-`cd tools/tecra/bench && make` → `build/ddtest.exe`, `build/d3dbench.exe`, `build/engtest.exe`, `build/fliptest.exe`. Sterowanie z Maca:
+`cd tools/tecra/bench && make` → `build/ddtest.exe`, `build/d3dbench.exe`, `build/engtest.exe`, `build/fliptest.exe`, `build/glbench.exe` i inne. Sterowanie z Maca:
 `python3 -I tools/tecra/tecractl.py --help` (najpierw `init --mac-ip …`, potem `serve-agent`).
 Opis: [docs/05-testy-na-tecrze.md](docs/05-testy-na-tecrze.md).

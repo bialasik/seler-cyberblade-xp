@@ -44,8 +44,10 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/04-budowanie-win98.md` | jak budować nowy HAL pod Win98: wymagania PE, narzędzia, test na Tecrze |
 | `docs/05-testy-na-tecrze.md` | stanowisko testowe: agent na Tecrze w sieci lokalnej, `tecractl.py` na Macu, tryby HAL-a, zawieszenia, pomiary |
 | `docs/06-tryb-new.md` | projekt trybu `new`: co zostaje w oryginale, jeden właściciel silnika, etapy N0–N3, testy i kryteria |
+| `docs/07-opengl.md` | OpenGL: własny ICD `tridgl.dll` na rdzeniu Mesy 7.8.2 z układem programowanym wprost, etapy G0–G6, cel Quake 3; budowanie, instalacja na Tecrze, wyniki G0 |
+| `gl/` | `tridgl.dll` (ICD OpenGL): `icd.c` (eksporty `Drv*`, formaty pikseli), `swctx.c` (kontekst Mesy, na razie rysowanie programowe i tryb null), `crt9x.c`, `glsl_stub.c`, `mesa-patches/`, `gen_matypes.py`; `make` w tym katalogu (źródła Mesy z `scripts/fetch-mesa.sh`) |
 | `hal/` | nowy `trid9910.dll`: pośrednik ładujący oryginał, tryby `orig`, `measure` i `new` (`newhal.c`, etapy N0–N1 z `docs/06`), `make` w tym katalogu |
-| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`, `GDISTRES.EXE`, `LISTTEST.EXE`, `CAPDUMP.EXE`), `tecractl.py` (sterowanie z Maca), `capdec.py` (dekoder zapisu list komend), `fakeagent.py` (atrapa do testów), `tridev.h` i `tridcap.h` (liczniki, pierścień zdarzeń i zapis list HAL-a) |
+| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`, `GDISTRES.EXE`, `LISTTEST.EXE`, `CAPDUMP.EXE`, `GLBENCH.EXE`), `tecractl.py` (sterowanie z Maca), `capdec.py` (dekoder zapisu list komend), `fakeagent.py` (atrapa do testów), `tridev.h` i `tridcap.h` (liczniki, pierścień zdarzeń i zapis list HAL-a) |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
 | `tools/le2flat.py` | spłaszcza VxD (format LE) z relokacjami do importu w Ghidrze |
@@ -53,6 +55,7 @@ zrozumieć sprzęt (interoperacyjność).
 | `tools/ghidra/*.java` | skrypty headless Ghidry: eksport dekompilacji, listingu, dotworzenie funkcji; `VxdSetup.java` przygotowuje spłaszczony VxD (usługi INT 20h, funkcje z DDB) |
 | `scripts/setup-ghidra.sh` | pobiera Ghidrę 12.1.3 (wymaga Javy 21) |
 | `scripts/unpack.sh` | rozpakowuje `vendor/t820vid8.exe` do `work/` |
+| `scripts/fetch-mesa.sh` | pobiera i sprawdza źródła Mesy 7.8.2 (MIT) do `work/ext/` |
 | `scripts/analyze.sh` | import do Ghidry i eksport do `work/out/` (`.dll`, `.drv` i cztery VxD) |
 | `vendor/` (ignorowany) | oryginalny `t820vid8.exe` (SHA-256 `5fccacbe3d2da8c791a7b5d9e9ce612e5451a244a9566b8855eefd75b56bda3c`) |
 | `work/` (ignorowany) | rozpakowane pliki, projekt Ghidry, dekompilacja |
@@ -139,8 +142,15 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    zmian; zostaje test przełączania na DOS. Diagnoza 3D (`docs/06`): własny `DrawPrimitives2`
    (N2, N3) da w pełnym ekranie najwyżej kilka procent; duże różnice zostały w oknie (E1) i w
    OpenGL (w pakiecie Toshiby tylko programowy).
-5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom
-   dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
+5. OpenGL według `docs/07-opengl.md` (cel: Quake 3, solidność i wydajność jak w kartach klasy
+   TNT2): własny ICD `tridgl.dll` na rdzeniu Mesy 7.8.2 (MIT, bez GLSL), układ programowany
+   wprost, etapy G0–G6. G0 (13.12.2026): ICD ładuje się w Windows 98 (escape 0x1101 `.drv`,
+   wpis `OpenGLdrivers` "trid9910"), rysuje programowo; koszt rdzenia z SSE 0,28 µs na trójkąt
+   w scenie jak Quake 3 (układ ok. 1,2 µs), więc rdzeń nie będzie wąskim gardłem. SSE wymagało
+   łatki (Win98 SE nie obsługuje niezamaskowanych wyjątków SIMD). Zostaje z G0 Quake 3 na
+   ścieżce programowej (na Tecrze go nie ma); dalej G1: opis rejestrów silnika 3D.
+6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
+   `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).
 
 ## Konwencje

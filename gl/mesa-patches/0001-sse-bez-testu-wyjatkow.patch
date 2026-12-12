@@ -1,0 +1,15 @@
+--- a/src/mesa/x86/common_x86.c	2026-12-13 00:44:10
++++ b/src/mesa/x86/common_x86.c	2026-12-13 00:44:26
+@@ -167,7 +167,11 @@
+       }
+    }
+ 
+-   if ( cpu_has_xmm ) {
++   /* tridgl: Windows 98 SE zapisuje rejestry XMM przy przelaczaniu zadan
++    * (CR4.OSFXSR), ale prawdopodobnie nie obsluguje niezamaskowanych wyjatkow
++    * SIMD (CR4.OSXMMEXCPT), wiec ten test konczy sie #UD i wylacza SSE. Kod
++    * Mesy nigdy nie odmaskowuje wyjatkow w MXCSR, wiec wystarcza pierwszy test. */
++   if ( 0 && cpu_has_xmm ) {
+       _mesa_debug(NULL, "Testing OS support for SSE unmasked exceptions...\n");
+ 
+       _mesa_test_os_sse_exception_support();

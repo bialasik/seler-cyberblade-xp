@@ -2,7 +2,8 @@
 # Opis: docs/05-testy-na-tecrze.md.
 #
 #   make          buduje build/ddtest.exe, build/d3dbench.exe, build/engtest.exe, build/fliptest.exe
-#               build/gdistres.exe i build/capdump.exe, sprawdza je
+#               build/gdistres.exe, build/capdump.exe, build/listtest.exe i build/glbench.exe,
+#               sprawdza je
 #   make clean
 
 CROSS   ?= i686-w64-mingw32-
@@ -22,10 +23,10 @@ LDFLAGS := -nostdlib -s \
            -Wl,--major-image-version,0,--minor-image-version,0 \
            -Wl,--file-alignment,0x200,--section-alignment,0x1000 \
            -Wl,--disable-dynamicbase,--disable-nxcompat
-LIBS    := -lddraw -ldxguid -lgdi32 -luser32 -lkernel32 -lgcc
+LIBS    := -lddraw -ldxguid -lopengl32 -lgdi32 -luser32 -lkernel32 -lgcc
 
 EXES    := build/ddtest.exe build/d3dbench.exe build/engtest.exe build/fliptest.exe \
-           build/gdistres.exe build/capdump.exe build/listtest.exe
+           build/gdistres.exe build/capdump.exe build/listtest.exe build/glbench.exe
 
 all: $(EXES) check
 
