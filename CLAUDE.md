@@ -42,6 +42,7 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/02-plan-windows-98.md` | plan prac dla Windows 98 |
 | `docs/03-analiza-sterownika-win98.md` | wyniki analizy oryginalnego sterownika (główny dokument techniczny) |
 | `docs/04-budowanie-win98.md` | jak budować nowy HAL pod Win98: wymagania PE, narzędzia, test na Tecrze |
+| `docs/05-testy-na-tecrze.md` | stanowisko testowe: agent na Tecrze w sieci lokalnej, `tecractl.py` na Macu, tryby HAL-a, zawieszenia, pomiary |
 | `hal/` | nowy `trid9910.dll` (na razie pośrednik ładujący oryginał), `make` w tym katalogu |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
@@ -101,9 +102,11 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    bity formatu wierzchołka (kontekst +0x4E8, tablica +0x41C…+0x420).
 2. Opisać przełączanie bufora ekranu (0xB00B4BCE, ukryty rejestr 0x2F10).
    Mini-VDD jest opisany w `docs/03`; z VxD zostaje `vgartd.vxd` (apertura, GART).
-3. Pomiary bazowe na Tecrze (oryginał, potem z `VertexBufEnable`=1).
-4. Pośrednik `hal/` przetestować na Tecrze (`docs/04-budowanie-win98.md`), potem
-   rozbudować o pomiary callbacków; dalej własny `DriverInit` ze strukturą G.
+3. Stanowisko testowe wg `docs/05-testy-na-tecrze.md` (bez debuggera szeregowego,
+   Tecra w sieci lokalnej): agent + `tecractl.py`, pośrednik z trybami
+   `orig`/`measure` i pierścieniem zdarzeń, program `d3dbench`. Potem pierwsza
+   sesja na Tecrze i pomiary bazowe (oryginał, potem z `VertexBufEnable`=1).
+4. Dalej własny `DriverInit` ze strukturą G (tryb `new`).
    Oryginalne `.drv` i VxD zostają na razie bez zmian.
 5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom
    dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
