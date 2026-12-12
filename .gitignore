@@ -5,3 +5,6 @@ opt/
 *.exe
 *.EXE
 __pycache__/
+
+# Wyniki budowania
+hal/build/

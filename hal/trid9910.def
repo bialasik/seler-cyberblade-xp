@@ -1,0 +1,5 @@
+; Eksport jak w oryginale: jedna funkcja DriverInit (stdcall, 4 bajty argumentu),
+; nazwa bez dekoracji, ordinal 1.
+LIBRARY trid9910.dll
+EXPORTS
+    DriverInit = DriverInit@4 @1

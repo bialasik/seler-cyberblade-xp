@@ -15,3 +15,9 @@ Dokumentacja: [docs/](docs/).
    `*.functions.tsv`: `ok` (pełna dekompilacja), `partial`, `failed`, `import`.
 
 Skrypty są pod bash (Linux, macOS, WSL na Windows).
+
+## Budowanie nowego HAL-a
+
+`brew install mingw-w64` (albo pakiet `gcc-mingw-w64-i686` w Linuksie), potem `cd hal && make`.
+Wynik: `hal/build/trid9910.dll`, sprawdzony pod kątem Win98 przez `tools/pe9x.py`.
+Szczegóły i test na Tecrze: [docs/04-budowanie-win98.md](docs/04-budowanie-win98.md).

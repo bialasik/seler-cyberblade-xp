@@ -41,6 +41,9 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/01-dossier-cyberblade-xp.md` | wszystko o układzie ze źródeł publicznych |
 | `docs/02-plan-windows-98.md` | plan prac dla Windows 98 |
 | `docs/03-analiza-sterownika-win98.md` | wyniki analizy oryginalnego sterownika (główny dokument techniczny) |
+| `docs/04-budowanie-win98.md` | jak budować nowy HAL pod Win98: wymagania PE, narzędzia, test na Tecrze |
+| `hal/` | nowy `trid9910.dll` (na razie pośrednik ładujący oryginał), `make` w tym katalogu |
+| `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
 | `tools/le2flat.py` | spłaszcza VxD (format LE) z relokacjami do importu w Ghidrze |
 | `tools/regmap.py` | mapa: offset rejestru cieniowego w kontekście D3D → rejestr MMIO |
@@ -90,11 +93,12 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
 2. Opisać przełączanie bufora ekranu (0xB00B4BCE, ukryty rejestr 0x2F10) i
    IOCTL 0x8002 w `tvdd9910.vxd`.
 3. Pomiary bazowe na Tecrze (oryginał, potem z `VertexBufEnable`=1).
-4. Szkielet nowego `trid9910.dll` z tym samym `DriverInit` i strukturą G;
-   oryginalne `.drv` i VxD zostają na razie bez zmian.
-5. Toolchain dla Win98 do wyboru (Open Watcom 2 / MinGW i686 / MSVC 6).
-   Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) można wziąć z Wine (sprawdzić licencję
-   przy dołączaniu).
+4. Pośrednik `hal/` przetestować na Tecrze (`docs/04-budowanie-win98.md`), potem
+   rozbudować o pomiary callbacków; dalej własny `DriverInit` ze strukturą G.
+   Oryginalne `.drv` i VxD zostają na razie bez zmian.
+5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom
+   dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
+   (sprawdzić licencję przy dołączaniu).
 
 ## Konwencje
 
