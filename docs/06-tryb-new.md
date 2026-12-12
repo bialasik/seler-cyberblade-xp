@@ -114,11 +114,20 @@ Stan (12.12.2026): zrobione (`hal/newhal.c`), na Tecrze te same czasy co orygina
 - Lock czeka tylko wtedy, gdy blokowana powierzchnia jest w tym zbiorze, a układ jeszcze pracuje.
 - GetBltStatus odpowiada zgodnie z prawdą, nie stałym „gotowe”.
 - Flip zapisuje 0x216C i zapamiętuje oczekiwanie. GetFlipStatus i Lock powierzchni objętej Flipem patrzą na 0x2120 bit 2.
-- NOVSYNC: oryginał przełącza bit 2 rejestru CRTC 0x51 (indeks 0x3D4, dane 0x3D5, przez lustro portów VGA w MMIO albo przez porty; pewne co do kodu). Działanie tego bitu do sprawdzenia w `ENGTEST`.
+- NOVSYNC: oryginał przełącza bit 2 rejestru CRTC 0x51 (indeks 0x3D4, dane 0x3D5, przez lustro portów VGA w MMIO, gdy G+0x62 bit 26, albo przez porty; pewne co do kodu). `ENGTEST` h: z tym bitem nowy początek obrazu wchodzi po ok. 94 µs zamiast przy odświeżeniu (pewne).
 
 **Stan N1a (12.12.2026):** zrobione i sprawdzone na Tecrze (`docs/05`): Lock 1,9 µs zamiast 17 µs, praca CPU między blitami chowa się za pracą układu (316 → 157 µs w teście 6), obraz bez błędów, `D3DBENCH` bez zmian i ze zrzutami identycznymi z oryginałem. Unlock oryginału wołamy bez czekania na naszą operację, bo układu nie dotyka (obsługuje tylko powierzchnie FourCC kompensacji ruchu).
 
 **Kolejność w etapie:** N1a to Blt, Lock i GetBltStatus, sprawdzane `DDTEST`, z Flipem nadal w oryginale. Lock sprawdza wtedy oczekujący Flip oryginału po 0x2120 bit 2, co przy oryginale w trybie MMIO jest dokładne. N1b to Flip i GetFlipStatus z pełnoekranowym testem 2D.
+
+**Stan N1b (12.12.2026):** zrobione i sprawdzone na Tecrze (`docs/05`, `FLIPTEST`):
+
+- **Flip** zapisuje 0x216C i wraca. Przesunięcie okna (panning) przenosi z bieżącego 0x216C. Przy oczekującej poprzedniej zmianie zwraca `DDERR_WASSTILLDRAWING` (ponawia runtime). `DDFLIP_NOVSYNC` przełącza CR51 bit 2 i G+0x56 bit 14, tak jak oryginał, więc oryginał po utworzeniu kontekstu D3D zastaje spójny stan. Do oryginału idą: nakładki, FourCC, flagi spoza `WAIT`/`NOVSYNC`/`DONOTWAIT`, inna ścieżka ekranu (G+0x62 & 0xC) i Flip w trakcie pełnoekranowego DOS-a.
+- **Przed Flipem** czeka na naszą operację na buforze, który ma wejść na ekran. Bez tego obraz z niedokończonym blitem mógłby się pokazać przy Flipie bez vsync.
+- **GetFlipStatus** patrzy na 0x2120 bit 2. Przy `DDGFS_CANFLIP` odpowiada „jeszcze rysuje” także wtedy, gdy pracuje silnik 2D, jak oryginał.
+- **Blt** do bufora zdejmowanego z ekranu czeka na wejście zmiany (bez `DDBLT_WAIT` zwraca `DDERR_WASSTILLDRAWING`). Przy Flipie oryginału (grupa `flip` wyłączona) czeka tak każdy bufor łańcucha. Tego brakowało w N1a: przy Flipie oryginału nasz Blt rysował do bufora, który był jeszcze na ekranie (poprawione).
+- **Wynik:** klatka 2D bez vsync (wypełnienie 640×480 i 50 sprite'ów 32×32) trwa 1709 µs zamiast 2210 µs w oryginale. Sam Flip kosztuje tyle samo co w oryginale, bo ogranicza go układ: przy vsync odświeżanie, bez vsync ok. 90 µs na przyjęcie nowego początku. `DDTEST` i `D3DBENCH` bez zmian, zrzuty identyczne z oryginałem.
+- **Do zapamiętania na N2:** mały blit (32×32) zajmuje układ ok. 8 µs, a nasz kod ok. 1,8 µs. Przy wielu małych blitach procesor czeka więc głównie na układ. Pierścień list zwolni procesor, ale pracy układu nie skróci (prawdopodobne).
 
 **Pytania tego etapu i odpowiedzi z `ENGTEST`** (12.12.2026, szczegóły w `docs/05`):
 
@@ -135,7 +144,7 @@ Z ustawień Tecry (G+0x5E = 0x74E0) słowo komendy ma bit 16, a nie ma bitu 17; 
   - `overlap`: blit i praca CPU na zmianę, pokazuje zysk z równoległości;
   - `scroll`: kopia w obrębie jednej powierzchni w obu kierunkach;
   - `ckey`: klucz koloru;
-  - `flip`: pełny ekran z łańcuchem powierzchni.
+  - `flip`: pełny ekran z łańcuchem powierzchni (zrobione jako osobny `FLIPTEST`, N1b).
 - Zrzuty z trybu `new` porównane bajt w bajt ze zrzutami oryginału.
 - Ręcznie: przesuwanie okien nad oknem testu i przełączenie na pełnoekranowy DOS w trakcie (Alt+Enter).
 

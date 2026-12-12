@@ -1,7 +1,7 @@
 # Programy testowe dla stanowiska na Tecrze (Windows 98, PE 32-bit, bez CRT).
 # Opis: docs/05-testy-na-tecrze.md.
 #
-#   make          buduje build/ddtest.exe, build/d3dbench.exe i build/engtest.exe, sprawdza je
+#   make          buduje build/ddtest.exe, build/d3dbench.exe, build/engtest.exe i build/fliptest.exe, sprawdza je
 #   make clean
 
 CROSS   ?= i686-w64-mingw32-
@@ -23,7 +23,7 @@ LDFLAGS := -nostdlib -s \
            -Wl,--disable-dynamicbase,--disable-nxcompat
 LIBS    := -lddraw -ldxguid -lgdi32 -luser32 -lkernel32 -lgcc
 
-EXES    := build/ddtest.exe build/d3dbench.exe build/engtest.exe
+EXES    := build/ddtest.exe build/d3dbench.exe build/engtest.exe build/fliptest.exe
 
 all: $(EXES) check
 

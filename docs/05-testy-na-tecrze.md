@@ -18,7 +18,8 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 | HAL | `hal/` | przy pierwszym `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; w trybie `measure` liczy czas callbacków oryginału w pamięci współdzielonej, którą czyta agent |
 | `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus`, blit z pracą CPU w tle, blit do jednej powierzchni z Lock drugiej i sprawdzenie poprawności odczytem, na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
 | `D3DBENCH.EXE` | Tecra, źródła w `tools/tecra/bench/` | test Direct3D 7: osiem scen (Clear, wypełnianie, trójkąty z pamięci aplikacji, indeksowane i z bufora wierzchołków, Lock tekstury w środku klatki, zmiany tekstur), pełny ekran 640×480×16 z Flip albo okno; czasy do pliku, znacznik przed każdym testem, opcjonalnie zrzuty klatek do BMP. Opcje opisuje nagłówek `d3dbench.c`. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
-| `ENGTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | eksperymenty z silnikiem 2D przez MMIO (pytania etapu N1 z `docs/06`): odczyt rejestrów, przebieg bitów stanu w trakcie wypełnienia, kopia z nakładaniem, blity bez dodatkowych 1×1, druga operacja po bicie 31, zapis 0x216C. Adresy MMIO i framebuffera bierze z pamięci współdzielonej pośrednika (tryb `measure` albo `new`). Każdy test idzie pod blokadą powierzchni ekranu (Win16Mutex), żeby GDI nie programowało silnika w tym samym czasie |
+| `ENGTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | eksperymenty z silnikiem 2D przez MMIO (pytania etapu N1 z `docs/06`): odczyt rejestrów, przebieg bitów stanu w trakcie wypełnienia, kopia z nakładaniem, blity bez dodatkowych 1×1, druga operacja po bicie 31, zapis 0x216C, NOVSYNC przez CR51 bit 2 (test h). Adresy MMIO i framebuffera bierze z pamięci współdzielonej pośrednika (tryb `measure` albo `new`). Każdy test idzie pod blokadą powierzchni ekranu (Win16Mutex), żeby GDI nie programowało silnika w tym samym czasie |
+| `FLIPTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | pełny ekran 640×480×16 z jednym tylnym buforem: Flip z vsync i bez, klatka 2D (wypełnienie i 50 sprite'ów) z vsync i bez, Flip z Lock, `GetFlipStatus`, poprawność obrazu po Flipie; trzeci argument wybiera testy |
 
 Agent łączy się z Makiem, a nie odwrotnie. Na Tecrze nie trzeba nic otwierać, po restarcie agent sam wraca, a decyzje podejmuje Mac.
 
@@ -203,6 +204,7 @@ Wartość usunięta po pomiarach (`C:\TRIDTEST\VBOFF.REG`), Tecra wróciła do u
 | d, bez blitów 1×1 | 300 losowych wypełnień i 300 losowych kopii, każde sprawdzone odczytem: żadnego błędu. Bez kontekstu D3D dodatkowe blity oryginału są zbędne (pewne dla tych przypadków) |
 | g, druga operacja po bicie 31 | bit 31 zapala się po 302–304 µs, czyli na końcu wypełnienia, nie wcześniej; druga operacja (64×32) kończy się 6–7 µs później; 20 z 20 poprawnych. Bit 31 = silnik 2D bezczynny (pewne); bit 9 gaśnie razem z nim i czasem wraca chwilę później |
 | e, zapis 0x216C = 0x06000000 | 0x2120 bit 2 gaśnie od razu i wraca po 5,9 ms, czyli przy najbliższym odświeżeniu. Bit 2 = brak oczekującej zmiany początku obrazu (pewne) |
+| h, NOVSYNC przez CR51 bit 2 | rejestr CRTC 0x51 zastany jako 0xE0; dostęp przez lustro portów VGA w MMIO (G+0x62 bit 26 zapalony, G+0x62 = 0x0581F471). Po zapisie 0x216C z bitem 2 = 0 bit 2 rejestru 0x2120 wraca po 6019 µs, z bitem 2 = 1 po 94 µs. Bit 2 CR51 = zmiana początku obrazu bez czekania na odświeżenie (pewne). Test przywraca zastaną wartość |
 
 Testu `f` (druga operacja bez żadnego czekania) nie uruchamiałem: mógłby zawiesić układ, a model z jedną operacją w locie (czekanie na bit 31 przed zapisem następnej) wystarcza do etapu N1.
 
@@ -224,6 +226,37 @@ Nasz kod robi wypełnienie i kopię SRCCOPY w 16 bpp przez MMIO i wraca bez czek
 - Praca CPU chowa się w całości za pracą układu (test 6: 157 µs zamiast 162 + 150). Lock powierzchni, na której układ nie pracuje, kosztuje 1,9 µs zamiast 17 µs. W ciasnej pętli samych blitów zysk to tylko 2–6 %, bo ogranicza ją układ; bierze się z braku blitów 1×1 i krótszej obsługi.
 - `D3DBENCH` po N1a (oryginał przy D3D, przełączanie bitu 18 przy ContextCreate i ContextDestroy) działa w pełnym ekranie i w oknie z czasami oryginału, a zrzuty wszystkich ośmiu testów są identyczne co do bajtu ze zrzutami oryginału. `DDTEST` uruchomiony po `D3DBENCH` znowu ma wyniki N1a, więc oryginał wraca na MMIO po ostatnim ContextDestroy.
 - `stats` w trakcie `DDTEST`: Blt średnio 202 µs w callbacku, bo w ciasnej pętli każdy Blt czeka na poprzednią operację; Lock średnio 50,7 µs (Lock powierzchni w pracy czeka na koniec blitu).
+
+## Tryb `new`, etap N1b: Flip, GetFlipStatus i `FLIPTEST` (12.12.2026)
+
+Nasz Flip zapisuje początek obrazu do 0x216C i wraca. Gdy poprzednia zmiana jeszcze nie weszła na ekran (0x2120 bit 2 = 0), zwraca `DDERR_WASSTILLDRAWING`, a przy `DDFLIP_WAIT` runtime sam ponawia wywołanie. `DDFLIP_NOVSYNC` przełącza bit 2 rejestru CRTC 0x51 przed zapisem, tak jak oryginał. Blt do bufora, który Flip zdejmuje z ekranu, czeka na wejście zmiany, a bez `DDBLT_WAIT` zwraca `DDERR_WASSTILLDRAWING`. Przy Flipie oryginału (`hal-new --off flip`) czeka tak każdy bufor łańcucha.
+
+**`FLIPTEST.EXE`** (`tools/tecra/bench/fliptest.c`): pełny ekran 640×480×16, ekran i jeden tylny bufor, sprite 32×32 poza ekranem. Trzeci argument wybiera testy (np. `FLIPTEST plik 1 45`), bo przy zdarzeniach CALL ponawiany Flip z vsync daje miliony wywołań i gubią się znaczniki. Wyniki (`work/results/flip-*.txt`):
+
+| Test `FLIPTEST` | oryginał | N1a (Flip oryginału) | N1b, Flip oryginału | N1b |
+| --- | --- | --- | --- | --- |
+| 1 Flip z vsync | 16 453 µs | 16 416 µs | 16 457 µs | 16 463 µs |
+| 2 Flip bez vsync | 87,6 µs | 88,1 µs | 88,2 µs | 88,2 µs |
+| 3 klatka 2D z vsync | 16 589 µs | 16 437 µs | 16 445 µs | 16 445 µs |
+| 4 klatka 2D bez vsync | 2210 µs | 1571 µs (błędnie) | 1832 µs | **1709 µs** |
+| 5 Flip bez vsync + Lock | 49,1 µs | 20,8 µs | 30,1 µs | 42,3 µs |
+| 6 Flip z vsync + GetFlipStatus | 16 437 µs | 16 470 µs | 16 488 µs | 16 491 µs |
+| 7 poprawność po Flipie | 0 złych pikseli | 0 | 0 | 0 |
+
+Klatka w testach 3 i 4 to wypełnienie całego tylnego bufora i 50 kopii sprite'a. „N1b, Flip oryginału” to obecny kod z wyłączoną grupą `flip`.
+
+- **Klatka 2D bez vsync o 23 % krótsza niż w oryginale** (1709 zamiast 2210 µs). Zysk daje Blt bez czekania na koniec, bo Flip w obu wersjach kosztuje tyle samo.
+- **N1a miał błąd (poprawiony).** Przy Flipie oryginału nasz Blt nie wiedział o oczekującym Flipie i rysował do bufora, który był jeszcze na ekranie. Stąd jego 1571 µs w teście 4. Test 7 tego nie wyłapał, bo przed odczytem czeka na koniec Flipa. Teraz Blt czeka na wejście zmiany, także przy Flipie oryginału.
+- **Flip bez vsync kosztuje tyle samo we wszystkich wersjach** (ok. 88 µs w pełnej serii, 43 µs, gdy test 2 idzie sam). Ogranicza go czas, po którym układ przyjmuje nowy początek obrazu bez synchronizacji (`ENGTEST` h: ok. 94 µs), a z jednym tylnym buforem każdy Flip czeka na poprzedni (pewne).
+- **Flip z vsync:** oryginał i nasz kod przy oczekującej zmianie zwracają `DDERR_WASSTILLDRAWING`, więc runtime woła Flip ok. 2 mln razy w 2 s. Procesor kręci się w runtime zamiast w HAL-u. Tak samo w obu wersjach.
+- **Oryginał przy Flipie bez vsync czeka na poprzednią zmianę w HAL-u** (300 wywołań na 300 Flipów, średnio 38 µs), a przy Flipie z vsync zwraca `DDERR_WASSTILLDRAWING` (z kodu i zdarzeń, pewne).
+- **Rozkład klatki w teście 4 (N1b, zdarzenia CALL):**
+  - wypełnienie tylnego bufora po Flipie: ok. 11 µs w callbacku;
+  - pierwsza kopia sprite'a czeka na koniec wypełnienia: ok. 650 µs, czyli ok. 1 ns na piksel;
+  - każda następna kopia 32×32: 7–8 µs, a gdy poprzednia już skończyła, 1,8 µs. Układ potrzebuje więc ok. 8 µs na mały blit, z czego większość to stały narzut operacji (prawdopodobne).
+
+  Głębsza kolejka (N2) zwolni tu procesor, ale nie skróci pracy układu.
+- **Bez zmian:** `DDTEST` jak w N1a (Lock 1,9 µs, test 6 157 µs, 0 złych pikseli). `D3DBENCH` w pełnym ekranie ma czasy jak w oryginale, a wszystkie 8 zrzutów jest identycznych co do bajtu z `work/results/shots-orig/` (zrzuty N1b w `work/results/shots-n1b/`). `FLIPTEST` po `D3DBENCH` znowu ma wyniki N1b, więc nasz Flip wraca po zniszczeniu kontekstu D3D.
 
 ## Zmiana sterownika
 

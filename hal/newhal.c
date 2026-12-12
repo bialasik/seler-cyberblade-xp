@@ -8,6 +8,8 @@
  * kopia), Lock i GetBltStatus robi nasz kod: operacja 2D idzie przez MMIO i callback wraca
  * bez czekania na jej koniec; czekamy dopiero przed następną operacją, przed dostępem CPU
  * do tej samej powierzchni i przed każdym callbackiem oryginału.
+ * Etap N1b: Flip (zapis początku obrazu do 0x216C, NOVSYNC przez bit 2 CR51) i
+ * GetFlipStatus; zakończenie Flipa pokazuje 0x2120 bit 2.
  *
  * Kod własny, bez kodu Tridenta. Rejestry i pola G opisują docs/03 i docs/06, zachowanie
  * silnika 2D sprawdził ENGTEST (docs/05).
@@ -34,10 +36,12 @@
 #define G_FLAGS56 0x56                      /* bit 0: Windows w tle, bit 10: pamięć VGA u DOS-a,
                                                bit 18: oryginał bez list komend */
 #define G_FLAGS5E 0x5E                      /* bity 2 i 4: bity 17 i 16 słowa komendy 2D */
+#define G_FLAGS62 0x62                      /* bity 2-3: inna ścieżka Flipa; bit 26: CRTC w MMIO */
 #define G_BUSY    0x88                      /* bajt „silnik zajęty” (flaga dla VDD) */
 
 #define F56_BACKGROUND 0x00000001u
 #define F56_VGA_DOS    0x00000400u
+#define F56_NOVSYNC    0x00004000u
 #define F56_NO_CMDLIST 0x00040000u
 
 /* Rejestry (docs/03, docs/06). */
@@ -51,6 +55,7 @@
 #define R_SRC     0x2154
 #define R_FG      0x2158
 #define R_BG      0x215C
+#define R_START   0x216C                    /* początek obrazu: offset (bity 2-24) | 0x06000000 */
 #define R_LIST    0x2370                    /* bit 8: transfer listy w toku */
 #define R_ENGINE  0x2800                    /* bit 31: silnik 2D bezczynny */
 
@@ -72,6 +77,9 @@ static volatile LONG g_contexts;            /* żywe konteksty D3D oryginału */
 static unsigned long long g_cyc_ms;         /* cykle RDTSC na milisekundę */
 static volatile int g_pending;              /* nasza operacja 2D może jeszcze trwać */
 static volatile DWORD g_busy_dst, g_busy_src;   /* fpVidMem powierzchni tej operacji */
+static int g_crtc_mmio;                     /* CRTC przez lustro portów VGA w MMIO */
+static volatile int g_flip_pending;         /* nasz Flip mógł jeszcze nie wejść na ekran */
+static volatile DWORD g_flip_old;           /* fpVidMem schodzącego z ekranu (nowy tylny bufor) */
 
 static inline unsigned long long rdtsc(void)
 {
@@ -166,6 +174,15 @@ static void orig_mmio(int on)
         __atomic_fetch_and((volatile DWORD *)(g_G + G_FLAGS56), ~F56_NO_CMDLIST, __ATOMIC_SEQ_CST);
 }
 
+/* Czy zmiana początku obrazu weszła już na ekran (0x2120 bit 2); gasi g_flip_pending. */
+static int flip_done(void)
+{
+    if (!(rd(R_STATUS) & ST_FLIP_DONE))
+        return 0;
+    g_flip_pending = 0;
+    return 1;
+}
+
 /* ---------- konteksty D3D: kto jest właścicielem silnika ---------- */
 
 /* Dopóki istnieje kontekst D3D oryginału, silnikiem rządzi oryginał, z listami komend.
@@ -176,6 +193,8 @@ static DWORD impl_context_create(void *data, CB1 orig)
     DWORD r;
 
     new_quiesce();
+    if (g_flip_pending && !flip_done())
+        eng_wait(R_STATUS, ST_FLIP_DONE, ST_FLIP_DONE, 50);
     if (!g_contexts)
         orig_mmio(0);                       /* ContextCreate oryginału sam sprawdza ten bit */
     r = orig(data);
@@ -289,6 +308,18 @@ static DWORD impl_blt(void *data, CB1 orig)
     } else {
         return call_orig(orig, data);
     }
+    /* Cel to bufor, który Flip właśnie zdejmuje z ekranu: rysować dopiero, gdy zejdzie. Przy
+     * naszym Flipie wiemy który; przy Flipie oryginału (grupa flip wyłączona) czeka każdy
+     * bufor łańcucha, póki zmiana początku obrazu nie weszła. */
+    if ((g_flip_pending ? vid(b->lpDDDestSurface) == g_flip_old
+                        : !(g_groups & NEW_FLIP) && flippable(b->lpDDDestSurface))
+        && !flip_done()) {
+        if (!(f & DDBLT_WAIT)) {
+            b->ddRVal = DDERR_WASSTILLDRAWING;
+            return DDHAL_DRIVER_HANDLED;
+        }
+        eng_wait(R_STATUS, ST_FLIP_DONE, ST_FLIP_DONE, 50);
+    }
     if (eng_ready())
         return call_orig(orig, data);       /* silnik nie wrócił do bezczynności */
     eng_enter();
@@ -391,6 +422,109 @@ static DWORD impl_get_blt_status(void *data, CB1 orig)
     return DDHAL_DRIVER_HANDLED;
 }
 
+/* ---------- N1b: Flip, GetFlipStatus ---------- */
+
+static BYTE crtc_rd(BYTE idx)
+{
+    BYTE v;
+
+    if (g_crtc_mmio) {
+        *(volatile BYTE *)(g_mmio + 0x3D4) = idx;
+        return *(volatile BYTE *)(g_mmio + 0x3D5);
+    }
+    __asm__ __volatile__("outb %0, %1" : : "a"(idx), "Nd"((WORD)0x3D4));
+    __asm__ __volatile__("inb %1, %0" : "=a"(v) : "Nd"((WORD)0x3D5));
+    return v;
+}
+
+static void crtc_wr(BYTE idx, BYTE v)
+{
+    if (g_crtc_mmio) {
+        *(volatile BYTE *)(g_mmio + 0x3D4) = idx;
+        *(volatile BYTE *)(g_mmio + 0x3D5) = v;
+        return;
+    }
+    __asm__ __volatile__("outb %0, %1" : : "a"(idx), "Nd"((WORD)0x3D4));
+    __asm__ __volatile__("outb %0, %1" : : "a"(v), "Nd"((WORD)0x3D5));
+}
+
+/* NOVSYNC: bit 2 CR51 (nowy początek obrazu od razu, nie przy odświeżeniu; ENGTEST)
+ * i bit 14 G+0x56, który czyta oryginał (przy nim nie śledzi oczekujących Flipów). */
+static void set_novsync(int on)
+{
+    BYTE cr = crtc_rd(0x51), want = on ? (BYTE)(cr | 4) : (BYTE)(cr & ~4);
+
+    if (want != cr)
+        crtc_wr(0x51, want);
+    if (on)
+        __atomic_fetch_or((volatile DWORD *)(g_G + G_FLAGS56), F56_NOVSYNC, __ATOMIC_SEQ_CST);
+    else
+        __atomic_fetch_and((volatile DWORD *)(g_G + G_FLAGS56), ~F56_NOVSYNC, __ATOMIC_SEQ_CST);
+}
+
+#define FLIP_OK_FLAGS (DDFLIP_WAIT | DDFLIP_NOVSYNC | DDFLIP_DONOTWAIT)
+
+static DWORD impl_flip(void *data, CB1 orig)
+{
+    DDHAL_FLIPDATA *f = data;
+    LPDDRAWI_DDRAWSURFACE_LCL cur = f->lpSurfCurr, tgt = f->lpSurfTarg;
+    DWORD g, old_off, new_off, start, pan, size;
+
+    if (g_contexts || !cur || !tgt || special(cur) || special(tgt) || (f->dwFlags & ~FLIP_OK_FLAGS)
+        || (*(volatile DWORD *)(g_G + G_FLAGS62) & 0xC))
+        return call_orig(orig, data);       /* nakładki, przeplot, stereo, inna ścieżka ekranu */
+    g = g56();
+    if (g & F56_BACKGROUND) {
+        f->ddRVal = DD_OK;                  /* jak oryginał */
+        return DDHAL_DRIVER_HANDLED;
+    }
+    if (g & F56_VGA_DOS)
+        return call_orig(orig, data);
+    /* Poprzednia zmiana początku obrazu jeszcze czeka: runtime ponowi przy DDFLIP_WAIT. */
+    if (!(rd(R_STATUS) & ST_FLIP_DONE)) {
+        f->ddRVal = DDERR_WASSTILLDRAWING;
+        return DDHAL_DRIVER_HANDLED;
+    }
+    g_flip_pending = 0;
+    if (busy_with(vid(tgt)))
+        new_quiesce();                      /* nie pokazywać bufora w trakcie rysowania */
+    old_off = vid(cur) - g_fb;
+    new_off = vid(tgt) - g_fb;
+    if (old_off >= FB_SIZE || new_off >= FB_SIZE)
+        return call_orig(orig, data);
+    /* Przesunięcie okna (panning) zostaje takie, jakie jest: bierzemy je z bieżącego 0x216C. */
+    start = rd(R_START) & 0x01FFFFFCu;
+    size = (DWORD)cur->lpGbl->lPitch * cur->lpGbl->wHeight;
+    pan = start - old_off;
+    if (start < old_off || pan >= size)
+        pan = 0;
+    eng_enter();
+    set_novsync((f->dwFlags & DDFLIP_NOVSYNC) != 0);
+    wr(R_START, ((new_off + pan) & 0x01FFFFFCu) | 0x06000000u);
+    eng_leave();
+    g_flip_old = vid(cur);
+    g_flip_pending = 1;
+    f->ddRVal = DD_OK;
+    return DDHAL_DRIVER_HANDLED;
+}
+
+/* Układ danych GetFlipStatus wg DDK, jak GetBltStatus. */
+static DWORD impl_get_flip_status(void *data, CB1 orig)
+{
+    GETBLTSTATUS *s = data;
+
+    if (g_contexts || !s->lpDDSurface)
+        return call_orig(orig, data);
+    s->ddRVal = DD_OK;
+    if (!(rd(R_STATUS) & ST_FLIP_DONE))
+        s->ddRVal = DDERR_WASSTILLDRAWING;
+    else if ((s->dwFlags & DDGFS_CANFLIP) && g_pending && !(rd(R_ENGINE) & ENG_2D_IDLE))
+        s->ddRVal = DDERR_WASSTILLDRAWING;  /* jak oryginał: silnik 2D jeszcze pracuje */
+    else
+        g_flip_pending = 0;
+    return DDHAL_DRIVER_HANDLED;
+}
+
 /* ---------- tablica podmian ---------- */
 
 #define FIELD(type, member) (offsetof(type, member) / 4)
@@ -407,6 +541,9 @@ static const struct {
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Unlock)), NEW_LOCK, impl_unlock },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, GetBltStatus)), NEW_STATUS,
       impl_get_blt_status },
+    { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Flip)), NEW_FLIP, impl_flip },
+    { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, GetFlipStatus)), NEW_STATUS,
+      impl_get_flip_status },
 };
 
 IMPL new_impl_for(DWORD id)
@@ -483,6 +620,7 @@ int new_init(HMODULE original, BYTE *g)
         x = *(DWORD *)(g + G_FLAGS5E);
         g_extra = (x & 4 ? 0x20000u : 0) | (x & 0x10 ? 0 : 0x10000u);
         g_cmdlist_ok = !(*(DWORD *)(g + G_FLAGS56) & F56_NO_CMDLIST);
+        g_crtc_mmio = (*(DWORD *)(g + G_FLAGS62) & 0x04000000u) != 0;
         g_cyc_ms = calibrate();
         g_groups = read_groups();
         g_G = g;

@@ -12,6 +12,8 @@
  *   g  druga operacja zaprogramowana po samym bicie 31 rejestru 0x2800, gdy silnik
  *      jeszcze pracuje (tak czeka oryginał w trybie MMIO): czy obie wychodzą dobrze
  *   e  zapis do 0x216C tej samej wartości (początek obrazu 0): przebieg 0x2120 bit 2
+ *   h  to samo przy zgaszonym i zapalonym bicie 2 rejestru CRTC 0x51 (NOVSYNC u oryginału);
+ *      CR51 wraca potem do stanu zastanego
  *   f  druga operacja bez żadnego czekania (ryzyko zawieszenia; tylko jawnie)
  *
  * Adresy MMIO, framebuffera i G bierze z pamięci współdzielonej pośrednika HAL-a
@@ -347,6 +349,69 @@ static void test_two(GRES *r, int nowait, DWORD i)
 static DWORD g_e_before, g_e_after;
 static int g_e_done;
 
+/* Czeka, aż nie będzie oczekującej zmiany początku obrazu (0x2120 bit 2), najwyżej 50 ms. */
+static void eng_wait_flip(void)
+{
+    unsigned long long t0 = rdtsc();
+    while (!(R(R_STATUS) & 4) && rdtsc() - t0 < g_cyc_us * 50000)
+        ;
+}
+
+/* CRTC przez lustro portów VGA w MMIO (G+0x62 bit 26) albo przez porty, jak oryginał. */
+static int g_crtc_mmio;
+
+static BYTE crtc_rd(BYTE idx)
+{
+    BYTE v;
+    if (g_crtc_mmio) {
+        *(volatile BYTE *)(M + 0x3D4) = idx;
+        return *(volatile BYTE *)(M + 0x3D5);
+    }
+    __asm__ __volatile__("outb %0, %1" : : "a"(idx), "Nd"((WORD)0x3D4));
+    __asm__ __volatile__("inb %1, %0" : "=a"(v) : "Nd"((WORD)0x3D5));
+    return v;
+}
+
+static void crtc_wr(BYTE idx, BYTE v)
+{
+    if (g_crtc_mmio) {
+        *(volatile BYTE *)(M + 0x3D4) = idx;
+        *(volatile BYTE *)(M + 0x3D5) = v;
+        return;
+    }
+    __asm__ __volatile__("outb %0, %1" : : "a"(idx), "Nd"((WORD)0x3D4));
+    __asm__ __volatile__("outb %0, %1" : : "a"(v), "Nd"((WORD)0x3D5));
+}
+
+static BYTE g_h_cr51;
+static SAMPLE g_h_tl[2][32];
+static DWORD g_h_n[2];
+static int g_h_done;
+
+static void test_h(void)
+{
+    int k;
+    DWORD i;
+
+    g_h_done = 0;
+    if (R(R_START) != 0x06000000u || wait_idle())
+        return;
+    g_h_cr51 = crtc_rd(0x51);
+    for (k = 0; k < 2; k++) {
+        unsigned long long t0;
+        crtc_wr(0x51, k ? (BYTE)(g_h_cr51 | 4) : (BYTE)(g_h_cr51 & ~4));
+        eng_wait_flip();
+        t0 = rdtsc();
+        W(R_START, 0x06000000u);
+        timeline(t0, 40000, 0);
+        g_h_n[k] = g_ntl < 32 ? g_ntl : 32;
+        for (i = 0; i < g_h_n[k]; i++)
+            g_h_tl[k][i] = g_tl[i];
+    }
+    crtc_wr(0x51, g_h_cr51);
+    g_h_done = 1;
+}
+
 static void test_e(void)
 {
     unsigned long long t0;
@@ -421,9 +486,13 @@ static int run(const char *tests)
     M = (volatile BYTE *)ring->mmio;
     {
         DWORD g5e = *(DWORD *)(ring->g_flat + 0x5E);
+        DWORD g5a = *(DWORD *)(ring->g_flat + 0x5A), g62 = *(DWORD *)(ring->g_flat + 0x62);
         g_extra = (g5e & 4 ? 0x20000u : 0) | (g5e & 0x10 ? 0 : 0x10000u);
+        g_crtc_mmio = (g62 & 0x04000000u) != 0;
         out("MMIO %08lx, framebuffer %08lx, G %08lx, G+0x5E %08lx, bity komendy %08lx\r\n",
             ring->mmio, ring->fb, ring->g_flat, g5e, g_extra);
+        out("G+0x56 %08lx, G+0x5A %08lx, G+0x62 %08lx (CRTC przez %s)\r\n",
+            *(DWORD *)(ring->g_flat + 0x56), g5a, g62, g_crtc_mmio ? "MMIO" : "porty");
     }
     calibrate();
     out("zegar: %lu MHz\r\n", (DWORD)g_cyc_us);
@@ -472,6 +541,7 @@ static int run(const char *tests)
         case 'c': for (k = 0; k < 4; k++) test_c_one(k); break;
         case 'd': test_d(); break;
         case 'e': test_e(); break;
+        case 'h': test_h(); break;
         case 'g': for (i = 0; i < 20; i++) test_two(&g_g[i], 0, i); break;
         case 'f': for (i = 0; i < 20; i++) test_two(&g_g[20 + i], 1, i); break;
         }
@@ -505,6 +575,20 @@ static int run(const char *tests)
             }
             out("e) zapis 0x216C = %08lx, po %08lx; przebieg od zapisu:\r\n", g_e_before, g_e_after);
             print_timeline();
+            break;
+        case 'h':
+            if (!g_h_done) {
+                out("h) pominiety: 0x216C = %08lx\r\n", R(R_START));
+                break;
+            }
+            out("h) CR51 zastany %02lx; zapis 0x216C przy CR51 bit 2 = 0, potem = 1:\r\n",
+                (DWORD)g_h_cr51);
+            for (k = 0; k < 2; k++) {
+                out("  CR51 bit 2 = %d:\r\n", k);
+                for (i = 0; i < g_h_n[k]; i++)
+                    out("  %8lu  %08lx  %08lx  %08lx\r\n", g_h_tl[k][i].t, g_h_tl[k][i].e,
+                        g_h_tl[k][i].s, g_h_tl[k][i].l);
+            }
             break;
         case 'g':
         case 'f':
