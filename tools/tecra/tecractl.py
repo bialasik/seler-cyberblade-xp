@@ -44,7 +44,9 @@ import secrets
 import socket
 import socketserver
 import struct
+import subprocess
 import sys
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -204,13 +206,14 @@ class Session:
                 self.call("BYE", timeout=5)
         except (AgentError, OSError):
             pass
-        try:
-            self.s.close()
-        except OSError:
-            pass
+        for x in (self.f, self.s):
+            try:
+                x.close()
+            except OSError:
+                pass
 
 
-def wait_agent(conf, timeout, quiet=False):
+def wait_agent(conf, timeout, quiet=False, t0=None):
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
@@ -220,6 +223,7 @@ def wait_agent(conf, timeout, quiet=False):
     srv.listen(2)
     srv.settimeout(1.0)
     deadline = time.time() + timeout
+    next_note = (t0 + 60) if t0 else None
     if not quiet:
         say("czekam na agenta na porcie %d (do %d s)..." % (conf["port"], timeout))
     try:
@@ -227,8 +231,12 @@ def wait_agent(conf, timeout, quiet=False):
             try:
                 s, addr = srv.accept()
             except socket.timeout:
-                if time.time() > deadline:
+                now = time.time()
+                if now > deadline:
                     raise AgentError("agent nie połączył się w %d s" % timeout)
+                if next_note and now >= next_note:
+                    say("  +%3.0f s: czekam na agenta" % (now - t0))
+                    next_note += 60
                 continue
             if conf["agent_ip"] and addr[0] != conf["agent_ip"]:
                 say("odrzucam połączenie z %s (oczekuję %s)" % (addr[0], conf["agent_ip"]))
@@ -360,14 +368,63 @@ def cmd_run(conf, args):
     return 124 if timed_out else (0 if code == 0 else 1)
 
 
+class PingWatch(threading.Thread):
+    """Co sekundę pinguje Tecrę i wypisuje zmiany stanu.
+
+    Diagnostyka restartu: odróżnia „Tecra nie odpowiada w sieci” od „Tecra odpowiada,
+    a agent się nie łączy”. Odpowiedź na ping wymaga, żeby Tecra znała adres sprzętowy
+    Maca (ARP), tak samo jak połączenie agenta.
+    """
+
+    def __init__(self, host, t0):
+        super().__init__(daemon=True)
+        self.host, self.t0 = host, t0
+        self.stop = threading.Event()
+        self.up = None
+        self.changes = []
+
+    def _ping(self):
+        if sys.platform == "darwin":
+            cmd = ["ping", "-c", "1", "-t", "1", self.host]
+        else:
+            cmd = ["ping", "-c", "1", "-W", "1", self.host]
+        try:
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=3).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def run(self):
+        while not self.stop.is_set():
+            t = time.time()
+            ok = self._ping()
+            if ok is None:
+                return
+            if ok != self.up and not self.stop.is_set():
+                self.up = ok
+                self.changes.append((t - self.t0, ok))
+                say("  +%3.0f s: ping %s" % (t - self.t0, "odpowiada" if ok else "nie odpowiada"))
+            self.stop.wait(max(0.0, 1.0 - (time.time() - t)))
+
+
 def do_reboot(conf, args, sess):
     sess.call("REBOOT", timeout=10)
     sess.close(bye=False)
     t = time.time()
     say("restart Tecry...")
-    time.sleep(3)
-    new = wait_agent(conf, args.reboot_timeout, quiet=True)
-    say("agent wrócił po %.0f s: %s" % (time.time() - t, describe_hello(new.hello)))
+    pw = PingWatch(conf["agent_ip"], t) if conf["agent_ip"] else None
+    if pw:
+        pw.start()
+    try:
+        time.sleep(3)
+        new = wait_agent(conf, args.reboot_timeout, quiet=True, t0=t)
+    finally:
+        if pw:
+            pw.stop.set()
+    dt = time.time() - t
+    up_s = new.hello["uptime_ms"] / 1000
+    say("agent wrócił po %.0f s: %s" % (dt, describe_hello(new.hello)))
+    say("  Windows ruszył ok. +%.0f s, agent połączył się %.0f s później" % (dt - up_s, up_s))
     return new
 
 

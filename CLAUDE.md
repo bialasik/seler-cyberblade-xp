@@ -66,6 +66,11 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
 
 - Pakiet `t820vid8.exe`, sterownik 6.50.6046-003.22 z 30.01.2001, INF `TRID22.INF`.
   **Brak OpenGL ICD** dla Win98.
+- Na Tecrze był wcześniej nowszy, ogólny sterownik Tridenta 6.50.6077-020 (15.11.2001,
+  `TriddtICD.inf` dla `SUBSYS_99101023`, pliki 4.12.01.2319) z OpenGL ICD `TRIDICDF.DLL`;
+  jego HAL, `.drv` i mini-VDD różnią się od analizowanych (G pod DGROUP:0x67F6 zamiast
+  0x652A). 12.12.2026 zastąpiony sterownikiem Toshiby 6.50.6046 (tym z analizy).
+  Kopia 6077: `C:\TRIDTEST\BAK6077` na Tecrze i `work/tecra/bak6077/`.
 - `trid9910.drv` (NE 16-bit): ministerownik GDI na silniku DIB. G to jego
   DGROUP:0x652A (0x127 B); G+0x02 = API VDD, G+0x88 = bajt „silnik zajęty”
   (piszą `.drv` i HAL), G+0x10D = początek obszaru AGP (wypełnia HAL).

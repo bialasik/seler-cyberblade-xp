@@ -6,7 +6,7 @@ Dec 11, 2026 · @marcin
 
 Instalator `t820vid8.exe` (2 275 256 B, SHA-256 `5fccacbe…3bda3c`) to samorozpakowujące się archiwum WinZip z plikami skompresowanymi formatem SZDD. INF `TRID22.INF` instaluje sterownik Trident w wersji 6.50.6046-003.22 z 30.01.2001 dla `PCI\VEN_1023&DEV_9910&SUBSYS_00011179`.
 
-**Pakiet nie zawiera OpenGL ICD.** INF nie kopiuje żadnej biblioteki ICD ani nie rejestruje klucza `OpenGLDrivers`, a w plikach sterownika nie ma śladu OpenGL. W Windows 98 z tym sterownikiem OpenGL działa więc wyłącznie programowo (implementacja Microsoftu). Pakiety dla Windows 2000/XP mają `tridicdf.dll`, ten nie.
+**Pakiet nie zawiera OpenGL ICD.** INF nie kopiuje żadnej biblioteki ICD ani nie rejestruje klucza `OpenGLDrivers`, a w plikach sterownika nie ma śladu OpenGL. W Windows 98 z tym sterownikiem OpenGL działa więc wyłącznie programowo (implementacja Microsoftu). Pakiety dla Windows 2000/XP mają `tridicdf.dll`, ten nie. Nowszy, ogólny sterownik Tridenta dla Windows 98/Me (6.50.6077-020 z 15.11.2001, był zainstalowany na testowej Tecrze, zob. `docs/05`) już ma ICD `tridicdf.dll` i rejestruje go w `OpenGLdrivers`. Wszystko poniżej dotyczy wersji 6.50.6046 z pakietu Toshiby.
 
 | Plik | Format, rozmiar | Rola |
 | --- | --- | --- |
