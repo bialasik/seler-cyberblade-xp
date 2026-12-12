@@ -51,6 +51,8 @@
 #define R_DSTXY   0x2138
 #define R_SRCXY   0x213C
 #define R_SIZE    0x2140
+#define R_SKEY    0x2130                    /* klucz źródła (16 bpp: wartość w obu połówkach) */
+#define R_DKEY    0x2134                    /* klucz celu */
 #define R_DST     0x2150
 #define R_SRC     0x2154
 #define R_FG      0x2158
@@ -283,7 +285,12 @@ static int flippable(LPDDRAWI_DDRAWSURFACE_LCL l)
 /* ---------- N1a: Blt, Lock, GetBltStatus ---------- */
 
 #define BLT_FILL_FLAGS (DDBLT_COLORFILL | DDBLT_WAIT | DDBLT_ASYNC)
-#define BLT_COPY_FLAGS (DDBLT_ROP | DDBLT_WAIT | DDBLT_ASYNC)
+#define BLT_COPY_FLAGS (DDBLT_ROP | DDBLT_WAIT | DDBLT_ASYNC | DDBLT_KEYSRCOVERRIDE \
+                        | DDBLT_KEYDESTOVERRIDE)
+#define FL_COPY   0x0004u                   /* 0x2128: kopia */
+#define FL_SKEY   0x1000u                   /* 0x2128: pomiń piksele źródła równe kluczowi */
+#define FL_FILL   0x4000u                   /* 0x2128: wypełnienie */
+#define FL_DKEY   0x10000u                  /* 0x2128: pisz tylko tam, gdzie cel równy kluczowi */
 
 static DWORD impl_blt(void *data, CB1 orig)
 {
@@ -329,12 +336,24 @@ static DWORD impl_blt(void *data, CB1 orig)
     if (fill) {
         wr(R_FG, b->bltFX.dwFillColor & 0xFFFF);
         wr(R_BG, 0xFFFF);
-        wr(R_FLAGS, 0x4000);
+        wr(R_FLAGS, FL_FILL);
         wr(R_CMD, 0xF0000000u | g_extra | 1u << 8 | 2u);    /* ROP 0xF0, 16 bpp, wypełnienie */
     } else {
+        DWORD fl = FL_COPY, k;
         wr(R_SRC, src);
         wr(R_SRCXY, (DWORD)b->rSrc.left << 16 | (DWORD)b->rSrc.top);
-        wr(R_FLAGS, 4);
+        /* Klucze: liczy się dolna granica zakresu, jak w oryginale (górnej układ nie bierze). */
+        if (f & DDBLT_KEYSRCOVERRIDE) {
+            k = b->bltFX.ddckSrcColorkey.dwColorSpaceLowValue & 0xFFFF;
+            wr(R_SKEY, k << 16 | k);
+            fl |= FL_SKEY;
+        }
+        if (f & DDBLT_KEYDESTOVERRIDE) {
+            k = b->bltFX.ddckDestColorkey.dwColorSpaceLowValue & 0xFFFF;
+            wr(R_DKEY, k << 16 | k);
+            fl |= FL_DKEY;
+        }
+        wr(R_FLAGS, fl);
         wr(R_CMD, 0xCC000000u | g_extra | 1u << 8 | 1u);    /* ROP 0xCC, 16 bpp, kopia */
     }
     eng_leave();

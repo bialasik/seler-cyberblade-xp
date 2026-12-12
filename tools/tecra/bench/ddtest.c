@@ -40,6 +40,83 @@ static void cpu_work(DWORD usec)
         ;
 }
 
+/* Wzór do testów klucza koloru: co ósmy piksel po przekątnej ma wartość klucza, reszta
+ * różna od klucza i zależna od położenia, więc przesunięcie prostokąta też wyjdzie. */
+#define KEY 0xF81F
+
+static WORD pat(DWORD x, DWORD y, DWORD seed)
+{
+    WORD v;
+
+    if ((((x + seed) ^ y) & 7) == 0)
+        return KEY;
+    v = (WORD)(x * 37 + y * 101 + seed * 13);
+    return v == KEY ? v ^ 1 : v;
+}
+
+static HRESULT put_pattern(LPDIRECTDRAWSURFACE s, DWORD seed)
+{
+    DDSURFACEDESC d;
+    HRESULT hr;
+    DWORD x, y;
+
+    ZeroMemory(&d, sizeof d);
+    d.dwSize = sizeof d;
+    hr = IDirectDrawSurface_Lock(s, NULL, &d, DDLOCK_WAIT, NULL);
+    if (hr != DD_OK)
+        return hr;
+    for (y = 0; y < SURF_H; y++)
+        for (x = 0; x < SURF_W; x++)
+            ((WORD *)((BYTE *)d.lpSurface + y * d.lPitch))[x] = pat(x, y, seed);
+    return IDirectDrawSurface_Unlock(s, NULL);
+}
+
+/* Blt z prostokąta S w a do prostokąta D w b (ten sam rozmiar) z kluczem źródła albo celu. */
+static const RECT k_src = { 10, 20, 210, 170 }, k_dst = { 30, 5, 230, 155 };
+
+static HRESULT key_blt(LPDIRECTDRAWSURFACE b, LPDIRECTDRAWSURFACE a, int dest_key)
+{
+    DDBLTFX fx;
+    RECT s = k_src, d = k_dst;
+
+    ZeroMemory(&fx, sizeof fx);
+    fx.dwSize = sizeof fx;
+    if (dest_key) {
+        fx.ddckDestColorkey.dwColorSpaceLowValue = KEY;
+        fx.ddckDestColorkey.dwColorSpaceHighValue = KEY;
+        return IDirectDrawSurface_Blt(b, &d, a, &s, DDBLT_KEYDESTOVERRIDE | DDBLT_WAIT, &fx);
+    }
+    fx.ddckSrcColorkey.dwColorSpaceLowValue = KEY;
+    fx.ddckSrcColorkey.dwColorSpaceHighValue = KEY;
+    return IDirectDrawSurface_Blt(b, &d, a, &s, DDBLT_KEYSRCOVERRIDE | DDBLT_WAIT, &fx);
+}
+
+/* Sprawdza b po key_blt: tło b to stała bg (klucz źródła) albo wzór seed 2 (klucz celu). */
+static DWORD key_check(LPDIRECTDRAWSURFACE b, int dest_key, WORD bg, HRESULT *hr)
+{
+    DDSURFACEDESC d;
+    DWORD x, y, bad = 0;
+
+    ZeroMemory(&d, sizeof d);
+    d.dwSize = sizeof d;
+    *hr = IDirectDrawSurface_Lock(b, NULL, &d, DDLOCK_WAIT, NULL);
+    if (*hr != DD_OK)
+        return 0;
+    for (y = 0; y < SURF_H; y++)
+        for (x = 0; x < SURF_W; x++) {
+            WORD old = dest_key ? pat(x, y, 2) : bg, want = old;
+            if (x >= (DWORD)k_dst.left && x < (DWORD)k_dst.right && y >= (DWORD)k_dst.top
+                && y < (DWORD)k_dst.bottom) {
+                WORD sv = pat(x - k_dst.left + k_src.left, y - k_dst.top + k_src.top, 1);
+                if (dest_key ? old == KEY : sv != KEY)
+                    want = sv;
+            }
+            bad += ((WORD *)((BYTE *)d.lpSurface + y * d.lPitch))[x] != want;
+        }
+    IDirectDrawSurface_Unlock(b, NULL);
+    return bad;
+}
+
 static void report(const char *name, DWORD n, LONGLONG dt)
 {
     DWORD t = us(dt);
@@ -185,6 +262,47 @@ static int run(DWORD mult)
         out("poprawnosc wypelnienia i kopii: zle piksele %lu\r\n", bad);
         if (bad) {
             step = 23;
+            goto fail;
+        }
+    }
+
+    /* 9. Kopia z kluczem źródła (typowy sprite z przezroczystością). */
+    CHECK(24, put_pattern(a, 1));
+    n = 1000 * mult;
+    mark(9);
+    t0 = now();
+    for (i = 0; i < n; i++)
+        CHECK(25, key_blt(b, a, 0));
+    CHECK(26, sync(b));
+    report("Blt kopia 200x150 klucz zr", n, now() - t0);
+
+    /* 10. Poprawność klucza źródła: tło b stałe, piksele a równe kluczowi go nie zakrywają. */
+    mark(10);
+    {
+        DWORD bad;
+        fx.dwFillColor = 0x5555;
+        CHECK(27, IDirectDrawSurface_Blt(b, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx));
+        CHECK(28, key_blt(b, a, 0));
+        bad = key_check(b, 0, 0x5555, &hr);
+        CHECK(29, hr);
+        out("poprawnosc klucza zrodla: zle piksele %lu\r\n", bad);
+        if (bad) {
+            step = 30;
+            goto fail;
+        }
+    }
+
+    /* 11. Poprawność klucza celu: a trafia tylko w piksele b równe kluczowi. */
+    mark(11);
+    {
+        DWORD bad;
+        CHECK(31, put_pattern(b, 2));
+        CHECK(32, key_blt(b, a, 1));
+        bad = key_check(b, 1, 0, &hr);
+        CHECK(33, hr);
+        out("poprawnosc klucza celu: zle piksele %lu\r\n", bad);
+        if (bad) {
+            step = 34;
             goto fail;
         }
     }

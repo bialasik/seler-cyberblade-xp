@@ -129,6 +129,8 @@ Stan (12.12.2026): zrobione (`hal/newhal.c`), na Tecrze te same czasy co orygina
 - **Wynik:** klatka 2D bez vsync (wypełnienie 640×480 i 50 sprite'ów 32×32) trwa 1709 µs zamiast 2210 µs w oryginale. Sam Flip kosztuje tyle samo co w oryginale, bo ogranicza go układ: przy vsync odświeżanie, bez vsync ok. 90 µs na przyjęcie nowego początku. `DDTEST` i `D3DBENCH` bez zmian, zrzuty identyczne z oryginałem.
 - **Do zapamiętania na N2:** mały blit (32×32) zajmuje układ ok. 8 µs, a nasz kod ok. 1,8 µs. Przy wielu małych blitach procesor czeka więc głównie na układ. Pierścień list zwolni procesor, ale pracy układu nie skróci (prawdopodobne).
 
+**Klucz koloru (12.12.2026):** Blt robi też kopię z kluczem źródła i celu, z tym samym kodowaniem co oryginał (0x2130 i 0x2134, bity 0x1000 i 0x10000 w 0x2128, wartość powielona w obu połówkach, tylko dolna granica). Poprawność obu kluczy sprawdzona odczytem, klatka 2D ze sprite'ami z kluczem 1665 µs zamiast 2096 µs (`docs/05`). Zakres N1 jest tym zamknięty. Do oryginału idą nadal: inne ROP-y, `DDBLT_DEPTHFILL`, rozciąganie, przycinanie (`IsClipped`), kopie z pamięci systemowej i AGP, formaty inne niż 16 bpp RGB.
+
 **Pytania tego etapu i odpowiedzi z `ENGTEST`** (12.12.2026, szczegóły w `docs/05`):
 
 1. *Czy silnik 2D przyjmuje zapisy w trakcie pracy i który bit mówi „skończył”?* Bit 31 rejestru 0x2800 to bezczynność silnika 2D: gaśnie na czas operacji i zapala się na jej końcu, a operacja zaprogramowana po nim wychodzi dobrze (pewne). Bit 0 przy operacji 2D się nie zmienia. Czy rejestry można zapisywać w trakcie operacji (kolejka), nie sprawdzałem, bo to grozi zawieszeniem; zostaje jedna operacja w locie, a głębszą kolejkę da pierścień list (N2).
@@ -143,7 +145,7 @@ Z ustawień Tecry (G+0x5E = 0x74E0) słowo komendy ma bit 16, a nie ma bitu 17; 
 - `DDTEST` z obecnymi testami. Dochodzą nowe:
   - `overlap`: blit i praca CPU na zmianę, pokazuje zysk z równoległości;
   - `scroll`: kopia w obrębie jednej powierzchni w obu kierunkach;
-  - `ckey`: klucz koloru;
+  - `ckey`: klucz koloru (zrobione: `DDTEST` 9–11, `FLIPTEST` 8);
   - `flip`: pełny ekran z łańcuchem powierzchni (zrobione jako osobny `FLIPTEST`, N1b).
 - Zrzuty z trybu `new` porównane bajt w bajt ze zrzutami oryginału.
 - Ręcznie: przesuwanie okien nad oknem testu i przełączenie na pełnoekranowy DOS w trakcie (Alt+Enter).

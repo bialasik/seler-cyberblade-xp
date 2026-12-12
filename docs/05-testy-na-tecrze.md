@@ -16,10 +16,10 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 | `TAGENT.EXE` | Tecra, `C:\TRIDTEST\`, źródła w `tools/tecra/agent/` | C, MinGW, Win32 i Winsock 1.1, bez CRT. Startuje z systemem, łączy się z Makiem i wykonuje zadania: wyślij plik, pobierz plik, uruchom program z limitem czasu, ustaw tryb HAL-a, podmień plik przy starcie, restart. Tworzy pamięć współdzieloną z licznikami i pierścieniem zdarzeń (`tools/tecra/tridev.h`); `STATS` oddaje liczniki pośrednika, `HALEVENTS` włącza zdarzenia z każdego callbacku |
 | `fakeagent.py` | Mac, `tools/tecra/` | atrapa agenta w Pythonie do sprawdzania `tecractl.py` bez laptopa |
 | HAL | `hal/` | przy pierwszym `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; w trybie `measure` liczy czas callbacków oryginału w pamięci współdzielonej, którą czyta agent |
-| `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus`, blit z pracą CPU w tle, blit do jednej powierzchni z Lock drugiej i sprawdzenie poprawności odczytem, na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
+| `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus`, blit z pracą CPU w tle, blit do jednej powierzchni z Lock drugiej, kopia z kluczem koloru i sprawdzenie poprawności odczytem (wypełnienie, kopia, klucz źródła, klucz celu), na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
 | `D3DBENCH.EXE` | Tecra, źródła w `tools/tecra/bench/` | test Direct3D 7: osiem scen (Clear, wypełnianie, trójkąty z pamięci aplikacji, indeksowane i z bufora wierzchołków, Lock tekstury w środku klatki, zmiany tekstur), pełny ekran 640×480×16 z Flip albo okno; czasy do pliku, znacznik przed każdym testem, opcjonalnie zrzuty klatek do BMP. Opcje opisuje nagłówek `d3dbench.c`. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
 | `ENGTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | eksperymenty z silnikiem 2D przez MMIO (pytania etapu N1 z `docs/06`): odczyt rejestrów, przebieg bitów stanu w trakcie wypełnienia, kopia z nakładaniem, blity bez dodatkowych 1×1, druga operacja po bicie 31, zapis 0x216C, NOVSYNC przez CR51 bit 2 (test h). Adresy MMIO i framebuffera bierze z pamięci współdzielonej pośrednika (tryb `measure` albo `new`). Każdy test idzie pod blokadą powierzchni ekranu (Win16Mutex), żeby GDI nie programowało silnika w tym samym czasie |
-| `FLIPTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | pełny ekran 640×480×16 z jednym tylnym buforem: Flip z vsync i bez, klatka 2D (wypełnienie i 50 sprite'ów) z vsync i bez, Flip z Lock, `GetFlipStatus`, poprawność obrazu po Flipie; trzeci argument wybiera testy |
+| `FLIPTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | pełny ekran 640×480×16 z jednym tylnym buforem: Flip z vsync i bez, klatka 2D (wypełnienie i 50 sprite'ów) z vsync i bez, Flip z Lock, `GetFlipStatus`, poprawność obrazu po Flipie, klatka 2D ze sprite'ami z kluczem źródła (test 8); trzeci argument wybiera testy |
 
 Agent łączy się z Makiem, a nie odwrotnie. Na Tecrze nie trzeba nic otwierać, po restarcie agent sam wraca, a decyzje podejmuje Mac.
 
@@ -257,6 +257,21 @@ Klatka w testach 3 i 4 to wypełnienie całego tylnego bufora i 50 kopii sprite'
 
   Głębsza kolejka (N2) zwolni tu procesor, ale nie skróci pracy układu.
 - **Bez zmian:** `DDTEST` jak w N1a (Lock 1,9 µs, test 6 157 µs, 0 złych pikseli). `D3DBENCH` w pełnym ekranie ma czasy jak w oryginale, a wszystkie 8 zrzutów jest identycznych co do bajtu z `work/results/shots-orig/` (zrzuty N1b w `work/results/shots-n1b/`). `FLIPTEST` po `D3DBENCH` znowu ma wyniki N1b, więc nasz Flip wraca po zniszczeniu kontekstu D3D.
+
+### Blt z kluczem koloru (12.12.2026)
+
+Nasz Blt robi też kopię SRCCOPY z kluczem źródła i celu (`DDBLT_KEYSRCOVERRIDE`, `DDBLT_KEYDESTOVERRIDE`), tak jak oryginał: klucz źródła w 0x2130 z bitem 0x1000 w 0x2128, klucz celu w 0x2134 z bitem 0x10000, wartość 16-bitowa powielona w obu połówkach rejestru, tylko dolna granica zakresu. `DDTEST` dostał testy 9 (kopia 200×150 z kluczem źródła), 10 i 11 (poprawność obu kluczy odczytem: wzór z pikselami w kolorze klucza co osiem po przekątnej, prostokąty przesunięte), a `FLIPTEST` test 8 (klatka bez vsync jak w teście 4, sprite'y z przezroczystą ramką).
+
+| Test | N1b (klucze w oryginale, MMIO) | nasze klucze |
+| --- | --- | --- |
+| `DDTEST` 9: kopia 200×150 z kluczem źródła | 232,9 µs | 222,5 µs |
+| `DDTEST` 10 i 11: poprawność kluczy | 0 złych pikseli | 0 złych pikseli |
+| `FLIPTEST` 8: klatka 2D z kluczem, bez vsync | 2096 µs | **1665 µs** |
+| `FLIPTEST` 4: klatka 2D bez klucza, bez vsync | 1661 µs | 1699 µs |
+
+- **Klatka ze sprite'ami z przezroczystością jest o 21 % krótsza.** Kosztuje tyle co klatka bez klucza, bo klucz nie spowalnia układu, a oryginał przy każdym blicie czekał na jego koniec.
+- **Oryginał też przechodzi testy poprawności.** To potwierdza znaczenie rejestrów i bitów, a także to, że górna granica zakresu klucza nie jest potrzebna, gdy granice są równe (pewne).
+- **Bez zmian:** `DDTEST` 1–8 jak w N1a, `D3DBENCH` z czasami oryginału i zrzutami identycznymi z `shots-orig`, `DDTEST` po `D3DBENCH` znowu na naszym kodzie.
 
 ## Zmiana sterownika
 

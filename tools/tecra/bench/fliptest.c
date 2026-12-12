@@ -15,6 +15,7 @@
  *   5 Flip bez vsync i zaraz Lock tylnego bufora
  *   6 Flip z vsync i odpytywanie GetFlipStatus(DDGFS_ISFLIPDONE) do skutku
  *   7 poprawność: wzór w tylnym buforze, Flip, odczyt ekranu przez Lock
+ *   8 klatka 2D bez vsync jak w 4, sprite'y z kluczem źródła (przezroczysta ramka)
  * Kod wyjścia: 0 = OK, inaczej numer kroku z błędem DirectDraw (100 = zły obraz). Kod własny.
  */
 #include "bench.h"
@@ -62,19 +63,25 @@ static HRESULT fill(LPDIRECTDRAWSURFACE s, RECT *r, DWORD c)
     return IDirectDrawSurface_Blt(s, r, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx);
 }
 
-/* Klatka 2D: tło i 50 sprite'ów w różnych miejscach. */
-static HRESULT frame(DWORD k)
+/* Klatka 2D: tło i 50 sprite'ów w różnych miejscach, opcjonalnie z kluczem źródła. */
+static HRESULT frame(DWORD k, int keyed)
 {
+    DDBLTFX fx;
     HRESULT hr = fill(g_back, NULL, k * 0x0841u);
     DWORD i;
 
+    ZeroMemory(&fx, sizeof fx);
+    fx.dwSize = sizeof fx;
+    fx.ddckSrcColorkey.dwColorSpaceLowValue = 0xF81F;
+    fx.ddckSrcColorkey.dwColorSpaceHighValue = 0xF81F;
     for (i = 0; i < 50 && hr == DD_OK; i++) {
         RECT d;
         d.left = (LONG)((i * 37 + k * 5) % (W - 32));
         d.top = (LONG)((i * 53 + k * 3) % (H - 32));
         d.right = d.left + 32;
         d.bottom = d.top + 32;
-        hr = IDirectDrawSurface_Blt(g_back, &d, g_sprite, NULL, DDBLT_WAIT, NULL);
+        hr = IDirectDrawSurface_Blt(g_back, &d, g_sprite, NULL,
+                                    DDBLT_WAIT | (keyed ? DDBLT_KEYSRCOVERRIDE : 0), &fx);
     }
     return hr;
 }
@@ -113,7 +120,11 @@ static int run(DWORD mult, DWORD mask)
     d.dwHeight = 32;
     d.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_VIDEOMEMORY;
     CHECK(6, IDirectDraw_CreateSurface(g_dd, &d, &g_sprite, NULL));
-    CHECK(7, fill(g_sprite, NULL, 0xF81F));
+    CHECK(7, fill(g_sprite, NULL, 0xF81F));          /* ramka w kolorze klucza */
+    {
+        RECT r = { 6, 6, 26, 26 };
+        CHECK(8, fill(g_sprite, &r, 0x07E0));
+    }
     out("pelny ekran %dx%d, 16 bpp, jeden tylny bufor\r\n\r\n", W, H);
 
 #define ON(k) (mask & (1u << (k)))
@@ -143,7 +154,7 @@ static int run(DWORD mult, DWORD mask)
         mark(3);
         t0 = now();
         for (i = 0; i < n; i++) {
-            CHECK(12, frame(i));
+            CHECK(12, frame(i, 0));
             CHECK(13, flip(0));
         }
         report("klatka 2D z vsync", n, now() - t0, "klatke");
@@ -155,7 +166,7 @@ static int run(DWORD mult, DWORD mask)
         mark(4);
         t0 = now();
         for (i = 0; i < n; i++) {
-            CHECK(14, frame(i));
+            CHECK(14, frame(i, 0));
             CHECK(15, flip(DDFLIP_NOVSYNC));
         }
         report("klatka 2D bez vsync", n, now() - t0, "klatke");
@@ -189,6 +200,18 @@ static int run(DWORD mult, DWORD mask)
         }
         report("Flip z vsync + GetFlipStatus", n, now() - t0, "Flip");
         out("  odpytan GetFlipStatus na Flip: %lu\r\n", polls / n);
+    }
+
+    /* 8. Klatka 2D bez vsync, sprite'y z kluczem źródła. */
+    if (ON(8)) {
+        n = 300 * mult;
+        mark(8);
+        t0 = now();
+        for (i = 0; i < n; i++) {
+            CHECK(23, frame(i, 1));
+            CHECK(24, flip(DDFLIP_NOVSYNC));
+        }
+        report("klatka 2D z kluczem, bez vs", n, now() - t0, "klatke");
     }
 
     /* 7. Poprawność: tło 0x1234, prostokąt 0xBEEF; po Flipie ekran musi to pokazywać. */
@@ -241,7 +264,7 @@ fail:
 void WinMainCRTStartup(void)
 {
     char *p = bench_args(), *a, *path = "C:\\TRIDTEST\\FLIPTEST.TXT";
-    DWORD mult = 1, mask = 0xFE;
+    DWORD mult = 1, mask = 0x1FE;
     WNDCLASSA wc;
     int code;
 
@@ -256,14 +279,14 @@ void WinMainCRTStartup(void)
     }
     if ((a = next_arg(&p))) {
         mask = 0;
-        for (; *a >= '1' && *a <= '7'; a++)
+        for (; *a >= '1' && *a <= '8'; a++)
             mask |= 1u << (*a - '0');
         if (!mask)
-            mask = 0xFE;
+            mask = 0x1FE;
     }
     if (bench_open(path) < 0)
         ExitProcess(255);
-    out("FLIPTEST, mnoznik %lu, testy %02lx, QPF %lu, pierscien %s\r\n", mult, mask, bench_qpf(),
+    out("FLIPTEST, mnoznik %lu, testy %03lx, QPF %lu, pierscien %s\r\n", mult, mask, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     ZeroMemory(&wc, sizeof wc);
     wc.lpfnWndProc = wndproc;

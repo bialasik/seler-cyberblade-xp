@@ -44,7 +44,7 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/04-budowanie-win98.md` | jak budować nowy HAL pod Win98: wymagania PE, narzędzia, test na Tecrze |
 | `docs/05-testy-na-tecrze.md` | stanowisko testowe: agent na Tecrze w sieci lokalnej, `tecractl.py` na Macu, tryby HAL-a, zawieszenia, pomiary |
 | `docs/06-tryb-new.md` | projekt trybu `new`: co zostaje w oryginale, jeden właściciel silnika, etapy N0–N3, testy i kryteria |
-| `hal/` | nowy `trid9910.dll`: pośrednik ładujący oryginał, tryby `orig`, `measure` i `new` (`newhal.c`, etapy N0–N1b z `docs/06`), `make` w tym katalogu |
+| `hal/` | nowy `trid9910.dll`: pośrednik ładujący oryginał, tryby `orig`, `measure` i `new` (`newhal.c`, etapy N0–N1 z `docs/06`), `make` w tym katalogu |
 | `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`), `tecractl.py` (sterowanie z Maca), `fakeagent.py` (atrapa do testów), `tridev.h` (liczniki i pierścień zdarzeń HAL-a) |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
@@ -128,8 +128,8 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    17 µs, praca CPU chowa się za blitem, D3D bez zmian. N1b (Flip, GetFlipStatus, NOVSYNC
    przez CR51 bit 2, `FLIPTEST`) zrobione: klatka 2D bez vsync 1709 µs zamiast 2210 µs, Flip
    ograniczony przez układ jak w oryginale; poprawiony błąd N1a (Blt do bufora jeszcze na
-   ekranie przy Flipie oryginału). Następne: Blt z kluczem koloru (reszta zakresu N1),
-   potem N2.
+   ekranie przy Flipie oryginału). Blt z kluczem źródła i celu zrobiony (klatka ze
+   sprite'ami z kluczem 1665 µs zamiast 2096 µs), zakres N1 zamknięty. Następne: N2.
 5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom
    dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

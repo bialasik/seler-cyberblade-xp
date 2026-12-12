@@ -125,7 +125,7 @@ Adresy są względem BAR1 (MMIO). Znaczenia pochodzą z tego, jak HAL używa rej
 | 0x2110 | mini-VDD wpisuje 0x10000000 przed przejściem do VGA, ale tylko dla starszych układów (nie XP) |
 | 0x2124 | słowo komendy: bajt 0 = operacja (1 = BLT), bajt 1 = kod formatu pikseli, bajt 2 = flagi, bajt 3 = ROP; zapis uruchamia operację |
 | 0x2128 | flagi rysowania: 4 dla kopii, 0x4000 dla wypełnienia, 0x1000 klucz źródła, 0x10000 klucz celu, bity 0–1 dla powierzchni w AGP (`docs/06`). Bitów kierunku nie ma: przy nakładaniu układ sam wybiera kierunek (pewne, `ENGTEST`) |
-| 0x2130, 0x2134 | klucze koloru (dolna i górna granica?) |
+| 0x2130, 0x2134 | klucz koloru źródła (0x2130, włączany bitem 0x1000 w 0x2128) i celu (0x2134, bit 0x10000). Przy 16 bpp wartość powielona w obu połówkach, przy 8 bpp w czterech bajtach; HAL bierze tylko dolną granicę zakresu (pewne, kod i `DDTEST` 10–11 w `docs/05`) |
 | 0x2138 | współrzędne celu X<<16 \| Y |
 | 0x213C | współrzędne źródła X<<16 \| Y |
 | 0x2140 | rozmiar: szerokość<<16 \| wysokość (bez odejmowania 1) |
