@@ -32,6 +32,14 @@ static HRESULT sync(LPDIRECTDRAWSURFACE s)
     return hr;
 }
 
+/* Praca CPU przez podany czas (aktywne czekanie na QPC), jak liczenie gry między blitami. */
+static void cpu_work(DWORD usec)
+{
+    LONGLONG t0 = now();
+    while (us(now() - t0) < usec)
+        ;
+}
+
 static void report(const char *name, DWORD n, LONGLONG dt)
 {
     DWORD t = us(dt);
@@ -119,6 +127,67 @@ static int run(DWORD mult)
     for (i = 0; i < n; i++)
         IDirectDrawSurface_GetBltStatus(a, DDGBS_ISBLTDONE);
     report("GetBltStatus", n, now() - t0);
+
+    /* 6. Wypełnienie i 150 us pracy CPU: ile pracy CPU chowa się za pracą układu. */
+    n = 500 * mult;
+    mark(6);
+    t0 = now();
+    for (i = 0; i < n; i++) {
+        fx.dwFillColor = i;
+        CHECK(13, IDirectDrawSurface_Blt(a, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx));
+        cpu_work(150);
+    }
+    CHECK(14, sync(a));
+    report("Blt wypelnienie + CPU 150", n, now() - t0);
+
+    /* 7. Wypełnienie jednej powierzchni i Lock drugiej: czy Lock czeka na cudzą pracę. */
+    n = 500 * mult;
+    mark(7);
+    t0 = now();
+    for (i = 0; i < n; i++) {
+        fx.dwFillColor = i;
+        CHECK(15, IDirectDrawSurface_Blt(a, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx));
+        CHECK(16, sync(b));
+    }
+    CHECK(17, sync(a));
+    report("Blt do A + Lock B", n, now() - t0);
+
+    /* 8. Poprawność: wypełnienie i kopia sprawdzone odczytem przez CPU. */
+    mark(8);
+    {
+        DDSURFACEDESC la, lb;
+        DWORD x, y, bad = 0;
+        fx.dwFillColor = 0x1234;
+        CHECK(18, IDirectDrawSurface_Blt(a, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx));
+        fx.dwFillColor = 0xBEEF;
+        {
+            RECT r = { 16, 8, 80, 40 };
+            CHECK(19, IDirectDrawSurface_Blt(a, &r, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx));
+        }
+        CHECK(20, IDirectDrawSurface_Blt(b, NULL, a, NULL, DDBLT_WAIT, NULL));
+        ZeroMemory(&la, sizeof la);
+        la.dwSize = sizeof la;
+        lb = la;
+        CHECK(21, IDirectDrawSurface_Lock(a, NULL, &la, DDLOCK_WAIT, NULL));
+        hr = IDirectDrawSurface_Lock(b, NULL, &lb, DDLOCK_WAIT, NULL);
+        if (hr == DD_OK) {
+            for (y = 0; y < SURF_H; y++)
+                for (x = 0; x < SURF_W; x++) {
+                    WORD want = (x >= 16 && x < 80 && y >= 8 && y < 40) ? 0xBEEF : 0x1234;
+                    WORD va = ((WORD *)((BYTE *)la.lpSurface + y * la.lPitch))[x];
+                    WORD vb = ((WORD *)((BYTE *)lb.lpSurface + y * lb.lPitch))[x];
+                    bad += (va != want) + (vb != want);
+                }
+            IDirectDrawSurface_Unlock(b, NULL);
+        }
+        IDirectDrawSurface_Unlock(a, NULL);
+        CHECK(22, hr);
+        out("poprawnosc wypelnienia i kopii: zle piksele %lu\r\n", bad);
+        if (bad) {
+            step = 23;
+            goto fail;
+        }
+    }
 
     mark(0);
     IDirectDrawSurface_Release(b);

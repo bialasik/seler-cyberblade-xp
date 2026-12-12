@@ -16,12 +16,16 @@ int new_init(HMODULE original, BYTE *g);
 /* Nasza implementacja dla callbacku TRIDEV_ID albo NULL (oryginał). */
 IMPL new_impl_for(DWORD id);
 
+/* Przed callbackiem oryginału bez naszej implementacji: czeka na koniec naszej operacji
+ * na układzie (docs/06, „Jeden właściciel silnika”). Poza trybem new nic nie robi. */
+void new_before_orig(void);
+
 /* Włączone grupy podmian (NEW_*), do pamięci współdzielonej. */
 DWORD new_groups(void);
 
 /* Grupy podmian, przełączniki w C:\TRIDTEST\HAL.INI, sekcja [new]. */
 #define NEW_BLT    0x01u        /* blt=    Blt */
-#define NEW_LOCK   0x02u        /* lock=   Lock */
+#define NEW_LOCK   0x02u        /* lock=   Lock, Unlock */
 #define NEW_FLIP   0x04u        /* flip=   Flip */
 #define NEW_STATUS 0x08u        /* status= GetBltStatus, GetFlipStatus */
 

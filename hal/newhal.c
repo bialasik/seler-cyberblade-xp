@@ -2,11 +2,15 @@
  * Tryb new pośrednika: nasze implementacje callbacków, które sterują układem
  * (docs/06-tryb-new.md). Oryginał zostaje przy DriverInit, stertach i powierzchniach.
  *
- * Etap N0 (ten plik): kontrola wersji oryginału, przełączniki z HAL.INI, liczenie
- * kontekstów D3D oryginału (kto jest właścicielem silnika), czekanie na rejestr z limitem
- * czasu i bajty stanu w G. Implementacje Blt, Lock, Flip i statusów dochodzą w etapie N1.
+ * Etap N0: kontrola wersji oryginału, przełączniki z HAL.INI, liczenie kontekstów D3D
+ * oryginału (kto jest właścicielem silnika), czekanie na rejestr z limitem czasu.
+ * Etap N1a: poza D3D oryginał pracuje przez MMIO (bit 18 G+0x56), a Blt (wypełnienie,
+ * kopia), Lock i GetBltStatus robi nasz kod: operacja 2D idzie przez MMIO i callback wraca
+ * bez czekania na jej koniec; czekamy dopiero przed następną operacją, przed dostępem CPU
+ * do tej samej powierzchni i przed każdym callbackiem oryginału.
  *
- * Kod własny, bez kodu Tridenta. Rejestry i pola G opisuje docs/03-analiza-sterownika-win98.md.
+ * Kod własny, bez kodu Tridenta. Rejestry i pola G opisują docs/03 i docs/06, zachowanie
+ * silnika 2D sprawdził ENGTEST (docs/05).
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -25,21 +29,49 @@
 #define ORIG_IMAGESIZE  0x00069000u
 
 /* Pola G (docs/03). */
+#define G_FB      0x20                      /* liniowy adres framebuffera */
 #define G_MMIO    0x4C                      /* liniowy adres MMIO */
-#define G_FLAGS56 0x56                      /* bit 0: Windows w tle, bit 10: pamięć VGA u DOS-a */
+#define G_FLAGS56 0x56                      /* bit 0: Windows w tle, bit 10: pamięć VGA u DOS-a,
+                                               bit 18: oryginał bez list komend */
+#define G_FLAGS5E 0x5E                      /* bity 2 i 4: bity 17 i 16 słowa komendy 2D */
 #define G_BUSY    0x88                      /* bajt „silnik zajęty” (flaga dla VDD) */
 
-/* Rejestry stanu (docs/03). */
-#define R_STATUS  0x2120
-#define R_LIST    0x2370
-#define R_ENGINE  0x2800
+#define F56_BACKGROUND 0x00000001u
+#define F56_VGA_DOS    0x00000400u
+#define F56_NO_CMDLIST 0x00040000u
 
-/* Stan we wspólnej sekcji: callbacki przychodzą z różnych procesów. */
+/* Rejestry (docs/03, docs/06). */
+#define R_STATUS  0x2120                    /* bit 2: brak oczekującej zmiany początku obrazu */
+#define R_CMD     0x2124
+#define R_FLAGS   0x2128
+#define R_DSTXY   0x2138
+#define R_SRCXY   0x213C
+#define R_SIZE    0x2140
+#define R_DST     0x2150
+#define R_SRC     0x2154
+#define R_FG      0x2158
+#define R_BG      0x215C
+#define R_LIST    0x2370                    /* bit 8: transfer listy w toku */
+#define R_ENGINE  0x2800                    /* bit 31: silnik 2D bezczynny */
+
+#define ENG_2D_IDLE  0x80000000u
+#define LIST_BUSY    0x00000100u
+#define ST_FLIP_DONE 0x00000004u
+
+#define FB_SIZE   (16u << 20)               /* pamięć karty Tecry */
+#define SRCCOPY_ROP 0x00CC0020u
+
+/* Stan we wspólnej sekcji: callbacki przychodzą z różnych procesów, a silnik jest jeden. */
 static BYTE *g_G;
 static volatile BYTE *g_mmio;
+static DWORD g_fb;                          /* liniowy adres framebuffera */
+static DWORD g_extra;                       /* bity 16 i 17 słowa komendy 2D */
 static DWORD g_groups;                      /* NEW_*, z HAL.INI */
+static int g_cmdlist_ok;                    /* oryginał może używać list (bit 18 nie od niego) */
 static volatile LONG g_contexts;            /* żywe konteksty D3D oryginału */
 static unsigned long long g_cyc_ms;         /* cykle RDTSC na milisekundę */
+static volatile int g_pending;              /* nasza operacja 2D może jeszcze trwać */
+static volatile DWORD g_busy_dst, g_busy_src;   /* fpVidMem powierzchni tej operacji */
 
 static inline unsigned long long rdtsc(void)
 {
@@ -53,14 +85,17 @@ static inline DWORD rd(DWORD reg)
     return *(volatile DWORD *)(g_mmio + reg);
 }
 
-/* ---------- silnik: dostęp, czekanie ----------
- * Funkcje inline, bo do etapu N1 część z nich nie ma jeszcze wywołań. */
-
-/* Czy wolno teraz dotykać układu: nie, gdy Windows jest w tle albo pamięć VGA ma DOS. */
-static inline int eng_allowed(void)
+static inline void wr(DWORD reg, DWORD v)
 {
-    return !(*(volatile DWORD *)(g_G + G_FLAGS56) & 0x401);
+    *(volatile DWORD *)(g_mmio + reg) = v;
 }
+
+static inline DWORD g56(void)
+{
+    return *(volatile DWORD *)(g_G + G_FLAGS56);
+}
+
+/* ---------- silnik: dostęp, czekanie ---------- */
 
 /* Bajt G+0x88 na czas zapisu rejestrów: VDD nie przełączy wtedy ekranu (docs/03, mini-VDD). */
 static inline void eng_enter(void)
@@ -75,7 +110,7 @@ static inline void eng_leave(void)
 
 /* Czeka, aż (rejestr & mask) == want, najwyżej ms milisekund. 0: spełnione, -1: limit
  * (zdarzenie TRIDEV_T_TIMEOUT z rejestrami stanu). */
-static inline int eng_wait(DWORD reg, DWORD mask, DWORD want, DWORD ms)
+static int eng_wait(DWORD reg, DWORD mask, DWORD want, DWORD ms)
 {
     unsigned long long t0, limit;
 
@@ -91,38 +126,269 @@ static inline int eng_wait(DWORD reg, DWORD mask, DWORD want, DWORD ms)
     return 0;
 }
 
-/* Czeka na koniec naszej pracy na układzie, zanim silnik przejmie oryginał albo GDI.
- * W etapie N0 nie zlecamy układowi nic, więc nie ma na co czekać. */
+/* Silnik 2D wolny i żadna lista nie jest w transferze: można programować rejestry. */
+static int eng_ready(void)
+{
+    if (eng_wait(R_LIST, LIST_BUSY, 0, 100) || eng_wait(R_ENGINE, ENG_2D_IDLE, ENG_2D_IDLE, 100))
+        return -1;
+    g_pending = 0;
+    return 0;
+}
+
+/* Czeka na koniec naszej operacji, zanim silnik dostanie oryginał albo CPU. */
 static void new_quiesce(void)
 {
+    if (g_pending && !eng_wait(R_ENGINE, ENG_2D_IDLE, ENG_2D_IDLE, 100))
+        g_pending = 0;
+}
+
+void new_before_orig(void)
+{
+    if (g_G && g_pending)
+        new_quiesce();
+}
+
+static DWORD call_orig(CB1 orig, void *data)
+{
+    new_quiesce();
+    return orig(data);
+}
+
+/* Bit 18 G+0x56: oryginał bez list komend (docs/06, „Jeden właściciel silnika”). Zapalony,
+ * gdy nie ma kontekstu D3D; operacje atomowe, bo inne bity tego słowa zmieniają .drv i VDD. */
+static void orig_mmio(int on)
+{
+    if (!g_cmdlist_ok)
+        return;
+    if (on)
+        __atomic_fetch_or((volatile DWORD *)(g_G + G_FLAGS56), F56_NO_CMDLIST, __ATOMIC_SEQ_CST);
+    else
+        __atomic_fetch_and((volatile DWORD *)(g_G + G_FLAGS56), ~F56_NO_CMDLIST, __ATOMIC_SEQ_CST);
 }
 
 /* ---------- konteksty D3D: kto jest właścicielem silnika ---------- */
 
-/* Dopóki istnieje kontekst D3D oryginału, silnikiem rządzi oryginał (docs/06). Liczymy
- * konteksty we własnych opakowaniach, nie ze zmiennej oryginału. */
+/* Dopóki istnieje kontekst D3D oryginału, silnikiem rządzi oryginał, z listami komend.
+ * Konteksty liczymy we własnych opakowaniach, nie ze zmiennej oryginału. */
 static DWORD impl_context_create(void *data, CB1 orig)
 {
     D3DHAL_CONTEXTCREATEDATA *d = data;
     DWORD r;
 
     new_quiesce();
+    if (!g_contexts)
+        orig_mmio(0);                       /* ContextCreate oryginału sam sprawdza ten bit */
     r = orig(data);
     if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK)
         __atomic_add_fetch(&g_contexts, 1, __ATOMIC_RELAXED);
+    else if (!g_contexts)
+        orig_mmio(1);
     return r;
 }
 
 /* Oryginał opróżnia w ContextDestroy cały swój pierścień list (docs/06), więc po ostatnim
- * kontekście silnik wraca do nas bez dodatkowego czekania. */
+ * kontekście wolno go przełączyć z powrotem na MMIO. */
 static DWORD impl_context_destroy(void *data, CB1 orig)
 {
     D3DHAL_CONTEXTDESTROYDATA *d = data;
     DWORD r = orig(data);
 
-    if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK && g_contexts > 0)
-        __atomic_sub_fetch(&g_contexts, 1, __ATOMIC_RELAXED);
+    if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK && g_contexts > 0
+        && !__atomic_sub_fetch(&g_contexts, 1, __ATOMIC_RELAXED))
+        orig_mmio(1);
     return r;
+}
+
+/* ---------- powierzchnie ---------- */
+
+/* Wartość rejestru powierzchni (offset / 16, pitch / 16 << 22), jeśli powierzchnię umiemy
+ * obsłużyć: 16 bpp RGB w lokalnej pamięci karty, bez tekstur, Z, nakładek i FourCC. */
+static int surf_reg(LPDDRAWI_DIRECTDRAW_GBL dd, LPDDRAWI_DDRAWSURFACE_LCL l, DWORD *reg)
+{
+    LPDDRAWI_DDRAWSURFACE_GBL g;
+    DWORD caps, off;
+    LONG pitch;
+
+    if (!l || !(g = l->lpGbl))
+        return 0;
+    caps = l->ddsCaps.dwCaps;
+    if (caps & (DDSCAPS_SYSTEMMEMORY | DDSCAPS_NONLOCALVIDMEM | DDSCAPS_TEXTURE
+                | DDSCAPS_ZBUFFER | DDSCAPS_OVERLAY | DDSCAPS_EXECUTEBUFFER))
+        return 0;
+    if (l->dwFlags & DDRAWISURF_HASPIXELFORMAT) {
+        const DDPIXELFORMAT *pf = &g->ddpfSurface;
+        if ((pf->dwFlags & (DDPF_RGB | DDPF_FOURCC | DDPF_ZBUFFER | DDPF_PALETTEINDEXED8))
+            != DDPF_RGB || pf->dwRGBBitCount != 16)
+            return 0;
+    } else if (!dd || dd->vmiData.ddpfDisplay.dwRGBBitCount != 16) {
+        return 0;
+    }
+    off = (DWORD)g->fpVidMem - g_fb;
+    pitch = g->lPitch;
+    if (off >= FB_SIZE || (off & 15) || pitch <= 0 || (pitch & 15) || pitch > 0x3FF0)
+        return 0;
+    *reg = off >> 4 | (DWORD)pitch >> 4 << 22;
+    return 1;
+}
+
+static int rect_ok(const RECTL *r, DWORD *w, DWORD *h)
+{
+    if (r->left < 0 || r->top < 0 || r->right <= r->left || r->bottom <= r->top
+        || r->right > 0x7FFF || r->bottom > 0x7FFF)
+        return 0;
+    *w = (DWORD)(r->right - r->left);
+    *h = (DWORD)(r->bottom - r->top);
+    return 1;
+}
+
+static DWORD vid(LPDDRAWI_DDRAWSURFACE_LCL l)
+{
+    return (DWORD)l->lpGbl->fpVidMem;
+}
+
+/* Nakładka albo FourCC (m.in. powierzchnie kompensacji ruchu): zostają w oryginale. */
+static int special(LPDDRAWI_DDRAWSURFACE_LCL l)
+{
+    return (l->ddsCaps.dwCaps & DDSCAPS_OVERLAY)
+        || ((l->dwFlags & DDRAWISURF_HASPIXELFORMAT)
+            && (l->lpGbl->ddpfSurface.dwFlags & DDPF_FOURCC));
+}
+
+/* Powierzchnia z łańcucha Flip albo ekran: jej dostęp może zależeć od oczekującego Flipa. */
+static int flippable(LPDDRAWI_DDRAWSURFACE_LCL l)
+{
+    return (l->ddsCaps.dwCaps & (DDSCAPS_FLIP | DDSCAPS_PRIMARYSURFACE | DDSCAPS_FRONTBUFFER
+                                 | DDSCAPS_BACKBUFFER)) != 0;
+}
+
+/* ---------- N1a: Blt, Lock, GetBltStatus ---------- */
+
+#define BLT_FILL_FLAGS (DDBLT_COLORFILL | DDBLT_WAIT | DDBLT_ASYNC)
+#define BLT_COPY_FLAGS (DDBLT_ROP | DDBLT_WAIT | DDBLT_ASYNC)
+
+static DWORD impl_blt(void *data, CB1 orig)
+{
+    DDHAL_BLTDATA *b = data;
+    DWORD f = b->dwFlags, dst, src = 0, w, h, sw, sh;
+    int fill;
+
+    if (g_contexts || b->IsClipped)
+        return call_orig(orig, data);
+    if (g56() & (F56_BACKGROUND | F56_VGA_DOS)) {
+        b->ddRVal = DD_OK;                  /* jak oryginał: bez dostępu do układu nic nie robi */
+        return DDHAL_DRIVER_HANDLED;
+    }
+    if (!surf_reg(b->lpDD, b->lpDDDestSurface, &dst) || !rect_ok(&b->rDest, &w, &h))
+        return call_orig(orig, data);
+    if ((f & DDBLT_COLORFILL) && !(f & ~BLT_FILL_FLAGS)) {
+        fill = 1;
+    } else if ((f & DDBLT_ROP) && !(f & ~BLT_COPY_FLAGS) && b->bltFX.dwROP == SRCCOPY_ROP
+               && surf_reg(b->lpDD, b->lpDDSrcSurface, &src) && rect_ok(&b->rSrc, &sw, &sh)
+               && sw == w && sh == h) {
+        fill = 0;
+    } else {
+        return call_orig(orig, data);
+    }
+    if (eng_ready())
+        return call_orig(orig, data);       /* silnik nie wrócił do bezczynności */
+    eng_enter();
+    wr(R_DST, dst);
+    wr(R_DSTXY, (DWORD)b->rDest.left << 16 | (DWORD)b->rDest.top);
+    wr(R_SIZE, w << 16 | h);
+    if (fill) {
+        wr(R_FG, b->bltFX.dwFillColor & 0xFFFF);
+        wr(R_BG, 0xFFFF);
+        wr(R_FLAGS, 0x4000);
+        wr(R_CMD, 0xF0000000u | g_extra | 1u << 8 | 2u);    /* ROP 0xF0, 16 bpp, wypełnienie */
+    } else {
+        wr(R_SRC, src);
+        wr(R_SRCXY, (DWORD)b->rSrc.left << 16 | (DWORD)b->rSrc.top);
+        wr(R_FLAGS, 4);
+        wr(R_CMD, 0xCC000000u | g_extra | 1u << 8 | 1u);    /* ROP 0xCC, 16 bpp, kopia */
+    }
+    eng_leave();
+    g_busy_dst = vid(b->lpDDDestSurface);
+    g_busy_src = fill ? 0 : vid(b->lpDDSrcSurface);
+    g_pending = 1;
+    b->ddRVal = DD_OK;
+    return DDHAL_DRIVER_HANDLED;
+}
+
+/* Czy nasza operacja może jeszcze dotyczyć powierzchni; przy okazji gasi g_pending, gdy
+ * silnik skończył. */
+static int busy_with(DWORD v)
+{
+    if (!g_pending)
+        return 0;
+    if (rd(R_ENGINE) & ENG_2D_IDLE) {
+        g_pending = 0;
+        return 0;
+    }
+    return v == g_busy_dst || v == g_busy_src;
+}
+
+/* Lock czeka tylko na to, co dotyczy blokowanej powierzchni: naszą operację na niej albo
+ * oczekujący Flip (oryginał poza D3D przełącza ekran zapisem MMIO, więc 0x2120 bit 2 jest
+ * dokładny). Adres liczy DirectDraw, jak przy oryginale („nie obsłużone”). */
+static DWORD impl_lock(void *data, CB1 orig)
+{
+    DDHAL_LOCKDATA *l = data;
+    DWORD f;
+
+    if (g_contexts || !l->lpDDSurface)
+        return call_orig(orig, data);
+    f = g56();
+    if (f & F56_BACKGROUND) {
+        l->ddRVal = DDERR_SURFACELOST;
+        return DDHAL_DRIVER_HANDLED;
+    }
+    if (f & F56_VGA_DOS) {
+        l->ddRVal = DDERR_WASSTILLDRAWING;
+        return DDHAL_DRIVER_HANDLED;
+    }
+    if (special(l->lpDDSurface))
+        return call_orig(orig, data);
+    if (flippable(l->lpDDSurface) && !(rd(R_STATUS) & ST_FLIP_DONE))
+        eng_wait(R_STATUS, ST_FLIP_DONE, ST_FLIP_DONE, 50);
+    if (busy_with(vid(l->lpDDSurface)))
+        new_quiesce();
+    return DDHAL_DRIVER_NOTHANDLED;
+}
+
+/* Unlock oryginału obsługuje tylko powierzchnie FourCC kompensacji ruchu i zeruje bajt
+ * G+0x88; układu nie dotyka, więc dla zwykłych powierzchni nie czekamy przed nim na naszą
+ * operację (inaczej Unlock powierzchni B czekałby na blit do A). */
+static DWORD impl_unlock(void *data, CB1 orig)
+{
+    DDHAL_UNLOCKDATA *u = data;
+
+    if (g_contexts || !u->lpDDSurface || special(u->lpDDSurface))
+        return call_orig(orig, data);
+    return orig(data);
+}
+
+/* Układ danych GetBltStatus wg DDK (nagłówek Wine nie ma pełnej struktury). */
+typedef struct GETBLTSTATUS {
+    LPDDRAWI_DIRECTDRAW_GBL lpDD;
+    LPDDRAWI_DDRAWSURFACE_LCL lpDDSurface;
+    DWORD dwFlags;
+    HRESULT ddRVal;
+} GETBLTSTATUS;
+
+static DWORD impl_get_blt_status(void *data, CB1 orig)
+{
+    GETBLTSTATUS *s = data;
+
+    if (g_contexts || !s->lpDDSurface)
+        return call_orig(orig, data);
+    s->ddRVal = DD_OK;
+    if (s->dwFlags & DDGBS_ISBLTDONE) {
+        if (busy_with(vid(s->lpDDSurface)))
+            s->ddRVal = DDERR_WASSTILLDRAWING;
+    } else if (flippable(s->lpDDSurface) && !(rd(R_STATUS) & ST_FLIP_DONE)) {
+        s->ddRVal = DDERR_WASSTILLDRAWING;  /* DDGBS_CANBLT przy oczekującym Flipie */
+    }
+    return DDHAL_DRIVER_HANDLED;
 }
 
 /* ---------- tablica podmian ---------- */
@@ -136,6 +402,11 @@ static const struct {
 } k_impl[] = {
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextCreate)), 0, impl_context_create },
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextDestroy)), 0, impl_context_destroy },
+    { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Blt)), NEW_BLT, impl_blt },
+    { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Lock)), NEW_LOCK, impl_lock },
+    { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Unlock)), NEW_LOCK, impl_unlock },
+    { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, GetBltStatus)), NEW_STATUS,
+      impl_get_blt_status },
 };
 
 IMPL new_impl_for(DWORD id)
@@ -201,15 +472,23 @@ static DWORD read_groups(void)
 
 int new_init(HMODULE original, BYTE *g)
 {
-    if (g_G)
-        return 0;                           /* drugi DriverInit (np. po zmianie trybu) */
-    if (!original_known(original) || !g)
-        return -1;
-    g_mmio = *(volatile BYTE **)(g + G_MMIO);
-    if (!g_mmio)
-        return -2;
-    g_cyc_ms = calibrate();
-    g_groups = read_groups();
-    g_G = g;
+    if (!g_G) {
+        DWORD x;
+        if (!original_known(original) || !g)
+            return -1;
+        g_mmio = *(volatile BYTE **)(g + G_MMIO);
+        g_fb = *(DWORD *)(g + G_FB);
+        if (!g_mmio || !g_fb)
+            return -2;
+        x = *(DWORD *)(g + G_FLAGS5E);
+        g_extra = (x & 4 ? 0x20000u : 0) | (x & 0x10 ? 0 : 0x10000u);
+        g_cmdlist_ok = !(*(DWORD *)(g + G_FLAGS56) & F56_NO_CMDLIST);
+        g_cyc_ms = calibrate();
+        g_groups = read_groups();
+        g_G = g;
+    }
+    /* Po każdym DriverInit (pierścień oryginału jest wtedy pusty): poza D3D oryginał na MMIO. */
+    if (!g_contexts)
+        orig_mmio(1);
     return 0;
 }

@@ -167,7 +167,12 @@ static DWORD slot_call(unsigned i, void *data)
     if (regs)
         regs_event(s->id, 0);
     t0 = rdtsc();
-    r = s->impl ? s->impl(data, s->fn) : s->fn(data);
+    if (s->impl) {
+        r = s->impl(data, s->fn);
+    } else {
+        new_before_orig();
+        r = s->fn(data);
+    }
     dt = rdtsc() - t0;
     if (regs)
         regs_event(s->id, 1);

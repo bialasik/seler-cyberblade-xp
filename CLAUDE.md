@@ -123,8 +123,10 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    statusy), N2 własny pierścień list, N3 własny Direct3D. Oryginalne `.drv` i VxD
    zostają bez zmian. N0 zrobione i sprawdzone na Tecrze; `ENGTEST` odpowiedział na
    pytania N1 (0x2800 bit 31 = silnik 2D bezczynny, kierunek kopii automatyczny, blity
-   1×1 zbędne bez D3D, 0x2120 bit 2 = zmiana początku obrazu przyjęta). Następne: N1a
-   (Blt, Lock, GetBltStatus) z oryginałem przełączanym poza D3D na MMIO bitem 18 G+0x56.
+   1×1 zbędne bez D3D, 0x2120 bit 2 = zmiana początku obrazu przyjęta). N1a (Blt, Lock,
+   GetBltStatus; oryginał poza D3D na MMIO bitem 18 G+0x56) zrobione: Lock 1,9 µs zamiast
+   17 µs, praca CPU chowa się za blitem, D3D bez zmian. Następne: N1b (Flip, GetFlipStatus,
+   pełnoekranowy test 2D, NOVSYNC przez CR51 bit 2).
 5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom
    dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

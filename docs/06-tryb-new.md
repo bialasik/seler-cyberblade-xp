@@ -116,6 +116,8 @@ Stan (12.12.2026): zrobione (`hal/newhal.c`), na Tecrze te same czasy co orygina
 - Flip zapisuje 0x216C i zapamiętuje oczekiwanie. GetFlipStatus i Lock powierzchni objętej Flipem patrzą na 0x2120 bit 2.
 - NOVSYNC: oryginał przełącza bit 2 rejestru CRTC 0x51 (indeks 0x3D4, dane 0x3D5, przez lustro portów VGA w MMIO albo przez porty; pewne co do kodu). Działanie tego bitu do sprawdzenia w `ENGTEST`.
 
+**Stan N1a (12.12.2026):** zrobione i sprawdzone na Tecrze (`docs/05`): Lock 1,9 µs zamiast 17 µs, praca CPU między blitami chowa się za pracą układu (316 → 157 µs w teście 6), obraz bez błędów, `D3DBENCH` bez zmian i ze zrzutami identycznymi z oryginałem. Unlock oryginału wołamy bez czekania na naszą operację, bo układu nie dotyka (obsługuje tylko powierzchnie FourCC kompensacji ruchu).
+
 **Kolejność w etapie:** N1a to Blt, Lock i GetBltStatus, sprawdzane `DDTEST`, z Flipem nadal w oryginale. Lock sprawdza wtedy oczekujący Flip oryginału po 0x2120 bit 2, co przy oryginale w trybie MMIO jest dokładne. N1b to Flip i GetFlipStatus z pełnoekranowym testem 2D.
 
 **Pytania tego etapu i odpowiedzi z `ENGTEST`** (12.12.2026, szczegóły w `docs/05`):

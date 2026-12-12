@@ -16,7 +16,7 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 | `TAGENT.EXE` | Tecra, `C:\TRIDTEST\`, źródła w `tools/tecra/agent/` | C, MinGW, Win32 i Winsock 1.1, bez CRT. Startuje z systemem, łączy się z Makiem i wykonuje zadania: wyślij plik, pobierz plik, uruchom program z limitem czasu, ustaw tryb HAL-a, podmień plik przy starcie, restart. Tworzy pamięć współdzieloną z licznikami i pierścieniem zdarzeń (`tools/tecra/tridev.h`); `STATS` oddaje liczniki pośrednika, `HALEVENTS` włącza zdarzenia z każdego callbacku |
 | `fakeagent.py` | Mac, `tools/tecra/` | atrapa agenta w Pythonie do sprawdzania `tecractl.py` bez laptopa |
 | HAL | `hal/` | przy pierwszym `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; w trybie `measure` liczy czas callbacków oryginału w pamięci współdzielonej, którą czyta agent |
-| `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus` na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
+| `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus`, blit z pracą CPU w tle, blit do jednej powierzchni z Lock drugiej i sprawdzenie poprawności odczytem, na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
 | `D3DBENCH.EXE` | Tecra, źródła w `tools/tecra/bench/` | test Direct3D 7: osiem scen (Clear, wypełnianie, trójkąty z pamięci aplikacji, indeksowane i z bufora wierzchołków, Lock tekstury w środku klatki, zmiany tekstur), pełny ekran 640×480×16 z Flip albo okno; czasy do pliku, znacznik przed każdym testem, opcjonalnie zrzuty klatek do BMP. Opcje opisuje nagłówek `d3dbench.c`. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
 | `ENGTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | eksperymenty z silnikiem 2D przez MMIO (pytania etapu N1 z `docs/06`): odczyt rejestrów, przebieg bitów stanu w trakcie wypełnienia, kopia z nakładaniem, blity bez dodatkowych 1×1, druga operacja po bicie 31, zapis 0x216C. Adresy MMIO i framebuffera bierze z pamięci współdzielonej pośrednika (tryb `measure` albo `new`). Każdy test idzie pod blokadą powierzchni ekranu (Win16Mutex), żeby GDI nie programowało silnika w tym samym czasie |
 
@@ -205,6 +205,25 @@ Wartość usunięta po pomiarach (`C:\TRIDTEST\VBOFF.REG`), Tecra wróciła do u
 | e, zapis 0x216C = 0x06000000 | 0x2120 bit 2 gaśnie od razu i wraca po 5,9 ms, czyli przy najbliższym odświeżeniu. Bit 2 = brak oczekującej zmiany początku obrazu (pewne) |
 
 Testu `f` (druga operacja bez żadnego czekania) nie uruchamiałem: mógłby zawiesić układ, a model z jedną operacją w locie (czekanie na bit 31 przed zapisem następnej) wystarcza do etapu N1.
+
+## Tryb `new`, etap N1a: Blt, Lock, GetBltStatus (12.12.2026)
+
+Nasz kod robi wypełnienie i kopię SRCCOPY w 16 bpp przez MMIO i wraca bez czekania na koniec operacji. Lock czeka tylko na operację na tej samej powierzchni albo na oczekujący Flip. Poza D3D oryginał jest przełączony na MMIO bitem 18 G+0x56 (`docs/06`). `DDTEST` dostał trzy testy: 6 (wypełnienie i 150 µs pracy CPU), 7 (wypełnienie A i Lock B) i 8 (poprawność wypełnienia i kopii sprawdzona odczytem).
+
+| Test `DDTEST` | oryginał | N1a |
+| --- | --- | --- |
+| Blt wypełnienie 256×256 | 161,7 µs | 152,4 µs |
+| Blt kopia 256×256 | 497,1 µs | 485,3 µs |
+| Lock+Unlock | 16,9 µs | 1,9 µs |
+| Blt wypełnienie + Lock | 179,6 µs | 154,9 µs |
+| GetBltStatus | 0,6 µs | 0,5 µs |
+| Blt wypełnienie + CPU 150 µs | 316,0 µs | 157,2 µs |
+| Blt do A + Lock B | 179,4 µs | 151,2 µs |
+| poprawność (8) | 0 złych pikseli | 0 złych pikseli |
+
+- Praca CPU chowa się w całości za pracą układu (test 6: 157 µs zamiast 162 + 150). Lock powierzchni, na której układ nie pracuje, kosztuje 1,9 µs zamiast 17 µs. W ciasnej pętli samych blitów zysk to tylko 2–6 %, bo ogranicza ją układ; bierze się z braku blitów 1×1 i krótszej obsługi.
+- `D3DBENCH` po N1a (oryginał przy D3D, przełączanie bitu 18 przy ContextCreate i ContextDestroy) działa w pełnym ekranie i w oknie z czasami oryginału, a zrzuty wszystkich ośmiu testów są identyczne co do bajtu ze zrzutami oryginału. `DDTEST` uruchomiony po `D3DBENCH` znowu ma wyniki N1a, więc oryginał wraca na MMIO po ostatnim ContextDestroy.
+- `stats` w trakcie `DDTEST`: Blt średnio 202 µs w callbacku, bo w ciasnej pętli każdy Blt czeka na poprzednią operację; Lock średnio 50,7 µs (Lock powierzchni w pracy czeka na koniec blitu).
 
 ## Zmiana sterownika
 
