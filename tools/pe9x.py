@@ -8,6 +8,9 @@
                         do niej loader (GNU ld robi .idata tylko do odczytu, oryginał ma RW)
   pe9x.py check PLIK    sprawdza wymagania Win98 (wzór: oryginał, docs/04-budowanie-win98.md);
                         kod wyjścia 1, gdy coś się nie zgadza
+  pe9x.py fixup-exe PLIK  dla zwykłego programu: tylko prawo zapisu dla sekcji z IAT
+  pe9x.py check-exe PLIK  to samo co check dla zwykłego programu Win98 (agent, programy testowe):
+                        bez wymagań HAL-a (wspólny obszar, SHARED, eksport DriverInit)
 
 Uruchamiać przez python3 -I. Bez zależności poza biblioteką standardową.
 """
@@ -22,6 +25,8 @@ SCN_WRITE = 0x80000000
 # oznaczałyby zależność od CRT, której nie chcemy.
 ALLOWED_DLLS = {"kernel32.dll", "user32.dll", "advapi32.dll", "gdi32.dll", "ddraw.dll", "winmm.dll"}
 REQUIRED_EXPORTS = {"DriverInit"}
+# Programy testowe i agent mogą dodatkowo korzystać z Winsocka 1.1 i GDI.
+ALLOWED_DLLS_EXE = ALLOWED_DLLS | {"wsock32.dll"}
 
 
 class PE:
@@ -111,23 +116,26 @@ class PE:
         return self.section_of(va) if size else None
 
 
-def cmd_fixup(path):
+def cmd_fixup(path, exe=False):
     data = bytearray(open(path, "rb").read())
     pe = PE(bytes(data))
     iat = pe.iat_section()
     for s in pe.sections:
         if s["chars"] & SCN_DISCARDABLE:
             continue
-        chars = s["chars"] | SCN_SHARED | (SCN_WRITE if s is iat else 0)
+        chars = s["chars"] | (0 if exe else SCN_SHARED) | (SCN_WRITE if s is iat else 0)
         struct.pack_into("<I", data, s["hdr"] + 36, chars)
     open(path, "wb").write(data)
-    print("%s: sekcje współdzielone: %s; IAT zapisywalna w %s" % (
-        path, " ".join(s["name"] for s in pe.sections if not s["chars"] & SCN_DISCARDABLE),
-        iat["name"] if iat else "-"))
+    if exe:
+        print("%s: IAT zapisywalna w %s" % (path, iat["name"] if iat else "-"))
+    else:
+        print("%s: sekcje współdzielone: %s; IAT zapisywalna w %s" % (
+            path, " ".join(s["name"] for s in pe.sections if not s["chars"] & SCN_DISCARDABLE),
+            iat["name"] if iat else "-"))
     return 0
 
 
-def cmd_check(path):
+def cmd_check(path, exe=False):
     pe = PE(open(path, "rb").read())
     errors = []
 
@@ -136,27 +144,33 @@ def cmd_check(path):
             errors.append(msg)
 
     need(pe.machine == 0x14C, "maszyna %#x zamiast i386 (0x14c)" % pe.machine)
-    need(pe.chars & 0x2000, "brak flagi DLL w nagłówku")
+    if exe:
+        need(not pe.chars & 0x2000, "flaga DLL w nagłówku programu")
+    else:
+        need(pe.chars & 0x2000, "brak flagi DLL w nagłówku")
     need(pe.osver[0] <= 4, "wersja systemu %d.%d: Win98 wymaga <= 4.x" % pe.osver)
     need(pe.subver[0] == 4, "wersja podsystemu %d.%d: Win98 wymaga 4.x" % pe.subver)
     need(pe.subsystem in (2, 3), "podsystem %d (oczekiwany GUI 2 albo konsola 3)" % pe.subsystem)
-    need(0x80000000 <= pe.base and pe.base + pe.size_image <= 0xC0000000,
-         "baza %#x+%#x poza wspólnym obszarem 0x80000000-0xBFFFFFFF" % (pe.base, pe.size_image))
+    if not exe:
+        need(0x80000000 <= pe.base and pe.base + pe.size_image <= 0xC0000000,
+             "baza %#x+%#x poza wspólnym obszarem 0x80000000-0xBFFFFFFF" % (pe.base, pe.size_image))
     need(pe.salign == 0x1000, "wyrównanie sekcji %#x (oczekiwane 0x1000)" % pe.salign)
     need(pe.falign >= 0x200, "wyrównanie w pliku %#x (Win9x: co najmniej 0x200)" % pe.falign)
-    need(pe.dir(5)[1] > 0, "brak relokacji (.reloc)")
+    if not exe:
+        need(pe.dir(5)[1] > 0, "brak relokacji (.reloc)")
     need(pe.dir(9)[1] == 0, "katalog TLS: Win9x nie obsługuje statycznego TLS w ładowanych DLL")
     iat = pe.iat_section()
     need(iat is None or iat["chars"] & SCN_WRITE, "sekcja z IAT (%s) bez prawa zapisu" % (iat or {}).get("name"))
     for s in pe.sections:
-        if not s["chars"] & SCN_DISCARDABLE:
+        if not s["chars"] & SCN_DISCARDABLE and not exe:
             need(s["chars"] & SCN_SHARED, "sekcja %s bez flagi SHARED" % s["name"])
         need(s["rsize"] % pe.falign == 0, "sekcja %s: rozmiar w pliku niewyrównany" % s["name"])
+    allowed = ALLOWED_DLLS_EXE if exe else ALLOWED_DLLS
     imps = pe.imports()
     for dll in imps:
-        need(dll.lower() in ALLOWED_DLLS, "import z %s (dozwolone: %s)" % (dll, ", ".join(sorted(ALLOWED_DLLS))))
+        need(dll.lower() in allowed, "import z %s (dozwolone: %s)" % (dll, ", ".join(sorted(allowed))))
     exps = set(pe.exports())
-    for name in REQUIRED_EXPORTS:
+    for name in ([] if exe else REQUIRED_EXPORTS):
         need(name in exps, "brak eksportu %s" % name)
 
     print("%s: baza %#x, rozmiar %#x, system %d.%d, podsystem %d %d.%d" %
@@ -175,10 +189,12 @@ def cmd_check(path):
 
 
 def main(argv):
-    if len(argv) != 3 or argv[1] not in ("fixup", "check"):
+    if len(argv) != 3 or argv[1] not in ("fixup", "fixup-exe", "check", "check-exe"):
         print(__doc__)
         return 2
-    return cmd_fixup(argv[2]) if argv[1] == "fixup" else cmd_check(argv[2])
+    if argv[1].startswith("fixup"):
+        return cmd_fixup(argv[2], exe=argv[1] == "fixup-exe")
+    return cmd_check(argv[2], exe=argv[1] == "check-exe")
 
 
 if __name__ == "__main__":

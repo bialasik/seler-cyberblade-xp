@@ -8,3 +8,4 @@ __pycache__/
 
 # Wyniki budowania
 hal/build/
+tools/tecra/agent/build/

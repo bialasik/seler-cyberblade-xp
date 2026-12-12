@@ -12,8 +12,9 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 
 | Element | Gdzie | Rola |
 | --- | --- | --- |
-| `tecractl.py` | Mac, `tools/tecra/` | Python, tylko biblioteka standardowa. Serwer TCP dla agenta, kolejka zadań, odbiór zdarzeń po UDP, zapis wyników do `work/results/` |
-| `tecra-agent.exe` | Tecra, `C:\TRIDTEST\` | C, MinGW, Win32 i Winsock 1.1. Startuje z systemem, łączy się z Makiem i wykonuje zadania: wyślij plik, pobierz plik, uruchom program z limitem czasu, ustaw tryb HAL-a, restart |
+| `tecractl.py` | Mac, `tools/tecra/` | Python, tylko biblioteka standardowa. Każde wywołanie otwiera port TCP, czeka na agenta i wykonuje polecenie; `watch` odbiera puls i zdarzenia po UDP i zapisuje je do `work/results/`. Protokół opisuje nagłówek skryptu |
+| `TAGENT.EXE` | Tecra, `C:\TRIDTEST\`, źródła w `tools/tecra/agent/` | C, MinGW, Win32 i Winsock 1.1, bez CRT. Startuje z systemem, łączy się z Makiem i wykonuje zadania: wyślij plik, pobierz plik, uruchom program z limitem czasu, ustaw tryb HAL-a, podmień plik przy starcie, restart. Tworzy pierścień zdarzeń (`tools/tecra/tridev.h`) |
+| `fakeagent.py` | Mac, `tools/tecra/` | atrapa agenta w Pythonie do sprawdzania `tecractl.py` bez laptopa |
 | HAL | `hal/` | w `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; zapisuje zdarzenia do bufora w pamięci współdzielonej, który czyta agent |
 | `d3dbench.exe` | Tecra, źródła w `tests/` | własny program testowy pod DirectX 7: sceny, czasy, zrzuty ekranu. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
 
@@ -58,7 +59,7 @@ Na wypadek gorszej awarii zostaje menu startowe Windows 98 (F8): tryb awaryjny z
 
 ## Pomiary
 
-- **Zegar.** Licznik cykli (RDTSC), kalibrowany na początku każdego przebiegu względem `QueryPerformanceCounter`.
+- **Zegar.** Licznik cykli (RDTSC), kalibrowany na początku każdego przebiegu względem `QueryPerformanceCounter`, ale na zajętym procesorze. Na Tecrze licznik cykli stoi, gdy bezczynny procesor śpi: w czasie `Sleep(500)` przybyło go 3,76 mln, czyli procesor pracował poniżej 1% czasu (zmierzone). Czas całych testów i wszystkiego, co czeka na układ, mierzymy więc zegarem `QueryPerformanceCounter`. Licznik cykli tylko w krótkich odcinkach, w których procesor na pewno pracuje (np. koszt callbacku bez czekania).
 - **SpeedStep.** Pentium III-M zmienia częstotliwość, a licznik cykli razem z nią. Testy robimy na zasilaczu, z procesorem ustawionym na stałą pełną szybkość w narzędziach Toshiby. Agent zapisuje zmierzoną częstotliwość w każdym wyniku, a Mac odrzuca przebiegi, w których się zmieniła.
 - **Cisza w tle.** Wyłączone wygaszacz, usypianie (APM), Harmonogram zadań i programy w zasobniku.
 - **Powtórzenia.** Każdy pomiar 5 razy; Mac liczy medianę i rozrzut. Każdy wynik ma hash DLL-a, commit gita, tryb HAL-a i ustawienia z rejestru.
@@ -80,7 +81,14 @@ Na wypadek gorszej awarii zostaje menu startowe Windows 98 (F8): tryb awaryjny z
 
 Program testowy robi zrzut każdej sceny do BMP przez GDI (BitBlt z kontekstu ekranu), czyli niezależnie od Lock w HAL-u, i wysyła go na Maca. Wzorcem jest zrzut z oryginału. Mac porównuje piksele z tolerancją i zapisuje obraz różnic.
 
-## Pierwsza sesja: co rozstrzygnąć
+## Pierwsza sesja: wyniki (12.12.2026)
+
+- Agent działa na Windows 98 SE 4.10.2222 A (Tecra: 128 MB RAM, 2 GB wolnego na C:). Polecenia, przesyłanie plików, podmiana przez `WININIT.INI`, restart i autostart z `HKLM\...\Run` działają (pewne).
+- Po starcie nic nie ma załadowanego HAL-a i nie działa `DDHELP.EXE`, więc agent zdąży ustawić tryb HAL-a przed pierwszym użyciem DirectDraw (pewne dla tego startu).
+- Restart z DHCP: 160 s, z czego około 2 minuty to czekanie na dzierżawę. Stąd stały adres w przygotowaniu.
+- Licznik cykli stoi w bezczynności (sekcja „Pomiary”).
+
+## Pierwsza sesja: co jeszcze rozstrzygnąć
 
 Wszystko to pokażą logi pośrednika i agenta:
 
@@ -93,12 +101,12 @@ Wszystko to pokażą logi pośrednika i agenta:
 ## Przygotowanie Tecry (jednorazowo, ręcznie)
 
 1. **Kopia zapasowa.** Najlepiej obraz całego dysku. Minimum to kopia `C:\WINDOWS\SYSTEM\TRID9910.*` i rejestru (`scanreg /backup`).
-2. **Sieć.** Sterownik karty sieciowej, TCP/IP, stały adres albo rezerwacja w DHCP. Mac też potrzebuje stałego adresu.
+2. **Sieć.** Sterownik karty sieciowej, TCP/IP i **stały adres** wpisany w Windows (nie z DHCP), poza pulą DHCP routera albo z rezerwacją na routerze. Z DHCP Tecra dostaje dzierżawę około 2 minuty po starcie, więc restart trwał 160 s (zmierzone). Mac też potrzebuje stałego adresu.
 3. **Logowanie bez okna.** „Logowanie do Windows” jako podstawowe, z pustym hasłem, albo automatyczne logowanie przez TweakUI.
 4. **`MSDOS.SYS`.** Najpierw `attrib -r -s -h C:\MSDOS.SYS`, potem w sekcji `[Options]` wpisy `AutoScan=0`, `BootDelay=0` i `Logo=0`.
 5. **Energia.** Zasilacz, procesor na stałej pełnej szybkości, wyłączone wygaszacz i usypianie.
 6. **Zanotować** wersję DirectX (dxdiag), rozdzielczość panelu i ilość wolnego miejsca na dysku.
-7. **Pierwsze wgranie agenta.** Na Macu `tecractl.py serve-agent` wystawia sam plik agenta przez HTTP. Na Tecrze Internet Explorer pobiera `http://<adres Maca>:8000/tecra-agent.exe` do `C:\TRIDTEST\`, a uruchomienie z `--install` dopisuje agenta do autostartu. Dalej wszystko idzie zdalnie.
+7. **Pierwsze wgranie agenta.** Na Macu `tecractl.py init --mac-ip <adres Maca> --agent-ip <adres Tecry>`, potem `tecractl.py serve-agent`. Skrypt wpisuje adres Maca i token do pliku agenta i wystawia go przez HTTP. Na Tecrze w Internet Explorerze otworzyć `http://<adres Maca>:8000/`, zapisać `TAGENT.EXE` i uruchomić go dwukrotnym kliknięciem. Agent skopiuje się do `C:\TRIDTEST`, zapisze `AGENT.INI`, doda się do autostartu (`HKLM\...\Run`, wartość `TridAgent`) i od razu połączy z Makiem. `TAGENT.EXE --uninstall` usuwa go z autostartu. Dalej wszystko idzie zdalnie: `tecractl.py info`, potem raz `tecractl.py setup-orig`.
 8. **Zapora macOS.** Trzeba zezwolić Pythonowi na połączenia przychodzące na porcie agenta (TCP) i porcie zdarzeń (UDP).
 
 ## Bezpieczeństwo
@@ -108,7 +116,7 @@ Wszystko to pokażą logi pośrednika i agenta:
 
 ## Kolejność prac
 
-1. **Agent i `tecractl.py`.** Większość da się sprawdzić bez Tecry, w maszynie „p2 400” w 86Box z Windows 98, jeśli ma kartę sieciową z siecią SLiRP (wtedy Mac jest pod 10.0.2.2; do sprawdzenia w jej konfiguracji).
+1. **Agent i `tecractl.py`** (zrobione: `tools/tecra/`; skrypt sprawdzony z atrapą, agent jeszcze nie na prawdziwym Windows 98). Agenta można sprawdzić bez Tecry w maszynie „p2 400” w 86Box: ma kartę RTL8139C+ z siecią SLiRP, więc Mac jest dla niej pod 10.0.2.2, a jej połączenia przychodzą z 127.0.0.1. Osobna konfiguracja: `TECRA_CONF=work/tecra-vm.ini tecractl.py init --mac-ip 10.0.2.2`, potem `serve-agent` i instalacja jak na Tecrze (do sprawdzenia, czy Windows w tej maszynie ma sterownik karty sieciowej).
 2. **Pośrednik.** Tryby, pierścień zdarzeń w pamięci współdzielonej, pomiar callbacków.
 3. **`d3dbench`.** Kilka scen, czasy, zrzuty. Logikę też sprawdzimy w 86Box (Voodoo3), wydajność już tylko na Tecrze.
 4. **Pierwsza sesja na Tecrze.** Przygotowanie z listy wyżej, odpowiedzi na pytania z poprzedniej sekcji, pomiary bazowe oryginału.
