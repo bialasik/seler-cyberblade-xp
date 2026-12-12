@@ -15,6 +15,11 @@
  *   h  to samo przy zgaszonym i zapalonym bicie 2 rejestru CRTC 0x51 (NOVSYNC u oryginału);
  *      CR51 wraca potem do stanu zastanego
  *   f  druga operacja bez żadnego czekania (ryzyko zawieszenia; tylko jawnie)
+ *   q  kolejka zapisów w pamięci karty, jak „Command List Control Unit” z datasheetu
+ *      CyberBlade i1 (VT8601A): .drv włącza ją bez DirectDraw (0x2F00 adres/16, 0x2F04
+ *      rozmiar/16 - 1, 0x2F08, bit 22 rejestru 0x2C04, GR2A bit 0), z DirectDraw wyłącza.
+ *      Test włącza ją na chwilę, zleca operacje bez czekania i sprawdza wynik odczytem;
+ *      potem przywraca zastane 0x2C04 i GR2A. Tylko jawnie
  *
  * Adresy MMIO, framebuffera i G bierze z pamięci współdzielonej pośrednika HAL-a
  * (tryb measure albo new), więc wymaga naszego trid9910.dll. Działa w oknie, na dwóch
@@ -431,6 +436,237 @@ static void test_e(void)
 
 /* ---------- przygotowanie ---------- */
 
+/* ---------- q: kolejka zapisów w pamięci karty ---------- */
+
+#define R_3DEN  0x2C04                    /* bit 22: kolejka w pamięci karty (tak robi .drv) */
+#define Q_EN    0x00400000u
+#define R_QADDR 0x2F00                    /* adres obszaru / 16 */
+#define R_QSIZE 0x2F04                    /* rozmiar / 16 - 1 */
+#define R_QCFG  0x2F08
+#define Q_SIZE  0x40000u                  /* 256 KB, jak w .drv */
+
+static BYTE gr_rd(BYTE idx)
+{
+    BYTE v;
+    if (g_crtc_mmio) {
+        *(volatile BYTE *)(M + 0x3CE) = idx;
+        return *(volatile BYTE *)(M + 0x3CF);
+    }
+    __asm__ __volatile__("outb %0, %1" : : "a"(idx), "Nd"((WORD)0x3CE));
+    __asm__ __volatile__("inb %1, %0" : "=a"(v) : "Nd"((WORD)0x3CF));
+    return v;
+}
+
+static void gr_wr(BYTE idx, BYTE v)
+{
+    if (g_crtc_mmio) {
+        *(volatile BYTE *)(M + 0x3CE) = idx;
+        *(volatile BYTE *)(M + 0x3CF) = v;
+        return;
+    }
+    __asm__ __volatile__("outb %0, %1" : : "a"(idx), "Nd"((WORD)0x3CE));
+    __asm__ __volatile__("outb %0, %1" : : "a"(v), "Nd"((WORD)0x3CF));
+}
+
+/* Czekanie jak w .drv: na czas odpytywania gasi GR2A bit 0, potem przywraca. Zwraca
+ * mikrosekundy od t0 do bezczynności; przebieg rejestrów w g_tl, gdy tl. */
+static DWORD wait_idle_q(unsigned long long t0, int tl)
+{
+    BYTE gr = gr_rd(0x2A);
+    DWORD us;
+
+    if (gr & 1)
+        gr_wr(0x2A, (BYTE)(gr & ~1));
+    if (tl)
+        timeline(t0, 100000, 20);
+    if (wait_idle())
+        us = 0xFFFFFFFF;
+    else
+        us = (DWORD)((rdtsc() - t0) / g_cyc_us);
+    if (gr & 1)
+        gr_wr(0x2A, gr);
+    return us;
+}
+
+static DWORD g_q_c04, g_q_a, g_q_s, g_q_c, g_q_area, g_q_c04_on, g_q_a_after;
+static BYTE g_q_gr2a;
+static int g_q_state;                     /* 1 rejestry nie jak w .drv, 2 nakładanie, 3 zrobiony */
+static DWORD g_qa_us, g_qa_bad;
+static DWORD g_qb_issue, g_qb_us, g_qb_bad[4];
+static DWORD g_qc_issue, g_qc_us, g_qc_bad, g_qc_first;
+static SAMPLE g_qb_tl[64];
+static DWORD g_qb_n;
+/* D: GR2A bit 0 = 0, E: GR2A bit 0 = 1; przebieg czytany wprost, bez gaszenia bitu. */
+static DWORD g_qd_issue[2], g_qd_us[2], g_qd_bad[2][4], g_qd_n[2];
+static SAMPLE g_qd_tl[2][48];
+
+static int overlaps(DWORD a0, DWORD a1, DWORD b0, DWORD b1)
+{
+    return a0 < b1 && b0 < a1;
+}
+
+static void test_q(DWORD g_flat)
+{
+    unsigned long long t0;
+    DWORD i, first;
+
+    g_q_state = 0;
+    if (wait_idle())
+        return;
+    g_q_gr2a = gr_rd(0x2A);
+    g_q_c04 = R(R_3DEN);
+    g_q_a = R(R_QADDR);
+    g_q_s = R(R_QSIZE);
+    g_q_c = R(R_QCFG);
+    g_q_area = *(DWORD *)(g_flat - 0x652A + 0x2D55);     /* DGROUP:0x2D55, początek obszaru */
+    /* 0x2F00 czyta się jako 0 (zapis ustawia wskaźniki kolejki, odczyt ich nie oddaje). */
+    if (g_q_s != Q_SIZE / 16 - 1 || g_q_c != (0x880000u | Q_SIZE / 32)
+        || (g_q_a != 0 && g_q_a != g_q_area >> 4) || (g_q_area & 15)) {
+        g_q_state = 1;
+        return;
+    }
+    if (overlaps(g_q_area, g_q_area + Q_SIZE, s1.off, s1.off + s1.pitch * SH)
+        || overlaps(g_q_area, g_q_area + Q_SIZE, s2.off, s2.off + s2.pitch * SH)) {
+        g_q_state = 2;
+        return;
+    }
+
+    /* Włączenie jak w .drv po zniszczeniu obiektu DirectDraw: adres, rozmiar, konfiguracja,
+     * bit 22 rejestru 0x2C04, GR2A bit 0. */
+    W(R_QADDR, g_q_area >> 4);
+    W(R_QSIZE, Q_SIZE / 16 - 1);
+    W(R_QCFG, 0x880000u | Q_SIZE / 32);
+    g_q_a_after = R(R_QADDR);
+    W(R_3DEN, g_q_c04 | Q_EN);
+    gr_wr(0x2A, (BYTE)(g_q_gr2a | 1));
+    g_q_c04_on = R(R_3DEN);
+
+    /* A: jedno wypełnienie 512x256. */
+    t0 = rdtsc();
+    fill(&s1, 0, 0, SW, SH, 0x1111);
+    g_qa_us = wait_idle_q(t0, 0);
+    g_qa_bad = check_fill(&s1, 0, 0, SW, SH, 0x1111, &first);
+
+    /* B: wypełnienie 512x256 i od razu trzy wypełnienia 64x32 w drugiej powierzchni. */
+    if (!g_stuck) {
+        t0 = rdtsc();
+        fill(&s1, 0, 0, SW, SH, 0x2222);
+        fill(&s2, 0, 0, 64, 32, 0x3333);
+        fill(&s2, 100, 50, 64, 32, 0x4444);
+        fill(&s2, 200, 100, 64, 32, 0x5555);
+        g_qb_issue = (DWORD)((rdtsc() - t0) * 10 / g_cyc_us);       /* w 0,1 us */
+        g_qb_us = wait_idle_q(t0, 1);
+        g_qb_n = g_ntl < 64 ? g_ntl : 64;
+        for (i = 0; i < g_qb_n; i++)
+            g_qb_tl[i] = g_tl[i];
+        g_qb_bad[0] = check_fill(&s1, 0, 0, SW, SH, 0x2222, &first);
+        g_qb_bad[1] = check_fill(&s2, 0, 0, 64, 32, 0x3333, &first);
+        g_qb_bad[2] = check_fill(&s2, 100, 50, 64, 32, 0x4444, &first);
+        g_qb_bad[3] = check_fill(&s2, 200, 100, 64, 32, 0x5555, &first);
+    }
+
+    /* C: wzór w s1, tło s2, potem 50 kopii 32x32 bez czekania, siatka 10x5. */
+    if (!g_stuck) {
+        DWORD k, x, y;
+        put_pattern(&s1);
+        fill(&s2, 0, 0, SW, SH, 0x0000);
+        wait_idle_q(rdtsc(), 0);
+        t0 = rdtsc();
+        for (k = 0; k < 50; k++)
+            copy(&s2, (k % 10) * 48, (k / 10) * 48, &s1, (k % 10) * 40 + 3, (k / 10) * 44 + 5, 32, 32);
+        g_qc_issue = (DWORD)((rdtsc() - t0) * 10 / g_cyc_us);
+        g_qc_us = wait_idle_q(t0, 0);
+        g_qc_bad = 0;
+        for (k = 0; k < 50; k++)
+            for (y = 0; y < 32; y++)
+                for (x = 0; x < 32; x++) {
+                    WORD want = pattern((k % 10) * 40 + 3 + x, (k / 10) * 44 + 5 + y);
+                    if (*px(&s2, (k % 10) * 48 + x, (k / 10) * 48 + y) != want && !g_qc_bad++)
+                        g_qc_first = k << 16 | y << 8 | x;
+                }
+    }
+
+    /* D i E: to samo co B przy GR2A bit 0 = 0, potem = 1, przebieg czytany bez gaszenia
+     * bitu (czy kolejka działa bez GR2A bit 0 i czy stan da się wtedy czytać). */
+    {
+        int v;
+        for (v = 0; v < 2 && !g_stuck; v++) {
+            DWORD c = 0x6000 + v * 0x1000;
+            gr_wr(0x2A, v ? (BYTE)(g_q_gr2a | 1) : (BYTE)(g_q_gr2a & ~1));
+            t0 = rdtsc();
+            fill(&s1, 0, 0, SW, SH, c);
+            fill(&s2, 0, 0, 64, 32, c + 1);
+            fill(&s2, 100, 50, 64, 32, c + 2);
+            fill(&s2, 200, 100, 64, 32, c + 3);
+            g_qd_issue[v] = (DWORD)((rdtsc() - t0) * 10 / g_cyc_us);
+            timeline(t0, 20000, 20);
+            g_qd_us[v] = g_ntl ? g_tl[g_ntl - 1].t : 0;
+            g_qd_n[v] = g_ntl < 48 ? g_ntl : 48;
+            for (i = 0; i < g_qd_n[v]; i++)
+                g_qd_tl[v][i] = g_tl[i];
+            wait_idle_q(rdtsc(), 0);
+            g_qd_bad[v][0] = check_fill(&s1, 0, 0, SW, SH, (WORD)c, &first);
+            g_qd_bad[v][1] = check_fill(&s2, 0, 0, 64, 32, (WORD)(c + 1), &first);
+            g_qd_bad[v][2] = check_fill(&s2, 100, 50, 64, 32, (WORD)(c + 2), &first);
+            g_qd_bad[v][3] = check_fill(&s2, 200, 100, 64, 32, (WORD)(c + 3), &first);
+        }
+        gr_wr(0x2A, (BYTE)(g_q_gr2a | 1));
+    }
+
+    /* Powrót do stanu zastanego (DirectDraw: kolejka wyłączona). */
+    wait_idle_q(rdtsc(), 0);
+    W(R_3DEN, g_q_c04);
+    gr_wr(0x2A, g_q_gr2a);
+    g_q_state = 3;
+}
+
+static void print_q(void)
+{
+    DWORD i;
+
+    out("q) kolejka w pamieci karty: GR2A %02lx, 0x2C04 %08lx, 0x2F00 %08lx, 0x2F04 %08lx, "
+        "0x2F08 %08lx, obszar z DGROUP:0x2D55 %08lx\r\n", (DWORD)g_q_gr2a, g_q_c04, g_q_a, g_q_s,
+        g_q_c, g_q_area);
+    if (g_q_state == 1) {
+        out("  pominiety: rejestry 0x2F00-0x2F08 nie takie, jak ustawia .drv\r\n");
+        return;
+    }
+    if (g_q_state == 2) {
+        out("  pominiety: obszar nachodzi na powierzchnie testu\r\n");
+        return;
+    }
+    if (g_q_state != 3) {
+        out("  nie uruchomiony (silnik zajety przed testem)\r\n");
+        return;
+    }
+    out("  0x2F00 po zapisie %08lx; po wlaczeniu 0x2C04 %08lx; po tescie przywrocone 0x2C04 %08lx, GR2A %02lx\r\n",
+        g_q_a_after, g_q_c04_on, R(R_3DEN), (DWORD)gr_rd(0x2A));
+    out("  A: wypelnienie 512x256: do bezczynnosci %lu us, zle piksele %lu\r\n", g_qa_us, g_qa_bad);
+    out("  B: 512x256 i trzy 64x32 bez czekania: zapis %lu.%lu us, do bezczynnosci %lu us, "
+        "zle %lu %lu %lu %lu\r\n", g_qb_issue / 10, g_qb_issue % 10, g_qb_us, g_qb_bad[0],
+        g_qb_bad[1], g_qb_bad[2], g_qb_bad[3]);
+    out("  %8s  %8s  %8s  %8s\r\n", "us", "0x2800", "0x2120", "0x2370");
+    for (i = 0; i < g_qb_n; i++)
+        out("  %8lu  %08lx  %08lx  %08lx\r\n", g_qb_tl[i].t, g_qb_tl[i].e, g_qb_tl[i].s,
+            g_qb_tl[i].l);
+    out("  C: 50 kopii 32x32 bez czekania: zapis %lu.%lu us, do bezczynnosci %lu us, zle piksele %lu",
+        g_qc_issue / 10, g_qc_issue % 10, g_qc_us, g_qc_bad);
+    if (g_qc_bad)
+        out(" (pierwszy: kopia %lu, y %lu, x %lu)", g_qc_first >> 16, g_qc_first >> 8 & 0xFF,
+            g_qc_first & 0xFF);
+    out("\r\n");
+    for (i = 0; i < 2; i++) {
+        DWORD j;
+        out("  %c: jak B przy GR2A bit 0 = %lu, przebieg bez gaszenia bitu: zapis %lu.%lu us, "
+            "ostatnia zmiana %lu us, zle %lu %lu %lu %lu\r\n", i ? 'E' : 'D', i, g_qd_issue[i] / 10,
+            g_qd_issue[i] % 10, g_qd_us[i], g_qd_bad[i][0], g_qd_bad[i][1], g_qd_bad[i][2],
+            g_qd_bad[i][3]);
+        for (j = 0; j < g_qd_n[i]; j++)
+            out("  %8lu  %08lx  %08lx  %08lx\r\n", g_qd_tl[i][j].t, g_qd_tl[i][j].e,
+                g_qd_tl[i][j].s, g_qd_tl[i][j].l);
+    }
+}
+
 static int make_surf(LPDIRECTDRAW dd, SURF *s, DWORD fb)
 {
     DDSURFACEDESC d;
@@ -544,6 +780,7 @@ static int run(const char *tests)
         case 'h': test_h(); break;
         case 'g': for (i = 0; i < 20; i++) test_two(&g_g[i], 0, i); break;
         case 'f': for (i = 0; i < 20; i++) test_two(&g_g[20 + i], 1, i); break;
+        case 'q': test_q(ring->g_flat); break;
         }
         IDirectDrawSurface_Unlock(prim, NULL);
         switch (*t) {
@@ -589,6 +826,9 @@ static int run(const char *tests)
                     out("  %8lu  %08lx  %08lx  %08lx\r\n", g_h_tl[k][i].t, g_h_tl[k][i].e,
                         g_h_tl[k][i].s, g_h_tl[k][i].l);
             }
+            break;
+        case 'q':
+            print_q();
             break;
         case 'g':
         case 'f':

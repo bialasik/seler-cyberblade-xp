@@ -16,6 +16,7 @@
  *   6 Flip z vsync i odpytywanie GetFlipStatus(DDGFS_ISFLIPDONE) do skutku
  *   7 poprawność: wzór w tylnym buforze, Flip, odczyt ekranu przez Lock
  *   8 klatka 2D bez vsync jak w 4, sprite'y z kluczem źródła (przezroczysta ramka)
+ *   9 klatka 2D bez vsync jak w 4 i 1 ms pracy CPU przed Flipem (jak logika gry)
  * Kod wyjścia: 0 = OK, inaczej numer kroku z błędem DirectDraw (100 = zły obraz). Kod własny.
  */
 #include "bench.h"
@@ -84,6 +85,14 @@ static HRESULT frame(DWORD k, int keyed)
                                     DDBLT_WAIT | (keyed ? DDBLT_KEYSRCOVERRIDE : 0), &fx);
     }
     return hr;
+}
+
+/* Praca CPU bez dostępu do pamięci karty: pętla do zadanego czasu z zegara QPC. */
+static void cpu_work(DWORD usec)
+{
+    LONGLONG t0 = now();
+    while (us(now() - t0) < usec)
+        ;
 }
 
 static HRESULT flip(DWORD flags)
@@ -214,6 +223,19 @@ static int run(DWORD mult, DWORD mask)
         report("klatka 2D z kluczem, bez vs", n, now() - t0, "klatke");
     }
 
+    /* 9. Klatka 2D bez vsync i 1 ms pracy CPU przed Flipem. */
+    if (ON(9)) {
+        n = 300 * mult;
+        mark(9);
+        t0 = now();
+        for (i = 0; i < n; i++) {
+            CHECK(25, frame(i, 0));
+            cpu_work(1000);
+            CHECK(26, flip(DDFLIP_NOVSYNC));
+        }
+        report("klatka 2D + CPU 1 ms, bez vs", n, now() - t0, "klatke");
+    }
+
     /* 7. Poprawność: tło 0x1234, prostokąt 0xBEEF; po Flipie ekran musi to pokazywać. */
     mark(7);
     if (ON(7)) {
@@ -264,7 +286,7 @@ fail:
 void WinMainCRTStartup(void)
 {
     char *p = bench_args(), *a, *path = "C:\\TRIDTEST\\FLIPTEST.TXT";
-    DWORD mult = 1, mask = 0x1FE;
+    DWORD mult = 1, mask = 0x3FE;
     WNDCLASSA wc;
     int code;
 
@@ -279,10 +301,10 @@ void WinMainCRTStartup(void)
     }
     if ((a = next_arg(&p))) {
         mask = 0;
-        for (; *a >= '1' && *a <= '8'; a++)
+        for (; *a >= '1' && *a <= '9'; a++)
             mask |= 1u << (*a - '0');
         if (!mask)
-            mask = 0x1FE;
+            mask = 0x3FE;
     }
     if (bench_open(path) < 0)
         ExitProcess(255);

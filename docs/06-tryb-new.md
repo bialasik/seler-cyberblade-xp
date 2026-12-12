@@ -131,9 +131,18 @@ Stan (12.12.2026): zrobione (`hal/newhal.c`), na Tecrze te same czasy co orygina
 
 **Klucz koloru (12.12.2026):** Blt robi też kopię z kluczem źródła i celu, z tym samym kodowaniem co oryginał (0x2130 i 0x2134, bity 0x1000 i 0x10000 w 0x2128, wartość powielona w obu połówkach, tylko dolna granica). Poprawność obu kluczy sprawdzona odczytem, klatka 2D ze sprite'ami z kluczem 1665 µs zamiast 2096 µs (`docs/05`). Zakres N1 jest tym zamknięty. Do oryginału idą nadal: inne ROP-y, `DDBLT_DEPTHFILL`, rozciąganie, przycinanie (`IsClipped`), kopie z pamięci systemowej i AGP, formaty inne niż 16 bpp RGB.
 
+**Kolejka zapisów w pamięci karty (12.12.2026):** układ ma kolejkę zapisów rejestrów w pamięci karty (0x2F00–0x2F08, włącznik 0x2C04 bit 22, `docs/03`). `.drv` używa jej dla GDI, gdy nie ma DirectDraw, i wyłącza przy tworzeniu obiektu DirectDraw. Nasz Blt włącza ją z powrotem (grupa `queue`, `HAL.INI`):
+
+- **Włączenie:** przy pierwszym Blt, który zastaje bezczynny silnik, gdy nie ma kontekstu D3D, nie świeci `PCICmdListOff` (G+0x56 bit 17), a obszar `.drv` (DGROUP:0x2D55) jest niezerowy, wyrównany do 16 B, mieści się w pamięci karty i leży za obrazem ekranu. Wtedy wpisujemy 0x2F00–0x2F08 jak `.drv` i zapalamy bit 22.
+- **Zapis bez czekania:** gdy coś jest w locie, kolejka włączona, a łączny koszt w kolejce nie przekroczy budżetu, Blt zapisuje rejestry od razu. Koszt to piksele (kopie razy 3) plus stały narzut 2600 na operację, budżet 4 mln, czyli ok. 10 ms pracy układu. Bez budżetu kolejka przyjęła ok. 0,5 s pracy i czekanie na koniec przekraczało limit 200 ms.
+- **Czekanie:** silnik jest wolny, gdy 0x2120 nie ma bitów 5 i 7, a 0x2800 ma bit 31. Opróżnienie czeka najpierw na bit 5, potem na bit 31. Zbiór zajętych powierzchni trzyma do 8 pozycji, potem uznaje za zajęte wszystkie.
+- **Wyłączenie:** przy pierwszym ContextCreate, po opróżnieniu, gasimy bit 22. Stan D3D i tak zapisuje cały 0x2C04, a oryginał pod D3D zakłada brak kolejki.
+- **Wynik:** wywołanie Blt 1,1–1,2 µs zamiast 8–9 µs, klatka 2D z 1 ms pracy CPU 1663 µs zamiast 2778 µs bez kolejki i 3327 µs w oryginale (`docs/05`).
+- **Ryzyka (do sprawdzenia na sprzęcie):** `.drv` przy tworzeniu obiektu DirectDraw czeka na wzorzec bezczynności 0x2800 i gasi kolejkę; jeśli wzorzec mignie w trakcie pracy kolejki, może ją wyłączyć z naszymi zapisami w środku. Dostępy silnika DIB do pamięci karty też czekają tylko na 0x2800. Przełączenie na pełnoekranowy DOS w trakcie opróżniania kolejki jest tak samo narażone jak GDI `.drv` bez DirectDraw. W razie kłopotów grupę wyłącza `tecractl.py hal-new --off queue`.
+
 **Pytania tego etapu i odpowiedzi z `ENGTEST`** (12.12.2026, szczegóły w `docs/05`):
 
-1. *Czy silnik 2D przyjmuje zapisy w trakcie pracy i który bit mówi „skończył”?* Bit 31 rejestru 0x2800 to bezczynność silnika 2D: gaśnie na czas operacji i zapala się na jej końcu, a operacja zaprogramowana po nim wychodzi dobrze (pewne). Bit 0 przy operacji 2D się nie zmienia. Czy rejestry można zapisywać w trakcie operacji (kolejka), nie sprawdzałem, bo to grozi zawieszeniem; zostaje jedna operacja w locie, a głębszą kolejkę da pierścień list (N2).
+1. *Czy silnik 2D przyjmuje zapisy w trakcie pracy i który bit mówi „skończył”?* Bit 31 rejestru 0x2800 to bezczynność silnika 2D: gaśnie na czas operacji i zapala się na jej końcu, a operacja zaprogramowana po nim wychodzi dobrze (pewne). Bit 0 przy operacji 2D się nie zmienia. Zapis w trakcie operacji działa przez kolejkę w pamięci karty (`ENGTEST` q, akapit wyżej); bez kolejki nie sprawdzałem, bo to grozi zawieszeniem.
 2. *Kierunek kopii przy nakładaniu:* układ wybiera go sam, bez flag (pewne dla czterech kierunków).
 3. *Blity 1×1:* bez kontekstu D3D zbędne (pewne dla 600 losowych operacji).
 4. *0x2120 bit 2 po zapisie 0x216C:* gaśnie od razu i wraca przy najbliższym odświeżeniu (pewne).
@@ -160,7 +169,9 @@ Zysk widać tam, gdzie program między blitami liczy coś na CPU, czyli w grach 
 
 ### N2: własny pierścień list komend
 
-**Po co.** Wiele blitów i Flip w jednej liście, kolejka bez czekania na bezczynność przy każdym uruchomieniu oraz ogrodzenia (fence) dla Lock.
+**Po co.** Wiele blitów i Flip w jednej liście, kolejka bez czekania na bezczynność przy każdym uruchomieniu oraz ogrodzenia (fence) dla Lock. Dla 2D bez D3D głęboką kolejkę daje już kolejka zapisów w pamięci karty (N1), więc listy są potrzebne głównie pod D3D (N3): tam jest ich ścieżka danych, a kolejki oryginał pod D3D nie używa.
+
+**Pierścień oryginału** (HAL 6.50.6046, z kodu, do potwierdzenia na Tecrze): tablica opisów buforów po 0x18 B (adres AGP, początek liniowy, koniec zapisanej części, znacznik gotowości, koniec pojemności, następny), osobne wskaźniki bufora zapisywanego i bufora do uruchomienia oraz bieżący wskaźnik zapisu. Zamknięcie bufora dopełnia go NOP-ami do 16 B. Uruchomienie czeka na 0x2120 bit 2 (chyba że flagi mówią inaczej), wpisuje 0x236C, 0x234C, 0x2350, 0x2354 = 0 i 0x2368 = 0xA0001, i zapala G+0x56 bit 20. HAL wpisuje też do G+0xDD…+0xF1 wskaźnik na swój stan, początek i koniec obszaru liniowego oraz adres AGP.
 
 **Pamięć.**
 

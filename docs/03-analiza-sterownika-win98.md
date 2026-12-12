@@ -120,7 +120,7 @@ Adresy są względem BAR1 (MMIO). Znaczenia pochodzą z tego, jak HAL używa rej
 
 | Rejestr | Zawartość |
 | --- | --- |
-| 0x2120 | stan. Bit 2 = 1: nie czeka żadna zmiana początku obrazu; gaśnie od zapisu 0x216C i wraca przy najbliższym odświeżeniu (pewne, `ENGTEST`, `docs/05`). HAL uznaje po nim Flip za zakończony, mini-VDD czeka na niego po zapisie 0x216C, a HAL także przed uruchomieniem każdej listy komend. Bit 7 = 1, gdy pracuje silnik 2D (pewne, `ENGTEST`). W bezczynności 0x04 |
+| 0x2120 | stan. Bit 2 = 1: nie czeka żadna zmiana początku obrazu; gaśnie od zapisu 0x216C i wraca przy najbliższym odświeżeniu (pewne, `ENGTEST`, `docs/05`). HAL uznaje po nim Flip za zakończony, mini-VDD czeka na niego po zapisie 0x216C, a HAL także przed uruchomieniem każdej listy komend. Bit 7 = 1, gdy pracuje silnik 2D (pewne, `ENGTEST`); gaśnie ok. 1 µs przed bitem 31 rejestru 0x2800. Bit 5 = 1, gdy w kolejce w pamięci karty czekają zapisy (prawdopodobne, `ENGTEST` q, wiersz 0x2F00–0x2F08). W bezczynności 0x04 |
 | 0x216C | początek obrazu: offset w bajtach (wyrównany do 4) z bitami 25 i 26; Flip wpisuje offset \| 0x06000000, przy kontekście D3D samo 0x02000000 i adres do ukrytego 0x2F10 (pewne co do kodu). Mini-VDD wpisuje 0x04000000 przed przejściem do VGA i przed uśpieniem, między dwoma czekaniami na 0x2120 bit 2 |
 | 0x2110 | mini-VDD wpisuje 0x10000000 przed przejściem do VGA, ale tylko dla starszych układów (nie XP) |
 | 0x2124 | słowo komendy: bajt 0 = operacja (1 = BLT), bajt 1 = kod formatu pikseli, bajt 2 = flagi, bajt 3 = ROP; zapis uruchamia operację |
@@ -139,12 +139,12 @@ Adresy są względem BAR1 (MMIO). Znaczenia pochodzą z tego, jak HAL używa rej
 
 | Rejestr | Zawartość |
 | --- | --- |
-| 0x234C | długość: ((bajty/8) − 1) << 13 |
-| 0x2350 | adres fizyczny bufora |
+| 0x234C | długość: ((bajty/8) − 1) << 13 (w datasheecie i1: „X Direction”, liczba ośmiobajtowych słów minus jeden, bity 31–13) |
+| 0x2350 | adres fizyczny bufora (i1: adres w pamięci systemowej, bit 0 to wyzwalacz operacji listy, ten sam co 0x2368 bit 19) |
 | 0x2354 | zerowany przed startem |
-| 0x2368 | start: 0xA0000 (pamięć lokalna/PCI) albo 0xA0001 (AGP) |
+| 0x2368 | start: 0xA0000 (pamięć lokalna/PCI) albo 0xA0001 (AGP). Według datasheetu i1: bit 19 = odczyt kanału 1 (list), bit 17 = cel kanału 1 to kolejka komend silnika, bit 16 = kanał 1 włączony, bit 18 = przerwanie kanału 1, bit 0 = kanał 0 (tekstury z AGP); HAL wpisuje więc bity 19 i 17, a przy AGP też 0 (prawdopodobne dla XP) |
 | 0x236C | 0x10000000 przed startem (reset licznika?) |
-| 0x2370 | stan; bit 8 = transfer w toku |
+| 0x2370 | stan; bit 8 = transfer w toku (i1: kanał 1 zajęty; bit 9 = przerwanie kanału 1, bit 0 i 1 kanał 0, bit 16 i 17 kanał 2) |
 
 Układ rejestrów od 0x2300 zgadza się z opisem bus mastera w karcie katalogowej CyberBlade i1 (VT8601A).
 
@@ -163,7 +163,7 @@ Układ rejestrów od 0x2300 zgadza się z opisem bus mastera w karcie katalogowe
 | Rejestr | Zawartość |
 | --- | --- |
 | 0x2C00 | bit 8 = stencil, bit 12 = Z bias |
-| 0x2C04 | włączniki: bit 0 dithering, 1 alpha blend, 2 mgła, 3 specular, 5 klucz koloru, 8 perspektywa, 11 wzór linii, 12 stipple, 15 alpha test, 19 zapis Z, 20 test Z, 27 culling? |
+| 0x2C04 | włączniki: bit 0 dithering, 1 alpha blend, 2 mgła, 3 specular, 5 klucz koloru, 8 perspektywa, 11 wzór linii, 12 stipple, 15 alpha test, 19 zapis Z, 20 test Z, 22 kolejka zapisów w pamięci karty (wiersz 0x2F00–0x2F08), 27 culling?. Stan D3D zapisuje cały rejestr, więc gasi też bit 22 |
 | 0x2C08–0x2C14 | tryb mgły, kolor mgły, początek i koniec mgły |
 | 0x2C1C, 0x2C20 | Z bias |
 | 0x2C24, 0x2C28 | bufor Z: adres i pitch |
@@ -185,8 +185,8 @@ Układ rejestrów od 0x2300 zgadza się z opisem bus mastera w karcie katalogowe
 | 0x2FFC | klucz odblokowania; przed każdym zapisem do 0x2F40–0x2F50 HAL wpisuje kolejno 0x46455858 i 0x41584998 |
 | 0x2F40–0x2F50 | parametry silnika 3D przywracane po resecie (stałe wartości) |
 | 0x2F70, 0x2F74 | `.drv` wpisuje tu te same dwie wartości klucza co HAL do 0x2FFC, raz przed serią zapisów |
-| 0x2F00–0x2F08 | obszar 256 KB w pamięci karty: adres/16, rozmiar/16 − 1, 0x882000; włącza go bit 22 rejestru 0x2C04 (sekcja o `.drv`) |
-| GR2A bit 0 | `.drv` gasi go na czas odpytywania stanu i na stałe po załadowaniu HAL-a; znaczenie nieznane |
+| 0x2F00–0x2F08 | kolejka zapisów rejestrów w pamięci karty, 256 KB: 0x2F00 = adres/16 (odczyt zwraca 0), 0x2F04 = rozmiar/16 − 1, 0x2F08 = 0x882000 (0x2000 to prawdopodobnie rozmiar/32, reszta nieznana); włącza ją bit 22 rejestru 0x2C04. Gdy silnik pracuje albo kolejka nie jest pusta, zapisy rejestrów trafiają do pierścienia, a układ wykonuje je sam po kolei; CPU nie czeka. Odpowiada „Command List Control Unit” z datasheetu CyberBlade i1 (tam rejestry 0x23B0/0x23B4). Sprawdzone `ENGTEST` q: cztery operacje zapisane w 2,2 µs, 50 kopii w 29 µs, wszystkie piksele dobre (pewne, że zapisy bez czekania wychodzą dobrze z kolejką; kontroli bez kolejki nie było) |
+| GR2A bit 0 | `.drv` gasi go na czas odpytywania stanu i na stałe po załadowaniu HAL-a; znaczenie nieznane. Kolejka w pamięci karty działa przy nim zgaszonym i zapalonym, a stan da się czytać w obu ustawieniach (`ENGTEST` q, pewne) |
 
 Pełne pary „offset rejestru cieniowego → rejestr” są w skrypcie `re/tools/regmap.py` w przestrzeni roboczej. Nie publikuję tu kodu ani listingów Tridenta, tylko wnioski o rejestrach sprzętu.
 
@@ -352,7 +352,7 @@ Sterownik obsługuje polecenia DCI, którymi DirectDraw w Windows 98 rozmawia ze
 | 1000:4CD5 | sprawdza to samo co 4ADF jeden raz i zwraca wynik; używa go `MOVECURSOR` |
 | 1000:4C0B | 0x2120 bit 2 = 1; przy ustawianiu trybu i powrocie z DOS-a |
 
-Wszystkie czekają bez limitu czasu, w przeciwieństwie do HAL-a. Na czas odpytywania gaszą bit 0 rejestru GR2A, jeśli był zapalony, i potem go przywracają; po załadowaniu HAL-a bit jest zgaszony na stałe (pewne). Znaczenie bitu nieznane. Hipoteza do sprawdzenia: steruje wstrzymywaniem magistrali (PCI retry) przy zapisie do zajętego silnika.
+Wszystkie czekają bez limitu czasu, w przeciwieństwie do HAL-a. Na czas odpytywania gaszą bit 0 rejestru GR2A, jeśli był zapalony, i potem go przywracają; po załadowaniu HAL-a bit jest zgaszony na stałe (pewne). Znaczenie bitu nieznane. Hipoteza, że steruje kolejką zapisów, odpada: kolejka działa bez niego (`ENGTEST` q).
 
 Wzorzec bezczynności z 0x2800 jest ostrzejszy niż w HAL-u, który patrzy tylko na bity 0 i 31. Wymaga jedynek w bitach 0–7, 9, 17, 19, 21, 23 i 31 oraz zer w bitach 8, 10, 12–14, 16, 18, 20, 22, 24 i 30. `.drv` sprawdza go przed każdym programowym dostępem do pamięci karty, więc wzorzec obejmuje też silnik 2D (prawdopodobne).
 
@@ -386,7 +386,7 @@ W locie jest więc najwyżej jedna lista. `DIBTODEVICE` i `STRETCHDIBITS` czekaj
 
 - Funkcja ustawiania trybu (1008:3066) programuje m.in.: SR11 = 0x92 (tę samą wartość daje `EnableAGPAdjust` w HAL-u), 0x2126 = 1 albo 3 przy `InternalBusIs128`, CR39, SR7A, SR7C, SR7D, SR7E i CR91 (pewne; znaczenie bitów nieznane).
 - Rejestry ukryte: 0x2804 = 0x19980824, klucz w parze 0x2F70/0x2F74 (te same dwie wartości, które HAL wpisuje kolejno do 0x2FFC przed każdym zapisem), 0x2F00 = 0, 0x2F04 = 0x80000800, 0x2F08 = 0x550200. Do 0x2F40–0x2F50 trafiają te same stałe co przy resecie w HAL-u (pewne).
-- **Obszar 256 KB.** Sterownik zabiera 256 KB z początku wolnej pamięci karty, wpisuje 0x2F00 = adres/16, 0x2F04 = 0x3FFF (rozmiar/16 − 1), 0x2F08 = 0x882000 i zapala bit 22 rejestru 0x2C04 (pewne). Obszar jest włączony tylko wtedy, gdy nie działa DirectDraw, a wyłącza go `PCICmdListOff` = 1. Hipoteza do sprawdzenia: to bufor w pamięci karty, do którego układ przelewa komendy zapisane przez MMIO, gdy kolejka wewnętrzna jest pełna.
+- **Obszar 256 KB.** Sterownik zabiera 256 KB z początku wolnej pamięci karty, wpisuje 0x2F00 = adres/16, 0x2F04 = 0x3FFF (rozmiar/16 − 1), 0x2F08 = 0x882000 i zapala bit 22 rejestru 0x2C04 (pewne). Obszar jest włączony tylko wtedy, gdy nie działa DirectDraw, a wyłącza go `PCICmdListOff` = 1. Przy każdym ustawieniu trybu (1000:4506) `.drv` wycina obszar z początku wolnej pamięci (DGROUP:0x2D55 = G+0x38, potem G+0x38 += 256 KB), a gdy miejsca brak, sam zapala `PCICmdListOff`; sterta DirectDraw zaczyna się za obszarem (na Tecrze obszar 0x180C00, pierwsza powierzchnia 0x1C0C00). Ustawienie trybu przy obiekcie DirectDraw zostawia w 0x2F04/0x2F08 wartości startowe (0x80000800, 0x550200), więc przed włączeniem trzeba je wpisać od nowa (pewne, kod i Tecra). To kolejka zapisów rejestrów (wiersz 0x2F00–0x2F08 w tabeli rejestrów; pewne z `ENGTEST` q).
 - INT 10h: przed ustawieniem trybu przez BIOS (AH = 0) `.drv` przygotowuje układ (1000:2194), chyba że Windows jest w tle (pewne).
 - INT 2Fh 4001h i 4002h: przejście w tło (pełnoekranowy DOS) zapala G+0x56 bit 0. Powrót ustawia tryb i stan silnika od nowa (pewne).
 
@@ -546,7 +546,7 @@ Punkty 1–4 dotyczą tylko HAL-a Direct3D i DirectDraw. Dobra wiadomość jest 
 | Akceleracja 2D w GDI: dokładne przypadki w `BITBLT` (tablica ROP-ów), `DIBTODEVICE`, `STRETCHDIBITS` | `trid9910.drv`, 1028:0110, 1000:5E60, 1000:510A | etap 2: szybsze 2D w Windows |
 | Urządzenie VxD 0x4A (podfunkcja 0xA): czy to MTRR i write-combining framebuffera | `tvdd9910.vxd`, test na Tecrze | koszt zapisu do pamięci karty przez CPU |
 | Win16Mutex w czasie wywołań HAL-a | runtime DirectX (`ddraw.dll`, `d3dim.dll`) albo doświadczenie | bezpieczne startowanie list komend |
-| GR2A bit 0, wzorzec 0x2800, rejestr 0x2804, obszar 256 KB | doświadczenia na Tecrze | pełny opis synchronizacji |
+| GR2A bit 0, wzorzec 0x2800, rejestr 0x2804 | doświadczenia na Tecrze | pełny opis synchronizacji (obszar 256 KB rozstrzygnięty: kolejka zapisów, `ENGTEST` q) |
 | `ZDualPort`, `TDualPort`, obszar FB+16 MB | inicjalizacja D3D (0xB00BCAD0) | rozkład pamięci przy 16 MB |
 
 **Metoda.**

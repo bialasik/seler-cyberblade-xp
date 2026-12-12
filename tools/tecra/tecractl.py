@@ -420,7 +420,8 @@ def parse_stats(data):
             "fb": hdr[10], "agp": hdr[11], "new_groups": hdr[12], "slots": slots}
 
 
-NEW_GROUPS = [(0x01, "blt"), (0x02, "lock"), (0x04, "flip"), (0x08, "status")]   # newhal.h
+NEW_GROUPS = [(0x01, "blt"), (0x02, "lock"), (0x04, "flip"), (0x08, "status"),
+              (0x10, "queue")]   # newhal.h
 
 
 def print_stats(st, mhz, show_all=False):

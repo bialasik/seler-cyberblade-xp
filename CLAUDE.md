@@ -129,7 +129,10 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    przez CR51 bit 2, `FLIPTEST`) zrobione: klatka 2D bez vsync 1709 µs zamiast 2210 µs, Flip
    ograniczony przez układ jak w oryginale; poprawiony błąd N1a (Blt do bufora jeszcze na
    ekranie przy Flipie oryginału). Blt z kluczem źródła i celu zrobiony (klatka ze
-   sprite'ami z kluczem 1665 µs zamiast 2096 µs), zakres N1 zamknięty. Następne: N2.
+   sprite'ami z kluczem 1665 µs zamiast 2096 µs), zakres N1 zamknięty. Kolejka zapisów
+   w pamięci karty (0x2F00–0x2F08, 0x2C04 bit 22; to obszar 256 KB `.drv`) włączona dla
+   naszego Blt: wywołanie 1,1 µs zamiast 8–9 µs, klatka 2D z 1 ms CPU 1663 µs zamiast
+   3327 µs w oryginale. Następne: N2 (listy głównie pod D3D).
 5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom
    dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

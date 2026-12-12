@@ -285,7 +285,7 @@ Największy zysk przy najmniejszym ryzyku daje 2D pod Linuksem, bo tam punkt wyj
    - Szerokość szyny pamięci: policz kości SDRAM na płycie albo zmierz przepustowość zapisu do framebuffera.
 2. **EXA dla XP w `xf86-video-trident`/XLibre.** Przenieś `Solid` i `Copy` z `xp_xaa.c` 1.4.0 i z `tridentfb`. Synchronizuj w `WaitMarker`, a nie po każdej operacji. Pilnuj pitcha z listy X.org (1024/2048/4096/8192 pikseli) i odwróconej kolejności X/Y. Wzór 8×8 to dodatek na później.
 3. **Color-expand dla tekstu.** Sprawdź, czy XP ma port danych pod MMIO + 0x10000 jak Blade3D, czy pod 0x2160. Potem dodaj `image_blit` do `tridentfb` i `UploadToScreen` do EXA.
-4. **Kolejka komend i DMA.** Sprawdź, czy XP ma odpowiedniki rejestrów listy komend z i1 (I/O 0x2300–0x23B0). Działające DMA przez AGP 815EM obniży koszt CPU wszystkich operacji.
+4. **Kolejka komend i DMA.** Sprawdź, czy XP ma odpowiedniki rejestrów listy komend z i1 (I/O 0x2300–0x23B0). Działające DMA przez AGP 815EM obniży koszt CPU wszystkich operacji. *Stan 12.12.2026:* są oba mechanizmy z i1. Listy komend przez bus master leżą od 0x2300, a kolejka zapisów w pamięci karty pod 0x2F00–0x2F08 z włącznikiem 0x2C04 bit 22; pod Win98 kolejka działa i skraca blit w HAL-u do ok. 1 µs (`docs/03`, `docs/05`).
 5. **Reverse engineering 3D.**
    - Analiza statyczna `trid9910.dll` i `tridxp.dll` w Ghidrze: szukaj zapisów pod MMIO + 0x21xx i powiązań z wywołaniami DDI Direct3D.
    - Analiza dynamiczna pod Windows 98: pułapka na stronach MMIO (jak `mmiotrace` w Linuksie) albo przechwytywanie buforów komend przez DLL-proxy HAL-a.
@@ -308,7 +308,7 @@ Te odpowiedzi zmieniają plan, a większość da się zmierzyć na Twoim egzempl
 - [ ] Zegar pamięci (CR28 bity 0–2) i zegar rdzenia.
 - [ ] Panel XGA czy SXGA+ (GR52 bity 4–5, naklejka na matrycy)?
 - [ ] Capabilities Direct3D: HW T&L, tekstury na przebieg, formaty Z i tekstur.
-- [ ] Czy XP ma kolejkę komend lub DMA (odpowiedniki I/O 0x2300–0x23B0 z i1)?
+- [x] Czy XP ma kolejkę komend lub DMA (odpowiedniki I/O 0x2300–0x23B0 z i1)? Tak: listy komend przez bus master od 0x2300 jak w i1, a kolejka zapisów w pamięci karty z i1 (0x23B0/0x23B4) w XP siedzi pod 0x2F00–0x2F08 z bitem 22 rejestru 0x2C04 (`docs/03`, `docs/05`, 12.12.2026).
 - [ ] Znaczenie 0x2125 bit 6, 0x2126 oraz 0x2150/0x2154.
 - [ ] Gdzie jest port danych dla color-expand: 0x2160, 0x8580 czy 0x10000?
 - [ ] Wersja VBIOS (zrzut C000:0000) i obecność VBE 2.0/3.0.

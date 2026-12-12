@@ -18,8 +18,8 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 | HAL | `hal/` | przy pierwszym `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; w trybie `measure` liczy czas callbacków oryginału w pamięci współdzielonej, którą czyta agent |
 | `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus`, blit z pracą CPU w tle, blit do jednej powierzchni z Lock drugiej, kopia z kluczem koloru i sprawdzenie poprawności odczytem (wypełnienie, kopia, klucz źródła, klucz celu), na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
 | `D3DBENCH.EXE` | Tecra, źródła w `tools/tecra/bench/` | test Direct3D 7: osiem scen (Clear, wypełnianie, trójkąty z pamięci aplikacji, indeksowane i z bufora wierzchołków, Lock tekstury w środku klatki, zmiany tekstur), pełny ekran 640×480×16 z Flip albo okno; czasy do pliku, znacznik przed każdym testem, opcjonalnie zrzuty klatek do BMP. Opcje opisuje nagłówek `d3dbench.c`. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
-| `ENGTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | eksperymenty z silnikiem 2D przez MMIO (pytania etapu N1 z `docs/06`): odczyt rejestrów, przebieg bitów stanu w trakcie wypełnienia, kopia z nakładaniem, blity bez dodatkowych 1×1, druga operacja po bicie 31, zapis 0x216C, NOVSYNC przez CR51 bit 2 (test h). Adresy MMIO i framebuffera bierze z pamięci współdzielonej pośrednika (tryb `measure` albo `new`). Każdy test idzie pod blokadą powierzchni ekranu (Win16Mutex), żeby GDI nie programowało silnika w tym samym czasie |
-| `FLIPTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | pełny ekran 640×480×16 z jednym tylnym buforem: Flip z vsync i bez, klatka 2D (wypełnienie i 50 sprite'ów) z vsync i bez, Flip z Lock, `GetFlipStatus`, poprawność obrazu po Flipie, klatka 2D ze sprite'ami z kluczem źródła (test 8); trzeci argument wybiera testy |
+| `ENGTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | eksperymenty z silnikiem 2D przez MMIO (pytania etapu N1 z `docs/06`): odczyt rejestrów, przebieg bitów stanu w trakcie wypełnienia, kopia z nakładaniem, blity bez dodatkowych 1×1, druga operacja po bicie 31, zapis 0x216C, NOVSYNC przez CR51 bit 2 (test h), kolejka zapisów w pamięci karty (test q). Adresy MMIO i framebuffera bierze z pamięci współdzielonej pośrednika (tryb `measure` albo `new`). Każdy test idzie pod blokadą powierzchni ekranu (Win16Mutex), żeby GDI nie programowało silnika w tym samym czasie |
+| `FLIPTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | pełny ekran 640×480×16 z jednym tylnym buforem: Flip z vsync i bez, klatka 2D (wypełnienie i 50 sprite'ów) z vsync i bez, Flip z Lock, `GetFlipStatus`, poprawność obrazu po Flipie, klatka 2D ze sprite'ami z kluczem źródła (test 8), klatka 2D z 1 ms pracy CPU przed Flipem (test 9); trzeci argument wybiera testy |
 
 Agent łączy się z Makiem, a nie odwrotnie. Na Tecrze nie trzeba nic otwierać, po restarcie agent sam wraca, a decyzje podejmuje Mac.
 
@@ -272,6 +272,32 @@ Nasz Blt robi też kopię SRCCOPY z kluczem źródła i celu (`DDBLT_KEYSRCOVERR
 - **Klatka ze sprite'ami z przezroczystością jest o 21 % krótsza.** Kosztuje tyle co klatka bez klucza, bo klucz nie spowalnia układu, a oryginał przy każdym blicie czekał na jego koniec.
 - **Oryginał też przechodzi testy poprawności.** To potwierdza znaczenie rejestrów i bitów, a także to, że górna granica zakresu klucza nie jest potrzebna, gdy granice są równe (pewne).
 - **Bez zmian:** `DDTEST` 1–8 jak w N1a, `D3DBENCH` z czasami oryginału i zrzutami identycznymi z `shots-orig`, `DDTEST` po `D3DBENCH` znowu na naszym kodzie.
+
+### Kolejka zapisów w pamięci karty (12.12.2026)
+
+Szukając buforów list oryginału pod N2, sprawdziłem obszar 256 KB, który `.drv` włącza rejestrami 0x2F00–0x2F08 i bitem 22 rejestru 0x2C04, gdy nie ma DirectDraw (`docs/03`). Odpowiada mu „Command List Control Unit” z publicznego datasheetu CyberBlade i1 (VT8601A): gdy silnik pracuje, zapisy rejestrów trafiają do pierścienia w pamięci karty i układ wykonuje je sam po kolei. W XP rejestry leżą pod innymi adresami niż w i1.
+
+**`ENGTEST` q** (`work/results/engtest-q.txt`): programuje kolejkę tak jak `.drv` (obszar z DGROUP:0x2D55, na Tecrze 0x180C00 tuż przed pierwszą powierzchnią DirectDraw), zapala bit 22 i zapisuje kilka operacji bez czekania na bezczynność.
+
+- Wypełnienie 512×256 i trzy wypełnienia 64×32 zaraz po nim: zapis 2,2 µs, koniec pracy po 344 µs, wszystkie piksele dobre. 50 kopii 32×32: zapis 29 µs, koniec po 422 µs, piksele dobre (pewne).
+- W trakcie pracy 0x2120 = 0xA4: bit 7 to silnik zajęty, bit 5 gaśnie, gdy kolejka się opróżni, ok. 5 µs przed końcem ostatniej operacji (prawdopodobne: bit 5 = w kolejce coś czeka). 0x2800 bit 31 zapala się na końcu, ok. 1 µs po zgaszeniu bitu 7.
+- Ten sam przebieg przy GR2A bit 0 zgaszonym i zapalonym, więc kolejka tego bitu nie potrzebuje (pewne).
+- 0x2F00 zawsze czyta się jako 0, także po zapisie. Po zmianie trybu przy obiekcie DirectDraw w 0x2F04/0x2F08 zostają wartości startowe `.drv`, więc kolejkę trzeba programować od nowa przy każdym włączeniu (pewne).
+- Kontroli bez kolejki (zapis w trakcie pracy przy zgaszonym bicie 22) nie robiłem, bo to grozi zawieszeniem. Nie wiadomo więc, czy bez kolejki zapisy też by przeszły.
+
+**Nasz Blt z kolejką** (grupa `queue`, `docs/06`): gdy poprzednia operacja jeszcze trwa, następną zapisujemy od razu, bez czekania na bezczynność, z limitem pracy w kolejce ok. 10 ms. `FLIPTEST` dostał test 9: klatka jak w teście 4 i 1 ms pracy CPU przed Flipem bez vsync.
+
+| `FLIPTEST`, 640×480, bez vsync | oryginał | N1 bez kolejki | z kolejką |
+| --- | --- | --- | --- |
+| 4: klatka 2D (wypełnienie i 50 sprite'ów) | 2202 µs | 1665 µs | **1524–1571 µs** |
+| 8: to samo ze sprite'ami z kluczem | 2083 µs | 1665 µs | **1513 µs** |
+| 9: klatka 2D + 1 ms pracy CPU | 3327 µs | 2778 µs | **1663 µs** |
+| poprawność obrazu po Flipie | 0 złych pikseli | 0 złych pikseli | 0 złych pikseli |
+
+- **Wywołanie Blt trwa 1,1–1,2 µs zamiast 8–9 µs,** bo nie czeka na poprzednią operację. Praca CPU w teście 9 chowa się prawie cała za pracą układu: klatka jest dwa razy krótsza niż w oryginale.
+- **Flip czeka na opróżnienie kolejki,** bo bufor wchodzący na ekran musi być gotowy: ok. 0,9 ms na klatkę. Mediana klatki to 1,08 ms. Pojedyncze długie klatki biorą się z tego, że NOVSYNC czasem przyjmuje nowy początek obrazu dopiero po 1–1,5 ms zamiast ok. 94 µs; w oryginale jest tak samo.
+- **`DDTEST`** (`dd-queue.txt`): pętle wypełnień i kopii jak przedtem (150 i 484 µs), bo ogranicza je układ. Lock 1,9 µs, wszystkie testy poprawności 0 złych pikseli.
+- **`D3DBENCH`** w pełnym ekranie i w oknie ma czasy oryginału, a 8 zrzutów jest identycznych co do bajtu z `shots-orig` (`shots-queue`). `DDTEST` po `D3DBENCH` znowu korzysta z kolejki.
 
 ## Zmiana sterownika
 

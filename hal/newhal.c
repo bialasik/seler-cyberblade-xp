@@ -60,10 +60,28 @@
 #define R_START   0x216C                    /* początek obrazu: offset (bity 2-24) | 0x06000000 */
 #define R_LIST    0x2370                    /* bit 8: transfer listy w toku */
 #define R_ENGINE  0x2800                    /* bit 31: silnik 2D bezczynny */
+#define R_3DEN    0x2C04                    /* bit 22: kolejka zapisów w pamięci karty */
+#define R_QADDR   0x2F00                    /* kolejka: adres obszaru / 16 */
+#define R_QSIZE   0x2F04                    /* kolejka: rozmiar / 16 - 1 */
+#define R_QCFG    0x2F08                    /* kolejka: konfiguracja (jak w .drv) */
 
 #define ENG_2D_IDLE  0x80000000u
 #define LIST_BUSY    0x00000100u
 #define ST_FLIP_DONE 0x00000004u
+#define ST_QUEUED    0x00000020u            /* 0x2120 bit 5: w kolejce czekają zapisy */
+#define ST_2D_BUSY   0x00000080u            /* 0x2120 bit 7: silnik 2D pracuje */
+#define Q_EN         0x00400000u
+#define Q_SIZE       0x40000u               /* 256 KB, jak w .drv */
+/* Limit pracy w kolejce, w „pikselach wypełnienia” (ok. 2,3 ns każdy przy 16 bpp; kopia
+ * liczy się razy 3, każda operacja dodatkowo jak 2600 pikseli, czyli ok. 6 µs narzutu):
+ * 4 M to ok. 10 ms pracy układu. Pilnuje, żeby Lock i Flip nie czekały dłużej, i miejsca:
+ * 4 M / 2600 to najwyżej ok. 1500 operacji po 9 zapisów po 8 B, czyli ok. 110 KB z 256 KB. */
+#define Q_MAX_COST   4000000u
+#define Q_OP_COST    2600u
+#define DGROUP_G     0x652A                 /* G leży w DGROUP .drv pod tym offsetem */
+#define DGROUP_QAREA 0x2D55                 /* DGROUP: początek obszaru kolejki w pamięci karty */
+#define F56_PCI_LIST_OFF 0x20000u           /* G+0x56 bit 17: PCICmdListOff, .drv bez kolejki */
+#define NBUSY        8
 
 #define FB_SIZE   (16u << 20)               /* pamięć karty Tecry */
 #define SRCCOPY_ROP 0x00CC0020u
@@ -77,8 +95,10 @@ static DWORD g_groups;                      /* NEW_*, z HAL.INI */
 static int g_cmdlist_ok;                    /* oryginał może używać list (bit 18 nie od niego) */
 static volatile LONG g_contexts;            /* żywe konteksty D3D oryginału */
 static unsigned long long g_cyc_ms;         /* cykle RDTSC na milisekundę */
-static volatile int g_pending;              /* nasza operacja 2D może jeszcze trwać */
-static volatile DWORD g_busy_dst, g_busy_src;   /* fpVidMem powierzchni tej operacji */
+static volatile int g_pending;              /* nasze operacje 2D mogą jeszcze trwać */
+static volatile DWORD g_busy[NBUSY];        /* fpVidMem powierzchni tych operacji */
+static volatile int g_nbusy, g_busy_all;    /* g_busy_all: zbiór przepełniony, każda zajęta */
+static volatile DWORD g_q_cost;             /* praca zlecona od ostatniej bezczynności (Q_MAX_COST) */
 static int g_crtc_mmio;                     /* CRTC przez lustro portów VGA w MMIO */
 static volatile int g_flip_pending;         /* nasz Flip mógł jeszcze nie wejść na ekran */
 static volatile DWORD g_flip_old;           /* fpVidMem schodzącego z ekranu (nowy tylny bufor) */
@@ -136,20 +156,103 @@ static int eng_wait(DWORD reg, DWORD mask, DWORD want, DWORD ms)
     return 0;
 }
 
-/* Silnik 2D wolny i żadna lista nie jest w transferze: można programować rejestry. */
-static int eng_ready(void)
+static void busy_clear(void)
 {
-    if (eng_wait(R_LIST, LIST_BUSY, 0, 100) || eng_wait(R_ENGINE, ENG_2D_IDLE, ENG_2D_IDLE, 100))
-        return -1;
+    g_nbusy = 0;
+    g_busy_all = 0;
+    g_q_cost = 0;
     g_pending = 0;
+}
+
+static void busy_add(DWORD v)
+{
+    int i;
+
+    for (i = 0; i < g_nbusy; i++)
+        if (g_busy[i] == v)
+            return;
+    if (g_nbusy < NBUSY)
+        g_busy[g_nbusy++] = v;
+    else
+        g_busy_all = 1;
+}
+
+/* Wszystko skończone: kolejka pusta i silnik 2D bezczynny. Bit 7 rejestru 0x2120 gaśnie
+ * ok. 1 µs przed bitem 31 rejestru 0x2800, więc rozstrzyga ten drugi (ENGTEST q). */
+static int eng_idle(void)
+{
+    return !(rd(R_STATUS) & (ST_QUEUED | ST_2D_BUSY)) && (rd(R_ENGINE) & ENG_2D_IDLE);
+}
+
+/* Czeka na opróżnienie kolejki i bezczynność silnika 2D. 0: OK. */
+static int eng_drain(void)
+{
+    if (eng_wait(R_STATUS, ST_QUEUED, 0, 200) || eng_wait(R_ENGINE, ENG_2D_IDLE, ENG_2D_IDLE, 100))
+        return -1;
+    busy_clear();
     return 0;
 }
 
-/* Czeka na koniec naszej operacji, zanim silnik dostanie oryginał albo CPU. */
+/* Silnik 2D wolny, kolejka pusta i żadna lista nie jest w transferze: można programować
+ * rejestry bez kolejki. */
+static int eng_ready(void)
+{
+    if (eng_wait(R_LIST, LIST_BUSY, 0, 100))
+        return -1;
+    return eng_drain();
+}
+
+/* Czeka na koniec naszych operacji, zanim silnik dostanie oryginał albo CPU. */
 static void new_quiesce(void)
 {
-    if (g_pending && !eng_wait(R_ENGINE, ENG_2D_IDLE, ENG_2D_IDLE, 100))
-        g_pending = 0;
+    if (g_pending)
+        eng_drain();
+}
+
+/* ---------- kolejka zapisów w pamięci karty ---------- */
+
+/* Układ ma kolejkę zapisów rejestrów w pamięci karty (opis „Command List Control Unit”
+ * w datasheecie CyberBlade i1, odpowiedniki rejestrów w XP z .drv i ENGTEST q): gdy silnik
+ * pracuje, zapisy trafiają do pierścienia 256 KB i układ wykonuje je sam. .drv włącza ją
+ * bez DirectDraw, a przy obiekcie DirectDraw wyłącza; włączamy ją z powrotem, gdy silnik
+ * jest nasz (brak kontekstu D3D). Obszar rezerwuje .drv (DGROUP:0x2D55, przed stertą
+ * DirectDraw). Zwraca 1, gdy kolejka jest włączona. */
+static int q_on(void)
+{
+    return (g_groups & NEW_QUEUE) && (rd(R_3DEN) & Q_EN);
+}
+
+/* Włącza kolejkę tak jak .drv; tylko przy bezczynnym silniku i bez kontekstu D3D. Obszar
+ * .drv wycina z wolnej pamięci karty przy każdym ustawieniu trybu (przesuwa G+0x38 o 256 KB),
+ * a gdy miejsca brak, zapala PCICmdListOff; 0x2F04 i 0x2F08 dostają wtedy wartości startowe,
+ * więc ustawiamy je sami, jak .drv przy włączaniu. */
+static void q_enable(LPDDRAWI_DIRECTDRAW_GBL dd)
+{
+    DWORD area;
+
+    if (!(g_groups & NEW_QUEUE) || g_contexts || (g56() & F56_PCI_LIST_OFF) || !dd)
+        return;
+    area = *(volatile DWORD *)(g_G - DGROUP_G + DGROUP_QAREA);
+    if (!area || (area & 15) || area + Q_SIZE > FB_SIZE
+        || area < (DWORD)dd->vmiData.lDisplayPitch * dd->vmiData.dwDisplayHeight)
+        return;                             /* obszar nachodziłby na obraz ekranu */
+    eng_enter();
+    wr(R_QADDR, area >> 4);
+    wr(R_QSIZE, Q_SIZE / 16 - 1);
+    wr(R_QCFG, 0x880000u | Q_SIZE / 32);
+    wr(R_3DEN, rd(R_3DEN) | Q_EN);
+    eng_leave();
+}
+
+/* Opróżnia i wyłącza kolejkę przed oddaniem silnika oryginałowi z listami (D3D). */
+static void q_disable(void)
+{
+    if (!(rd(R_3DEN) & Q_EN))
+        return;
+    eng_drain();
+    eng_enter();
+    wr(R_3DEN, rd(R_3DEN) & ~Q_EN);
+    eng_leave();
 }
 
 void new_before_orig(void)
@@ -197,8 +300,10 @@ static DWORD impl_context_create(void *data, CB1 orig)
     new_quiesce();
     if (g_flip_pending && !flip_done())
         eng_wait(R_STATUS, ST_FLIP_DONE, ST_FLIP_DONE, 50);
-    if (!g_contexts)
+    if (!g_contexts) {
+        q_disable();                        /* listy oryginału bez naszej kolejki */
         orig_mmio(0);                       /* ContextCreate oryginału sam sprawdza ten bit */
+    }
     r = orig(data);
     if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK)
         __atomic_add_fetch(&g_contexts, 1, __ATOMIC_RELAXED);
@@ -295,7 +400,7 @@ static int flippable(LPDDRAWI_DDRAWSURFACE_LCL l)
 static DWORD impl_blt(void *data, CB1 orig)
 {
     DDHAL_BLTDATA *b = data;
-    DWORD f = b->dwFlags, dst, src = 0, w, h, sw, sh;
+    DWORD f = b->dwFlags, dst, src = 0, w, h, sw, sh, cost;
     int fill;
 
     if (g_contexts || b->IsClipped)
@@ -327,8 +432,17 @@ static DWORD impl_blt(void *data, CB1 orig)
         }
         eng_wait(R_STATUS, ST_FLIP_DONE, ST_FLIP_DONE, 50);
     }
-    if (eng_ready())
-        return call_orig(orig, data);       /* silnik nie wrócił do bezczynności */
+    /* Z kolejką zapisujemy od razu (do Q_MAX_COST pracy); bez niej najpierw bezczynność
+     * i przy okazji próba włączenia kolejki na następne operacje. */
+    cost = w * h * (fill ? 1 : 3) + Q_OP_COST;
+    if (g_pending && g_q_cost + cost <= Q_MAX_COST && q_on()) {
+        ;
+    } else {
+        if (eng_ready())
+            return call_orig(orig, data);   /* silnik nie wrócił do bezczynności */
+        if (!q_on())
+            q_enable(b->lpDD);
+    }
     eng_enter();
     wr(R_DST, dst);
     wr(R_DSTXY, (DWORD)b->rDest.left << 16 | (DWORD)b->rDest.top);
@@ -357,24 +471,33 @@ static DWORD impl_blt(void *data, CB1 orig)
         wr(R_CMD, 0xCC000000u | g_extra | 1u << 8 | 1u);    /* ROP 0xCC, 16 bpp, kopia */
     }
     eng_leave();
-    g_busy_dst = vid(b->lpDDDestSurface);
-    g_busy_src = fill ? 0 : vid(b->lpDDSrcSurface);
+    busy_add(vid(b->lpDDDestSurface));
+    if (!fill)
+        busy_add(vid(b->lpDDSrcSurface));
+    g_q_cost += cost;
     g_pending = 1;
     b->ddRVal = DD_OK;
     return DDHAL_DRIVER_HANDLED;
 }
 
-/* Czy nasza operacja może jeszcze dotyczyć powierzchni; przy okazji gasi g_pending, gdy
- * silnik skończył. */
+/* Czy nasze operacje mogą jeszcze dotyczyć powierzchni; przy okazji czyści zbiór, gdy
+ * wszystko skończone. */
 static int busy_with(DWORD v)
 {
+    int i;
+
     if (!g_pending)
         return 0;
-    if (rd(R_ENGINE) & ENG_2D_IDLE) {
-        g_pending = 0;
+    if (eng_idle()) {
+        busy_clear();
         return 0;
     }
-    return v == g_busy_dst || v == g_busy_src;
+    if (g_busy_all)
+        return 1;
+    for (i = 0; i < g_nbusy; i++)
+        if (g_busy[i] == v)
+            return 1;
+    return 0;
 }
 
 /* Lock czeka tylko na to, co dotyczy blokowanej powierzchni: naszą operację na niej albo
@@ -537,7 +660,7 @@ static DWORD impl_get_flip_status(void *data, CB1 orig)
     s->ddRVal = DD_OK;
     if (!(rd(R_STATUS) & ST_FLIP_DONE))
         s->ddRVal = DDERR_WASSTILLDRAWING;
-    else if ((s->dwFlags & DDGFS_CANFLIP) && g_pending && !(rd(R_ENGINE) & ENG_2D_IDLE))
+    else if ((s->dwFlags & DDGFS_CANFLIP) && g_pending && !eng_idle())
         s->ddRVal = DDERR_WASSTILLDRAWING;  /* jak oryginał: silnik 2D jeszcze pracuje */
     else
         g_flip_pending = 0;
@@ -616,6 +739,7 @@ static DWORD read_groups(void)
 {
     static const struct { const char *key; DWORD bit; } k[] = {
         { "blt", NEW_BLT }, { "lock", NEW_LOCK }, { "flip", NEW_FLIP }, { "status", NEW_STATUS },
+        { "queue", NEW_QUEUE },
     };
     DWORD g = 0;
     unsigned i;

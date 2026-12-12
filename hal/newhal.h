@@ -28,5 +28,6 @@ DWORD new_groups(void);
 #define NEW_LOCK   0x02u        /* lock=   Lock, Unlock */
 #define NEW_FLIP   0x04u        /* flip=   Flip */
 #define NEW_STATUS 0x08u        /* status= GetBltStatus, GetFlipStatus */
+#define NEW_QUEUE  0x10u        /* queue=  kolejka zapisów w pamięci karty dla Blt */
 
 #endif
