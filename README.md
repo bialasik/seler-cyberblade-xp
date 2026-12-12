@@ -7,8 +7,11 @@ Dokumentacja: [docs/](docs/).
 ## Start
 
 1. Skopiuj oryginalny pakiet Toshiby `t820vid8.exe` do `vendor/` (katalog jest ignorowany przez git).
-2. `scripts/setup-ghidra.sh` (Java 21, ok. 570 MB pobierania).
+2. `scripts/setup-ghidra.sh` (Java 21, ok. 570 MB pobierania). Pomiń, jeśli masz już
+   Ghidrę 12.x: ustaw wtedy `GHIDRA_HOME` na jej katalog (ten z `support/analyzeHeadless`),
+   np. z Homebrew `GHIDRA_HOME=/opt/homebrew/opt/ghidra/libexec`.
 3. `scripts/unpack.sh`
-4. `scripts/analyze.sh` → wyniki w `work/out/` (tylko lokalnie).
+4. `scripts/analyze.sh` → wyniki w `work/out/` (tylko lokalnie). Kolumna `status` w
+   `*.functions.tsv`: `ok` (pełna dekompilacja), `partial`, `failed`, `import`.
 
 Skrypty są pod bash (Linux, macOS, WSL na Windows).
