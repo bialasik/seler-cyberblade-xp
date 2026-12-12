@@ -1,0 +1,7 @@
+# Oryginalne pliki Tridenta/Toshiby i wszystko, co z nich powstaje: nie commitować
+vendor/
+work/
+opt/
+*.exe
+*.EXE
+__pycache__/
