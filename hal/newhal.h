@@ -29,5 +29,7 @@ DWORD new_groups(void);
 #define NEW_FLIP   0x04u        /* flip=   Flip */
 #define NEW_STATUS 0x08u        /* status= GetBltStatus, GetFlipStatus */
 #define NEW_QUEUE  0x10u        /* queue=  kolejka zapisów w pamięci karty dla Blt */
+#define NEW_E1     0x20u        /* e1=     eksperyment E1: kontekst D3D w oknie bez opróżniania
+                                   (docs/06); jedyna grupa domyślnie wyłączona */
 
 #endif

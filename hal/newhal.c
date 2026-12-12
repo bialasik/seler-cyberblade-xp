@@ -80,6 +80,7 @@
 #define Q_OP_COST    2600u
 #define DGROUP_G     0x652A                 /* G leży w DGROUP .drv pod tym offsetem */
 #define DGROUP_QAREA 0x2D55                 /* DGROUP: początek obszaru kolejki w pamięci karty */
+#define CTX_FULLSCREEN 0x284               /* kontekst D3D oryginału: 1 = cel ma rozmiar ekranu */
 #define F56_PCI_LIST_OFF 0x20000u           /* G+0x56 bit 17: PCICmdListOff, .drv bez kolejki */
 #define NBUSY        8
 
@@ -305,9 +306,15 @@ static DWORD impl_context_create(void *data, CB1 orig)
         orig_mmio(0);                       /* ContextCreate oryginału sam sprawdza ten bit */
     }
     r = orig(data);
-    if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK)
+    if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK) {
         __atomic_add_fetch(&g_contexts, 1, __ATOMIC_RELAXED);
-    else if (!g_contexts)
+        /* E1: oryginał uznaje kontekst za pełnoekranowy (pole +0x284 jego kontekstu, uchwyt
+         * w dwhContext), gdy cel ma rozmiar ekranu; wtedy Clear, EndScene i Blt na ekran nie
+         * opróżniają list. W oknie Blt na ekran trafia do tej samej listy co rysowanie, a Lock
+         * i GDI i tak czekają na koniec list, więc kolejność zostaje (docs/06). */
+        if ((g_groups & NEW_E1) && d->dwhContext && !*(DWORD *)(d->dwhContext + CTX_FULLSCREEN))
+            *(DWORD *)(d->dwhContext + CTX_FULLSCREEN) = 1;
+    } else if (!g_contexts)
         orig_mmio(1);
     return r;
 }
@@ -747,6 +754,8 @@ static DWORD read_groups(void)
     for (i = 0; i < sizeof k / sizeof k[0]; i++)
         if (GetPrivateProfileIntA("new", k[i].key, 1, MODE_FILE))
             g |= k[i].bit;
+    if (GetPrivateProfileIntA("new", "e1", 0, MODE_FILE))
+        g |= NEW_E1;
     return g;
 }
 

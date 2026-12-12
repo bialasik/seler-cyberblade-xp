@@ -5,7 +5,8 @@
  *
  * Wyniki domyślnie w C:\TRIDTEST\D3DBENCH.TXT. Opcje to jedno słowo z liter:
  *   w   w oknie 640x480 na pulpicie (domyślnie pełny ekran 640x480x16 z Flip);
- *   s   zrzut ostatniej klatki każdego testu do C:\TRIDTEST\D3Dn.BMP;
+ *   s   zrzut ostatniej klatki każdego testu do C:\TRIDTEST\D3Dn.BMP; w oknie dodatkowo po
+ *       teście porównanie okna na ekranie z buforem rysowania (czy Blt na ekran wyszedł cały);
  *   v   Flip z synchronizacją pionową (domyślnie DDFLIP_NOVSYNC);
  *   1-9 mnożnik liczby klatek.
  * Gdy pełny ekran się nie uda (np. brak trybu albo okna na pierwszym planie), program
@@ -446,6 +447,39 @@ static HRESULT sync(void)
     return hr;
 }
 
+/* W oknie: po ostatnim Blt na ekran i sync() obszar okna na ekranie musi być równy buforowi
+ * rysowania. Zwraca liczbę różnych pikseli albo -1, gdy Lock się nie udał. */
+static long screen_check(void)
+{
+    DDSURFACEDESC2 ds, db;
+    RECT r;
+    POINT p = { 0, 0 };
+    DWORD x, y;
+    long bad = 0;
+
+    ClientToScreen(g_hwnd, &p);
+    SetRect(&r, p.x, p.y, p.x + (int)g_w, p.y + (int)g_h);
+    ZeroMemory(&ds, sizeof ds);
+    ds.dwSize = sizeof ds;
+    ZeroMemory(&db, sizeof db);
+    db.dwSize = sizeof db;
+    if (FAILED(IDirectDrawSurface7_Lock(g_back, NULL, &db, DDLOCK_WAIT | DDLOCK_READONLY, NULL)))
+        return -1;
+    if (FAILED(IDirectDrawSurface7_Lock(g_primary, &r, &ds, DDLOCK_WAIT | DDLOCK_READONLY, NULL))) {
+        IDirectDrawSurface7_Unlock(g_back, NULL);
+        return -1;
+    }
+    for (y = 0; y < g_h; y++) {
+        const WORD *a = (const WORD *)((BYTE *)ds.lpSurface + y * ds.lPitch);
+        const WORD *b = (const WORD *)((BYTE *)db.lpSurface + y * db.lPitch);
+        for (x = 0; x < g_w; x++)
+            bad += a[x] != b[x];
+    }
+    IDirectDrawSurface7_Unlock(g_primary, &r);
+    IDirectDrawSurface7_Unlock(g_back, NULL);
+    return bad;
+}
+
 /* Zrzut bufora rysowania do BMP 16 bpp z maskami (BI_BITFIELDS). */
 static void shot(int test)
 {
@@ -619,6 +653,8 @@ static int run_test(int num, const TEST *t, DWORD frames)
     out("%d %-8s %5lu klatek %9lu us %6lu us/klatke %4lu.%01lu fps %6lu.%01lu %s\r\n",
         num, t->name, frames, tu, tu / frames, fps10 / 10, fps10 % 10, rate10 / 10, rate10 % 10,
         t->pixels ? "Mpix/s" : "tys. trojkatow/s");
+    if (g_windowed && g_shots)
+        out("  ekran = bufor rysowania: zle piksele %ld\r\n", screen_check());
     return 0;
 }
 

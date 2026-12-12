@@ -132,7 +132,9 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    sprite'ami z kluczem 1665 µs zamiast 2096 µs), zakres N1 zamknięty. Kolejka zapisów
    w pamięci karty (0x2F00–0x2F08, 0x2C04 bit 22; to obszar 256 KB `.drv`) włączona dla
    naszego Blt: wywołanie 1,1 µs zamiast 8–9 µs, klatka 2D z 1 ms CPU 1663 µs zamiast
-   3327 µs w oryginale. Następne: N2 (listy głównie pod D3D).
+   3327 µs w oryginale. Pętla stabilności z GDI (`GDISTRES`, 4 min) bez błędów. Eksperyment E1
+   (D3D w oknie bez opróżniania, `[new] e1=1`): `vb` w oknie 6,7 ms zamiast 9,7 ms, obraz bez
+   zmian; zostaje test przełączania na DOS. Następne: N2 (listy głównie pod D3D).
 5. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x), Open Watcom
    dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

@@ -475,6 +475,8 @@ def cmd_hal_new(conf, args):
         raise AgentError("nieznane grupy: %s (są: %s)" % (", ".join(sorted(bad)), ", ".join(names)))
     text = "[hal]\r\nmode=new\r\n[new]\r\n" + "".join(
         "%s=%d\r\n" % (n, 0 if n in off else 1) for n in names)
+    if args.e1:
+        text += "e1=1\r\n"
     sess = connect(conf, args)
     sess.call("PUT", r"C:\TRIDTEST\HAL.INI", data=text.encode("ascii"), timeout=60)
     sess.close()
@@ -968,7 +970,9 @@ def main(argv):
     s.add_argument("--cwd")
     s.add_argument("cmdline", nargs=argparse.REMAINDER)
     s = sub.add_parser("hal-new", help="tryb new z przełącznikami grup (cały HAL.INI od nowa)")
-    s.add_argument("--off", help="grupy do wyłączenia, po przecinku: blt,lock,flip,status")
+    s.add_argument("--off", help="grupy do wyłączenia, po przecinku: blt,lock,flip,status,queue")
+    s.add_argument("--e1", action="store_true",
+                   help="eksperyment E1: kontekst D3D w oknie bez opróżniania (docs/06)")
     s = sub.add_parser("hal-mode", help="tryb HAL-a w C:\\TRIDTEST\\HAL.INI")
     s.add_argument("mode", choices=["orig", "measure", "new"])
     s = sub.add_parser("mark", help="ustaw (1) albo usuń (0) znacznik RUNNING")

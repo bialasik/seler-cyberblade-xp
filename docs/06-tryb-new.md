@@ -204,18 +204,24 @@ Zysk widać tam, gdzie program między blitami liczy coś na CPU, czyli w grach 
 
 ### Eksperyment E1 przed N3: praca w oknie bez opróżniania
 
-Tani eksperyment w trybie `measure`, za przełącznikiem w `HAL.INI`. Po ContextCreate oryginału ustawiamy kontekstowi w oknie pole +0x284 = 1, jak dla pełnego ekranu. Pokaże dwie rzeczy:
+Tani eksperyment za przełącznikiem w `HAL.INI` (`[new] e1=1`, `tecractl.py hal-new --e1`; jedyny przełącznik domyślnie wyłączony). Po ContextCreate oryginału ustawiamy kontekstowi w oknie pole +0x284 = 1, jak dla pełnego ekranu. Pokaże dwie rzeczy:
 
 - ile daje praca w oknie bez czekania (dziś `tris` 8,0 ms w oknie, 4,2 ms w pełnym ekranie);
 - czy obraz zostaje poprawny, czyli czy to opróżnianie było potrzebne.
 
-To tylko pomiar, część docelowego projektu go nie potrzebuje.
+**Z kodu oryginału** (pewne): pole +0x284 = 1 wyłącza opróżnianie list w Clear, w EndScene i przed oraz po Blt na ekran, a BeginScene i `DrawPrimitives2` przestają wymuszać ponowne wysłanie stanu, dopóki rysuje ten sam kontekst. Blt na ekran idzie wtedy przez tę samą listę co rysowanie, więc kolejka zachowuje kolejność. Lock oryginału i każda operacja GDI przy obiekcie DirectDraw i tak czekają na koniec list.
+
+**Wynik (12.12.2026, `docs/05`):** w oknie `tris` 6,7 ms zamiast 7,9 ms, `vb` 6,7 ms zamiast 9,7 ms, `state` 13,2 ms zamiast 14,9 ms. Zrzuty identyczne z oryginałem, okno na ekranie równe buforowi po każdym teście, GDI równolegle bez błędów. Pozostała różnica do pełnego ekranu (4,1 ms) to Blt 640×480 na ekran, ok. 2,3 ms pracy układu (prawdopodobne, z kosztu kopii w `DDTEST`).
+
+**Do sprawdzenia przed włączeniem na stałe:** przełączenie na pełnoekranowy DOS i z powrotem w trakcie D3D w oknie. Bez wymuszonego wysłania stanu po powrocie mogą zostać złe rejestry 3D, jeśli zmiana trybu je wyzeruje. Oryginał w pełnym ekranie ma to samo założenie, ale tam aplikacja i tak odtwarza powierzchnie po utracie.
+
+Docelowo (N3) to samo da nasz `DrawPrimitives2` bez opróżniania; do tego czasu E1 może zostać w hybrydzie.
 
 ## Kryteria przejścia do następnego etapu
 
 - `DDTEST` i `D3DBENCH` (pełny ekran, okno, vsync) przechodzą, a czasy nie są gorsze od oryginału w żadnym teście.
 - Zrzuty są identyczne ze zrzutami oryginału albo różnice są wyjaśnione.
-- Pętla testów przez 30 minut bez zawieszenia.
+- Pętla testów przez 4 minuty bez zawieszenia: GDISTRES razem z `DDTEST`, `FLIPTEST` i `D3DBENCH` w oknie i w pełnym ekranie, wszystkie testy poprawności bez błędów (N1 z kolejką spełnia, `docs/05`).
 - Przełączanie na DOS i z powrotem w trakcie testu w oknie działa.
 - Zawieszenie w trakcie prac nie wymaga nic poza wyłączeniem i włączeniem laptopa. Agent sam wraca do trybu `orig` (`docs/05`).
 

@@ -17,9 +17,10 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 | `fakeagent.py` | Mac, `tools/tecra/` | atrapa agenta w Pythonie do sprawdzania `tecractl.py` bez laptopa |
 | HAL | `hal/` | przy pierwszym `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; w trybie `measure` liczy czas callbacków oryginału w pamięci współdzielonej, którą czyta agent |
 | `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus`, blit z pracą CPU w tle, blit do jednej powierzchni z Lock drugiej, kopia z kluczem koloru i sprawdzenie poprawności odczytem (wypełnienie, kopia, klucz źródła, klucz celu), na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
-| `D3DBENCH.EXE` | Tecra, źródła w `tools/tecra/bench/` | test Direct3D 7: osiem scen (Clear, wypełnianie, trójkąty z pamięci aplikacji, indeksowane i z bufora wierzchołków, Lock tekstury w środku klatki, zmiany tekstur), pełny ekran 640×480×16 z Flip albo okno; czasy do pliku, znacznik przed każdym testem, opcjonalnie zrzuty klatek do BMP. Opcje opisuje nagłówek `d3dbench.c`. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
+| `D3DBENCH.EXE` | Tecra, źródła w `tools/tecra/bench/` | test Direct3D 7: osiem scen (Clear, wypełnianie, trójkąty z pamięci aplikacji, indeksowane i z bufora wierzchołków, Lock tekstury w środku klatki, zmiany tekstur), pełny ekran 640×480×16 z Flip albo okno; czasy do pliku, znacznik przed każdym testem, opcjonalnie zrzuty klatek do BMP, a w oknie też porównanie okna na ekranie z buforem rysowania po każdym teście. Opcje opisuje nagłówek `d3dbench.c`. Nagłówki `ddraw.h` i `d3d.h` są w mingw-w64 |
 | `ENGTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | eksperymenty z silnikiem 2D przez MMIO (pytania etapu N1 z `docs/06`): odczyt rejestrów, przebieg bitów stanu w trakcie wypełnienia, kopia z nakładaniem, blity bez dodatkowych 1×1, druga operacja po bicie 31, zapis 0x216C, NOVSYNC przez CR51 bit 2 (test h), kolejka zapisów w pamięci karty (test q). Adresy MMIO i framebuffera bierze z pamięci współdzielonej pośrednika (tryb `measure` albo `new`). Każdy test idzie pod blokadą powierzchni ekranu (Win16Mutex), żeby GDI nie programowało silnika w tym samym czasie |
 | `FLIPTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | pełny ekran 640×480×16 z jednym tylnym buforem: Flip z vsync i bez, klatka 2D (wypełnienie i 50 sprite'ów) z vsync i bez, Flip z Lock, `GetFlipStatus`, poprawność obrazu po Flipie, klatka 2D ze sprite'ami z kluczem źródła (test 8), klatka 2D z 1 ms pracy CPU przed Flipem (test 9); trzeci argument wybiera testy |
+| `GDISTRES.EXE` | Tecra, źródła w `tools/tecra/bench/` | GDI równolegle z innym programem testowym: uruchamia go jako proces potomny i w tym czasie rysuje we własnym oknie na wierzchu (wypełnienia, kopie, tekst, piksele), sprawdzając wynik odczytem. Próbki z miejsc zasłoniętych pomija, bo `GetPixel` w Win98 zwraca tam piksel okna zasłaniającego, a nie błąd |
 
 Agent łączy się z Makiem, a nie odwrotnie. Na Tecrze nie trzeba nic otwierać, po restarcie agent sam wraca, a decyzje podejmuje Mac.
 
@@ -298,6 +299,30 @@ Szukając buforów list oryginału pod N2, sprawdziłem obszar 256 KB, który `.
 - **Flip czeka na opróżnienie kolejki,** bo bufor wchodzący na ekran musi być gotowy: ok. 0,9 ms na klatkę. Mediana klatki to 1,08 ms. Pojedyncze długie klatki biorą się z tego, że NOVSYNC czasem przyjmuje nowy początek obrazu dopiero po 1–1,5 ms zamiast ok. 94 µs; w oryginale jest tak samo.
 - **`DDTEST`** (`dd-queue.txt`): pętle wypełnień i kopii jak przedtem (150 i 484 µs), bo ogranicza je układ. Lock 1,9 µs, wszystkie testy poprawności 0 złych pikseli.
 - **`D3DBENCH`** w pełnym ekranie i w oknie ma czasy oryginału, a 8 zrzutów jest identycznych co do bajtu z `shots-orig` (`shots-queue`). `DDTEST` po `D3DBENCH` znowu korzysta z kolejki.
+
+### Pętla stabilności z GDI (12.12.2026)
+
+Kryterium z `docs/06`. Każda runda to GDISTRES razem z `DDTEST` (mnożnik 3), `FLIPTEST`, `D3DBENCH` w oknie i `D3DBENCH` w pełnym ekranie, a po każdym przebiegu sprawdzane są kody wyjścia i wszystkie testy poprawności. Tryb `new`, wszystkie grupy z kolejką włącznie.
+
+- **4 minuty, 5 rund, 20 przebiegów: wszystkie bez błędów** (pewne). GDISTRES sprawdził 254 tys. pikseli GDI, 0 złych; pełny ekran działał mimo okna GDISTRES na wierzchu.
+- Przy obiekcie DirectDraw GDI zwalnia ok. 10 razy (1400 iteracji w 4 s wobec 13 700 w 2 s bez DirectDraw), bo `.drv` czeka przed każdą operacją na bezczynny układ (punkt 7 w `docs/03`).
+- Pierwsza wersja GDISTRES zgłaszała złe piksele także bez DirectDraw: okno na pulpicie Tecry zasłaniało część okna testu, a `GetPixel` zwracał piksele tamtego okna. Stąd okno na wierzchu i sprawdzanie `WindowFromPoint`.
+
+### Eksperyment E1: D3D w oknie bez opróżniania (12.12.2026)
+
+`[new] e1=1` w `HAL.INI` (`docs/06`). `D3DBENCH` w oknie, 640×480:
+
+| Test | bez E1 | E1 | pełny ekran |
+| --- | --- | --- | --- |
+| 1 clear | 3674 µs | 3537 µs | 1771 µs |
+| 4 tris | 7949 µs | **6653 µs** | 4103 µs |
+| 5 itris | 6983 µs | **6260 µs** | 4086 µs |
+| 6 vb | 9711 µs | **6697 µs** | 4170 µs |
+| 8 state | 14926 µs | **13184 µs** | 10799 µs |
+
+- **Obraz poprawny** (pewne dla tych testów): zrzuty bufora rysowania z okna są identyczne co do bajtu z `shots-orig`, z E1 i bez. Nowe sprawdzenie w `D3DBENCH` (opcja `s` w oknie: po teście okno na ekranie porównane z buforem) daje 0 złych pikseli w każdym teście. Dwa przebiegi z GDISTRES: 0 złych pikseli GDI i zrzuty bez zmian.
+- **Pełny ekran bez zmian:** czasy jak przedtem, zrzuty identyczne (kontekst pełnoekranowy ma to pole już ustawione).
+- **Reszta różnicy do pełnego ekranu** to Blt 640×480 na ekran zamiast Flipa: ok. 2,3 ms pracy układu na klatkę, licząc z kopii 256×256 w `DDTEST` (prawdopodobne).
 
 ## Zmiana sterownika
 
