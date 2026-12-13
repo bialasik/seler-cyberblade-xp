@@ -947,6 +947,8 @@ static void emit_state(struct hwtri *h)
     DWORD *p = tgl_list.p;
     int i, n = h->opt ? NSTATE : NBASE;
 
+    tgl_prof_mark();
+
     for (i = 0; i < n; i++)
         if (full || h->sent[i] != h->regs[i]) {
             *p++ = REG(st_reg[i]);
@@ -1720,6 +1722,8 @@ void hwtri_run_pipeline(GLcontext *ctx)
 {
     struct hwtri *h = H_(ctx);
 
+    tgl_list_take();
+
     if (h && h->fbcur >= 0) {
         struct fbsig *s = &h->fb[h->fbcur];
         unsigned long long t0 = tgl_tsc();
@@ -1753,6 +1757,7 @@ void hwtri_destroy(struct hwtri *h)
 {
     if (!h)
         return;
+    tgl_list_take();
     if (tgl_list.owner == h)
         tgl_list.owner = NULL;
     tgl_log("hwtri: trójkątów %lu, odrzuconych %lu, linii i punktów przez swrast %lu, przełączeń %lu,"
@@ -1776,7 +1781,10 @@ static void update(GLcontext *ctx);
 
 void hwtri_update(GLcontext *ctx)
 {
-    unsigned long long t0 = tgl_tsc();
+    unsigned long long t0;
+
+    tgl_list_take();
+    t0 = tgl_tsc();
     update(ctx);
     TP_ADD(TP_UPDATE, t0);
 }
@@ -1946,8 +1954,10 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
     int x, y, w, hh, did = 0, flushed = 0, qc = 0, qd = 0, qs = 0;
     GLbitfield cbit;
 
+    tgl_list_take();
     if (!h || (h->reasons & F_BUFMASK))
         return mask;
+    tgl_prof_mark();
     x = fb->_Xmin;
     w = fb->_Xmax - fb->_Xmin;
     hh = fb->_Ymax - fb->_Ymin;
@@ -2003,6 +2013,14 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
 void hwtri_flush(GLcontext *ctx)
 {
     (void)ctx;
+    tgl_list_take();
+    if (tgl_cfg.lazyfinish) {
+        /* glFlush wymaga tylko, żeby polecenia kiedyś się wykonały: zajęty układ dostanie
+         * resztę z następną listą, albo z wątku po SwapBuffers. Także
+         * glFlush przed glFinish i SwapBuffers czekał na układ (G5: 2,4 ms na klatkę). */
+        tgl_list_kick_idle();
+        return;
+    }
     if (tgl_list.ok)
         tgl_list_flush();
 }
@@ -2010,6 +2028,12 @@ void hwtri_flush(GLcontext *ctx)
 void hwtri_finish(GLcontext *ctx)
 {
     (void)ctx;
+    tgl_list_take();
+    if (tgl_cfg.lazyfinish) {
+        /* Odstępstwo od specyfikacji (opcja): bez czekania na koniec pracy układu. */
+        tgl_list_kick_idle();
+        return;
+    }
     if (tgl_list.ok) {
         unsigned long long t0;
         tgl_list_flush();

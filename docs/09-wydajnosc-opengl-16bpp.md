@@ -680,3 +680,45 @@ przy N = 16 i 32 nie były jeszcze oglądane.
 
 Decyzja (13.12.2026): `alphacut` zostaje jako opcja, domyślnie wyłączona (`alphacut=0`);
 opis dla użytkownika w `docs/07`, sekcja „Opcje zmieniające obraz”.
+
+## Przerwa po SwapBuffers i `lazyfinish` (14.12.2026)
+
+Pomiar `TP_GAP` (od końca SwapBuffers do pierwszego Clear albo trójkąta następnej klatki,
+bez klatek wczytywania): w Quake 3 `demo001` 640×480 w pełnym ekranie średnio 5,5 ms na
+klatkę 20,4 ms (pewne). Gra liczy wtedy logikę i przygotowuje scenę, a układ ma tylko kopię
+na ekran i wczesny Clear, potem stoi. Przyczyna: `glFinish` przed każdym SwapBuffers (Quake 3
+woła go zawsze) czeka na koniec pracy układu, a wcześniej `glFlush` (wołany przez `glFinish`
+i przez Mesę w SwapBuffers) czeka na koniec poprzedniej listy. Profil adresów uruchomień
+pokazał to wprost: 2,4 ms na klatkę w `glFlush`, 1,9 ms w `glFinish`.
+
+`lazyfinish=1` (opcja, domyślnie 0, opis w `docs/07`):
+- `glFlush` i `glFinish` uruchamiają zapisaną listę tylko w bezczynny układ, bez czekania;
+- kopia na ekran trafia do listy bez czekania;
+- ICD jest najwyżej klatkę przed układem: gdy przy następnym SwapBuffers kopia poprzedniej
+  klatki nie została jeszcze uruchomiona, ICD czeka (licznik „wstrzymań o klatkę”);
+- po SwapBuffers listę przejmuje wątek (priorytet HIGHEST, `Sleep(1)` między odczytami
+  stanu), który uruchamia ją, gdy układ stanie. Własność listy przechodzi przez jedną zmienną
+  (`tgl_kq`, porównanie z zamianą); każde wejście do kodu list w wątku gry zabiera ją z
+  powrotem (`tgl_list_take`), więc oba wątki nigdy nie piszą do listy naraz;
+- przed zwolnieniem bufora okna i przed kopią przez Blt HAL-a ICD uruchamia zaległą listę i
+  czeka na układ (Blt HAL-a czeka tylko na listy już uruchomione).
+
+Wariant bez wątku (zaległa lista czeka na pierwszą listę następnej klatki) dał 51,2 fps, ale
+ostatnia klatka programu, który przestaje rysować, mogłaby nie trafić na ekran, więc go nie
+ma.
+
+| Quake 3 `demo001` | `lazyfinish=0` | `lazyfinish=1` |
+| --- | ---: | ---: |
+| 640×480×16 pełny ekran | 48,9 | 57,0 (dwa przebiegi wcześniejszej wersji: 56,6 i 56,5) |
+| 640×480×16 okno | 46,2 | 54,0 |
+| 1024×768×16 pełny ekran | 23,4 | 23,6 |
+
+Obrazy `GLBENCH z`: 9 z 9 identycznych ze wzorcem w obu ustawieniach. W pełnym ekranie
+640×480 z `lazyfinish=1` wątek uruchomił listę w 721 z 1361 klatek, w pozostałych gra
+zabrała ją z powrotem wcześniej; wstrzymań o klatkę 365, przekroczeń limitów czekania 0.
+Pozostałe czekanie (ok. 1,3 ms na klatkę) to właśnie wstrzymania o klatkę: w cięższych
+klatkach granicą jest znowu układ. W 1024×768 granicą jest wypełnianie, więc zysk jest
+mały.
+
+Odrzucone przy okazji: przedłużanie listy od razu o całe duże żądanie (zamiast o `listkb`)
+bez zmiany (48,8 fps), wycofane.

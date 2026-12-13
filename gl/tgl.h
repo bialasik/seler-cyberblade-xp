@@ -50,6 +50,9 @@ struct tgl_cfg {
                      * obraz, domyślnie 0) */
     int lazy;       /* lista rośnie, dopóki układ pracuje (G5) */
     int lodfix;     /* 1 = poprawka LOD do reguły OpenGL (układ zaniża lambda, docs/09) */
+    int lazyfinish; /* glFlush, glFinish i kopia na ekran bez czekania na układ, ICD najwyżej
+                     * klatkę przed układem, zaległą listę uruchamia wątek, gdy układ stanie
+                     * (odstępstwo od specyfikacji glFinish, domyślnie 0) */
     int sqclip;     /* 1 = obcinanie trójkątów do kwadratu tekstury z czarnym brzegiem przy
                      * mieszaniu, w którym czerń nic nie zmienia (światła dynamiczne, docs/09) */
 };
@@ -122,6 +125,18 @@ void  tgl_list_after_clear(void);
 int   tgl_list_flush(void);                 /* uruchamia zapisaną część; TGL_HW_* */
 int   tgl_list_idle(DWORD ms);              /* czeka na koniec list, 2D i kolejki; 0 = bezczynny */
 int   tgl_list_room(DWORD words);           /* miejsce na words słów, w razie potrzeby flush */
+int   tgl_list_kick_idle(void);             /* uruchamia zapisaną część tylko w bezczynny układ */
+/* lazyfinish: po SwapBuffers lista przechodzi do wątku, który uruchomi ją, gdy układ stanie.
+ * Każde wejście do kodu, który czyta albo pisze tgl_list, zabiera ją najpierw z powrotem. */
+extern volatile LONG tgl_kq;                /* 0 lista u wątku gry, 1 u wątku uruchamiającego, 2 uruchamia */
+void  tgl_list_take_slow(void);
+static inline void tgl_list_take(void)
+{
+    if (tgl_kq)
+        tgl_list_take_slow();
+}
+void  tgl_list_handoff(void);               /* koniec SwapBuffers */
+void  tgl_list_sync(void);                  /* lista do układu i koniec jego pracy */
 /* Pakiet zapisu jednego rejestru w liście (docs/03): 0x7F88_iiiF, iii = (reg - 0x2000) / 4. */
 #define TGL_REG(r)  (0x7F88000Fu | (((DWORD)(r) - 0x2000u) / 4u) << 4)
 /* Słowo celu albo źródła silnika 2D (0x2150, 0x2154): offset/16 w karcie, pitch/16 od bitu 22. */
@@ -146,6 +161,7 @@ enum {
     TP_UPDATE,      /* hwtri_update (przeliczenie stanu) */
     TP_TEXLOAD,     /* kopia poziomów tekstur do pamięci karty */
     TP_FINISH,      /* czekanie na bezczynność po opróżnieniu w glFinish */
+    TP_GAP,         /* od końca SwapBuffers do pierwszego Clear albo trójkąta (front-end gry) */
     TP_N
 };
 struct tgl_prof {
@@ -159,6 +175,11 @@ struct tgl_prof {
     DWORD hist[6];                  /* klatki: <20, <30, <40, <60, <100, >=100 ms */
     unsigned long long hist_t[6];   /* czas w tych klatkach */
     unsigned long long max;         /* najdłuższa klatka */
+    unsigned long long gap_t0;      /* koniec ostatniego SwapBuffers */
+    unsigned long long gap_max;     /* 100 ms w cyklach */
+    int gap_open;
+    DWORD lf_throttle;              /* lazyfinish: kopia poprzedniej klatki jeszcze w liście */
+    DWORD kq_hand, kq_kicks, kq_back, kq_polls, kq_spin;
 };
 extern struct tgl_prof tgl_prof;
 static inline unsigned long long tgl_tsc(void)
@@ -168,6 +189,18 @@ static inline unsigned long long tgl_tsc(void)
     return (unsigned long long)hi << 32 | lo;
 }
 #define TP_ADD(cat, t0) (tgl_prof.t[cat] += tgl_tsc() - (t0), tgl_prof.n[cat]++)
+/* Pierwsza praca dla układu po SwapBuffers: koniec przerwy TP_GAP. */
+static inline void tgl_prof_mark(void)
+{
+    if (tgl_prof.gap_open) {
+        unsigned long long d = tgl_tsc() - tgl_prof.gap_t0;
+        tgl_prof.gap_open = 0;
+        if (d < tgl_prof.gap_max) {         /* bez wczytywania mapy (>= 100 ms) */
+            tgl_prof.t[TP_GAP] += d;
+            tgl_prof.n[TP_GAP]++;
+        }
+    }
+}
 void  tgl_prof_frame(void);                 /* przy każdym SwapBuffers */
 void  tgl_prof_log(void);
 

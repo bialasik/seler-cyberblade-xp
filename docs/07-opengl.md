@@ -83,16 +83,17 @@ Dlaczego tak: rdzeń Mesy daje poprawność na poziomie specyfikacji (z niego ko
   wpisu przywraca programowy OpenGL Microsoftu. Gdy wpis jest, każdy program OpenGL na Tecrze
   dostaje nasz ICD.
 
-## Opcje zmieniające obraz (`TRIDGL.INI`)
+## Opcje zmieniające obraz albo zachowanie (`TRIDGL.INI`)
 
 Domyślnie ICD rysuje zgodnie z OpenGL. Opcje poniżej przyspieszają kosztem drobnych zmian
-obrazu i są domyślnie wyłączone; ustawia się je w sekcji `[gl]` pliku
+obrazu albo odstępstwa od specyfikacji i są domyślnie wyłączone; ustawia się je w sekcji `[gl]` pliku
 `C:\TRIDTEST\TRIDGL.INI` (czytany przy tworzeniu kontekstu, wartość widać w logu w wierszu
 `start:`).
 
 | Opcja | Domyślnie | Działanie |
 | --- | --- | --- |
 | `alphacut=N` (0–255) | 0 (wyłączone) | Przy mieszaniu SRC_ALPHA/ONE_MINUS_SRC_ALPHA i SRC_ALPHA/ONE bez zapisu Z i bez testu alfa aplikacji pomija fragmenty z alfą ≤ N/255, a całe trójkąty, gdy alfa wszystkich wierzchołków ≤ N (dym, krew, zanikające cząstki). Każdy pominięty piksel zmieniłby obraz najwyżej o N/255 różnicy kolorów. Quake 3 `demo001` 1024×768×16: 23,4 fps bez, 23,7 / 23,9 / 24,4 fps przy N = 8 / 16 / 32 (`docs/09`). |
+| `lazyfinish=1` | 0 (wyłączone) | `glFlush`, `glFinish` i kopia na ekran w SwapBuffers nie czekają na układ; ICD jest najwyżej klatkę przed układem, a zaległą listę po SwapBuffers uruchamia osobny wątek, gdy układ stanie. Obraz bez zmian. Odstępstwo: po `glFinish` układ może jeszcze rysować, więc program, który po nim czyta ekran przez GDI albo mierzy czas samego układu, zobaczy stan sprzed końca pracy (`glReadPixels` i rysowanie programowe dalej czekają). Dla gier, które wołają `glFinish` tylko przed SwapBuffers, jak Quake 3. Quake 3 `demo001` 640×480×16: pełny ekran 48,9 → 57,0 fps, okno 46,2 → 54,0 fps; 1024×768 23,4 → 23,6 fps (`docs/09`). |
 
 Bez zmiany obrazu i domyślnie włączone są m.in. `lodfix=1` (wybór mipmapy jak w OpenGL) i
 `sqclip=1` (obcinanie świateł dynamicznych do kwadratu tekstury); opis i pomiary w `docs/09`.

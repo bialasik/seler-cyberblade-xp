@@ -464,6 +464,8 @@ ZFUNCS(GLuint, z24s8)
 
 static void surf_free(struct tgl_vrb *v)
 {
+    if (v->surf && tgl_cfg.lazyfinish)
+        tgl_list_sync();                    /* lista może jeszcze kopiować z tego bufora */
     if (v->surf)
         IDirectDrawSurface7_Release(v->surf);
     v->surf = NULL;
@@ -776,9 +778,18 @@ static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG 
     DWORD size = sizeof rd, fb, fbsize, poff, i, dst, src;
     RECT win;
 
+    static DWORD last_serial = ~0u;
+
+    tgl_list_take();
     if (!tgl_cfg.lpresent || !tgl_list.ok || !v->hwok || v->kind != TGL_VRB_RGB565
         || g.ppf.dwRGBBitCount != 16 || !tgl_hw_fb(&fb, &fbsize))
         return 0;
+    /* lazyfinish: kopia poprzedniej klatki jeszcze nieuruchomiona (od niej nie było nowej
+     * listy), to czekamy na układ, żeby ICD był najwyżej klatkę przed nim. */
+    if (tgl_cfg.lazyfinish && tgl_list.serial == last_serial && tgl_list.p != tgl_list.base) {
+        tgl_prof.lf_throttle++;
+        tgl_list_flush();
+    }
     pg = ((LPDDRAWI_DDRAWSURFACE_INT)g.primary)->lpLcl->lpGbl;
     poff = (DWORD)pg->fpVidMem - fb;
     if (poff >= fbsize || (poff & 15) || pg->lPitch <= 0 || (pg->lPitch & 15) || pg->lPitch > 0x3FF0
@@ -802,7 +813,12 @@ static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG 
                              r.right - r.left, r.bottom - r.top))
             return i == 0 ? 0 : 1;          /* część już w liście: reszta tej klatki przepada */
     }
-    tgl_list_flush();
+    if (tgl_cfg.lazyfinish) {
+        last_serial = tgl_list.serial;
+        tgl_list_kick_idle();               /* resztę uruchomi wątek (tgl_list_handoff) */
+    } else {
+        tgl_list_flush();
+    }
     return 1;
 }
 
@@ -842,6 +858,8 @@ int tgl_vrb_present(struct gl_renderbuffer *rb, HWND hwnd, void **clipper)
             return 1;
     }
     IDirectDrawSurface7_SetClipper(g.primary, c);
+    if (tgl_cfg.lazyfinish)
+        tgl_list_sync();                    /* Blt HAL-a nie czeka na nieuruchomioną listę */
     {
         unsigned long long t0 = tgl_tsc();
         r = IDirectDrawSurface7_Blt(g.primary, &dst, v->surf, &src, DDBLT_WAIT, NULL);

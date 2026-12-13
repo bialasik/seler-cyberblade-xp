@@ -28,7 +28,7 @@ czego nie widać w kodzie: stan stanowiska, sposób pracy, wyniki, ślepe uliczk
 - Na Tecrze teraz:
   - `C:\WINDOWS\SYSTEM\TRID9910.DLL`: nasz pośrednik HAL, `C:\TRIDTEST\HAL.INI`: `mode=new`, grupy
     `blt lock flip status queue` włączone (nie zmieniany w ostatnich sesjach).
-  - `C:\WINDOWS\SYSTEM\TRIDGL.DLL`: ICD zbudowany z kodu commita `b4ccde4` (sqclip=1, alphacut=0).
+  - `C:\WINDOWS\SYSTEM\TRIDGL.DLL`: ICD z opcją `lazyfinish` (domyślnie wyłączona), 14.12.2026.
   - `C:\TRIDTEST\TRIDGL.INI`: tylko `[gl] log=1` (log do `C:\TRIDTEST\TRIDGL.LOG`).
   - Quake 3 Arena Demo 1.11 w `C:\Q3ADEMO` (uruchamiać z `--cwd C:\Q3ADEMO`, inaczej brak
     `default.cfg`). W `DEMOQ3\SCREENSHOTS` i `C:\TRIDTEST\Q3G0` leżą stare zrzuty do usunięcia.

@@ -226,7 +226,7 @@ static int engine_idle(void)
 }
 
 /* Bez blokady: same odczyty stanu. Trzy odczyty „bezczynny” z rzędu, jak w LISTTEST. */
-int tgl_list_idle(DWORD ms)
+static int list_idle(DWORD ms)
 {
     unsigned long long t0, limit;
     int ok = 0;
@@ -253,6 +253,12 @@ int tgl_list_idle(DWORD ms)
      * czeka tu przed jej uruchomieniem, a jej tekstury są już oznaczone. */
     tgl_done_epoch = tgl_list_epoch;
     return 0;
+}
+
+int tgl_list_idle(DWORD ms)
+{
+    tgl_list_take();
+    return list_idle(ms);
 }
 
 /* Koniec pobierania listy przez układ (0x2370 bit 8 = 0, trzy odczyty z rzędu), bez
@@ -285,7 +291,7 @@ static void seg_begin(void)
 
     if (ls.busy[ls.cur]) {
         unsigned long long t0 = tgl_tsc();
-        tgl_list_idle(1000);
+        list_idle(1000);
         TP_ADD(TP_SEGWAIT, t0);
     }
     tgl_list.base = tgl_list.p = ls.lin[ls.cur];
@@ -339,6 +345,7 @@ int tgl_list_open(void)
     TRIDICD *s = hw.sh;
     DWORD i, k = 0, idx[TRIDICD_LISTS];
 
+    tgl_list_take();
     if (tgl_list.ok)
         return 1;
     if (!s || !(s->flags & TRIDICD_F_LISTS) || (i = (DWORD)tgl_hw_enter()) != TGL_HW_OK) {
@@ -388,8 +395,12 @@ int tgl_list_open(void)
     return 1;
 }
 
+static void kq_stop(void);
+
 void tgl_list_close(void)
 {
+    tgl_list_take();
+    kq_stop();
     if (!tgl_list.ok)
         return;
     tgl_list_flush();
@@ -421,6 +432,7 @@ static void why_add(void *ra, unsigned long long t)
  * Zajęty układ zostawiamy w spokoju. Flush sprawdzi bezczynność ponownie. */
 void tgl_list_after_clear(void)
 {
+    tgl_list_take();
     if (tgl_list.ok && tgl_list.p != tgl_list.base && engine_idle()) {
         if (tgl_list_flush() == TGL_HW_OK)
             tgl_prof.early++;
@@ -429,8 +441,12 @@ void tgl_list_after_clear(void)
 
 int tgl_list_flush(void)
 {
-    unsigned long long t0 = tgl_tsc();
-    int r = list_flush();
+    unsigned long long t0;
+    int r;
+
+    tgl_list_take();
+    t0 = tgl_tsc();
+    r = list_flush();
     TP_ADD(TP_FLUSH, t0);
     why_add(__builtin_return_address(0), tgl_tsc() - t0);
     return r;
@@ -478,7 +494,7 @@ static int list_flush(void)
     /* Następna lista dopiero po bezczynności, jak u oryginału: koniec pobierania wypada
      * prawie razem z końcem rysowania (G5: 9,5 z 9,8 ms czekania), więc wcześniejsze
      * uruchomienie dałoby mało. */
-    if (tgl_list_idle(1000)) {
+    if (list_idle(1000)) {
         r = TGL_HW_TIMEOUT;
         goto drop;
     }
@@ -567,6 +583,9 @@ void tgl_prof_frame(void)
             tgl_prof.max = d;
     }
     tgl_prof.last = t;
+    tgl_prof.gap_t0 = t;
+    tgl_prof.gap_max = hw.cyc_ms * 100;
+    tgl_prof.gap_open = 1;
     if (tgl_cfg.coverage)
         coverage_frame(hw.cyc_ms);
 }
@@ -576,7 +595,7 @@ void tgl_prof_log(void)
 {
     static const char *const name[TP_N] = {
         "swap", "present", "preswait", "clear", "fill", "flush", "kickwait", "xferwait", "enter",
-        "segwait", "sync", "update", "texload", "finish"
+        "segwait", "sync", "update", "texload", "finish", "frontend"
     };
     DWORD f = tgl_prof.frames > 1 ? tgl_prof.frames - 1 : 0, i;
     unsigned long long per = hw.cyc_ms ? hw.cyc_ms / 1000 : 0;
@@ -586,6 +605,11 @@ void tgl_prof_log(void)
     if (!f || !per)
         return;
     tgl_log("prof: list po pełnym Clear %lu", tgl_prof.early);
+    if (tgl_cfg.lazyfinish)
+        tgl_log("prof: lazyfinish=%d: wstrzymań o klatkę %lu, przekazań do wątku %lu, uruchomień"
+                " w wątku %lu, zabranych z powrotem %lu, odpytań %lu, czekań na wątek %lu",
+                tgl_cfg.lazyfinish, tgl_prof.lf_throttle, tgl_prof.kq_hand, tgl_prof.kq_kicks,
+                tgl_prof.kq_back, tgl_prof.kq_polls, tgl_prof.kq_spin);
     tgl_log("prof: klatek %lu, średnio %lu us na klatkę; uruchomień list: układ bezczynny %lu,"
             " pracował %lu; przedłużeń listy %lu", f,
             (DWORD)((tgl_prof.last - tgl_prof.first) / f / per),
@@ -602,6 +626,9 @@ void tgl_prof_log(void)
         if (tgl_prof.n[i])
             tgl_log("prof:   %-9s %6lu us/klatkę, %5lu wywołań/klatkę", name[i],
                     (DWORD)(tgl_prof.t[i] / f / per), tgl_prof.n[i] / f);
+    if (tgl_prof.n[TP_GAP])
+        tgl_log("prof: przerwa po SwapBuffers (bez wczytywania): %lu us średnio w %lu klatkach",
+                (DWORD)(tgl_prof.t[TP_GAP] / tgl_prof.n[TP_GAP] / per), tgl_prof.n[TP_GAP]);
     for (i = 0; i < WHY_N && why[i].ra; i++)
         tgl_log("prof:   uruchomienie z %08lx: %5lu na klatkę x10, %6lu us/klatkę",
                 (DWORD)why[i].ra, why[i].n * 10 / f, (DWORD)(why[i].t / f / per));
@@ -622,6 +649,7 @@ void tgl_prof_log(void)
  * listę, niż układ ją wykonuje, a CPU nie czeka, gdy jest odwrotnie. */
 int tgl_list_room(DWORD words)
 {
+    tgl_list_take();
     if (tgl_list.p + words <= tgl_list.end)
         return TGL_HW_OK;
     if (tgl_cfg.lazy && tgl_list.ok && tgl_list.end < tgl_list.cap && !engine_idle()) {
@@ -633,6 +661,105 @@ int tgl_list_room(DWORD words)
             return TGL_HW_OK;
     }
     return tgl_list_flush();
+}
+
+int tgl_list_kick_idle(void)
+{
+    tgl_list_take();
+    if (tgl_list.ok && tgl_list.p != tgl_list.base && engine_idle())
+        return tgl_list_flush();
+    return TGL_HW_OK;
+}
+
+void tgl_list_sync(void)
+{
+    tgl_list_take();
+    if (tgl_list.ok) {
+        unsigned long long t0 = tgl_tsc();
+        list_flush();
+        list_idle(1000);
+        TP_ADD(TP_SYNC, t0);
+    }
+}
+
+/* lazyfinish: wątek, który uruchamia listę zostawioną po SwapBuffers, gdy tylko układ
+ * stanie, a gra liczy następną klatkę (przerwa TP_GAP, docs/09). Własność listy przechodzi
+ * przez tgl_kq: 0 wątek gry, 1 wątek uruchamiający może ją wziąć, 2 właśnie ją uruchamia.
+ * Wątek gry zabiera listę z powrotem (1 -> 0) przy pierwszym dostępie (tgl_list_take). */
+volatile LONG tgl_kq;
+static HANDLE kq_ev, kq_thr;
+static volatile LONG kq_quit;
+
+static DWORD WINAPI kq_main(LPVOID arg)
+{
+    (void)arg;
+    for (;;) {
+        WaitForSingleObject(kq_ev, INFINITE);
+        if (kq_quit)
+            return 0;
+        while (tgl_kq == 1 && !kq_quit) {
+            if (engine_idle()) {
+                if (__sync_bool_compare_and_swap(&tgl_kq, 1, 2)) {
+                    list_flush();
+                    tgl_prof.kq_kicks++;
+                    __atomic_store_n(&tgl_kq, 0, __ATOMIC_RELEASE);
+                }
+                break;
+            }
+            tgl_prof.kq_polls++;
+            Sleep(1);
+        }
+    }
+}
+
+void tgl_list_take_slow(void)
+{
+    if (__sync_bool_compare_and_swap(&tgl_kq, 1, 0)) {
+        tgl_prof.kq_back++;
+        return;
+    }
+    while (tgl_kq) {
+        tgl_prof.kq_spin++;
+        Sleep(0);
+    }
+}
+
+void tgl_list_handoff(void)
+{
+    if (!tgl_cfg.lazyfinish || tgl_cfg.nokick || !tgl_list.ok || tgl_list.p == tgl_list.base)
+        return;
+    if (!kq_thr) {
+        DWORD id;
+        kq_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+        kq_thr = kq_ev ? CreateThread(NULL, 16384, kq_main, NULL, 0, &id) : NULL;
+        if (!kq_thr) {
+            tgl_log("hw: lazyfinish: brak wątku uruchamiającego (%lu)", GetLastError());
+            if (kq_ev)
+                CloseHandle(kq_ev);
+            kq_ev = NULL;
+            tgl_cfg.lazyfinish = 0;         /* bez wątku: z powrotem jak w specyfikacji */
+            return;
+        }
+        SetThreadPriority(kq_thr, THREAD_PRIORITY_HIGHEST);
+        tgl_log("hw: lazyfinish: wątek uruchamiający %lx", id);
+    }
+    tgl_prof.kq_hand++;
+    __atomic_store_n(&tgl_kq, 1, __ATOMIC_RELEASE);
+    SetEvent(kq_ev);
+}
+
+static void kq_stop(void)
+{
+    if (!kq_thr)
+        return;
+    kq_quit = 1;
+    SetEvent(kq_ev);
+    WaitForSingleObject(kq_thr, 500);
+    CloseHandle(kq_thr);
+    CloseHandle(kq_ev);
+    kq_thr = kq_ev = NULL;
+    kq_quit = 0;
+
 }
 
 DWORD tgl_hw_cmd2d_extra(void)

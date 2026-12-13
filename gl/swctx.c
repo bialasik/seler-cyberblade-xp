@@ -820,6 +820,7 @@ int tgl_swap(HDC hdc)
 
     TP_ADD(TP_SWAP, t0);
     tgl_prof_frame();
+    tgl_list_handoff();
     return r;
 }
 

@@ -217,6 +217,9 @@ Aktualny stan i otwarte tematy w skrócie: `docs/10-przekazanie.md`.
    Dalej przez układ: `GL_COMBINE` (bez DOT3 i interpolacji kolorem), `GL_CLAMP_TO_BORDER`
    i tekstury z paletą (łatka Mesy 0002), licznik rysowania programowego w logu przy `log=1`
    (`GLBENCH c`, `glfx.sh NAZWA "ini" c`).
+   Opcja `lazyfinish=1` (domyślnie 0, `docs/07`, `docs/09`): `glFlush`, `glFinish` i kopia na
+   ekran bez czekania na układ, zaległą listę po SwapBuffers uruchamia wątek; Quake 3 640×480
+   pełny ekran 48,9 → 57,0 fps, okno 46,2 → 54,0, 1024×768 23,4 → 23,6 (granica wypełniania).
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).
