@@ -307,7 +307,7 @@ Pliki: `gl/hwtri.c` (trójkąty i stan układu), `gl/hwtex.c` (tekstury w pamię
 komend w `gl/hw.c`, wypełnienia i powierzchnie tekstur w `gl/surf.c`. Ustawienia w `TRIDGL.INI`:
 `tri=1` (domyślne; 0 = rysuje swrast jak w G3), `tex=1` (domyślne; 0 = teksturowane trójkąty
 rysuje swrast), `tex32=0` (tekstury bez rozmiaru w 16 bitach; 1 = w 32 bitach), `dither=1`,
-`listkb=128` (co ile KB lista idzie do układu).
+`listkb=128` (w G4, zmienione w G5).
 
 **Jak to działa** (pewne, sprawdzone obrazami):
 
@@ -436,7 +436,7 @@ procesor nie zapisał następnej listy.
   GDI przy obiekcie DirectDraw czeka na koniec list (`docs/03`), więc nie pisze do ekranu
   w trakcie kopii. Kodowanie kopii w liście to nasze przeniesienie kopii MMIO z HAL-a
   (oryginał w zapisach kopii w liście nie ma), sprawdzone zrzutami ekranu przez GDI.
-- **Listy po 32 KB** (`listkb=32`, domyślnie, było 128): układ zaczyna pracę wcześniej
+- **Listy po 32 KB** (`listkb=32`, w części 1, było 128): układ zaczyna pracę wcześniej
   w klatce (128 KB: 33,5 fps, 32 KB: 34,9, 16 KB: 34,1 przy samym Clear w liście).
 
 **Wyniki** (Quake 3 `demo001`, okno 640×480, 16 bpp, dithering włączony):
@@ -482,8 +482,110 @@ sprawdzonych, gra 35,0 fps przy stałym rysowaniu GDI obok. Pierwsze przebiegi z
 złych pikseli także w trybie `null` (ICD nie dotyka układu) i ze starą ścieżką: dolna część okna
 `GDISTRES` leżała pod paskiem zadań. Okno przesunięte wyżej (y = 480).
 
-**Dalej:** Quake 3 w 32 bpp (bufory 32-bitowe i Z24S8 w układzie), bloki tekstur (ok. 90 na
-klatkę), G6 (solidność).
+## G5: wydajność w 16 bpp, część 2 (13.12.2026)
+
+**Rosnące listy** (domyślnie `lazy=1`, `listkb=4`). Po każdych 4 KB ICD sprawdza,
+czy poprzednia lista jeszcze działa. Jeśli tak, procesor dopisuje do bieżącej listy
+aż do kolejnego sprawdzenia lub końca odcinka AGP. Jeżeli układ jest wolny, ICD wysyła
+listę. Jawne opróżnienie nadal wymusza wysłanie i przechodzi przez te same kontrole
+bezczynności oraz własności silnika. Powrót do części 1 przez `lazy=0` i `listkb=32`.
+
+Quake 3 `demo001`, okno 640×480×16, Z16, `picmip 1`, `GL_LINEAR_MIPMAP_NEAREST`,
+światła dynamiczne włączone. W jednej serii stałe 32 KB dały 38,2 fps, rosnąca
+lista sprawdzana co 32 KB dała 40,3 fps, co 8 KB 42,6 fps i co 4 KB **43,2 fps**.
+Dziewięć zrzutów GLBENCH zgodnych ze wzorcem według porównania w pierwszej sesji.
+
+Próby wycofane lub bez zysku:
+
+- Odroczenie wysyłania przy SwapBuffers z dodatkowym wątkiem dało 42,7 zamiast
+  43,2 fps, przy 320×240 odpowiednio 57,7 i 59,5 fps.
+- Pełny ekran 640×480, eksperymentalna wersja z przełączaniem buforów dała 46,1 fps
+  wobec 45,8 fps z kopią. Po GLBENCH pozostał ustawiony bit 2 CR51. Kod usunięty,
+  po przywróceniu kopii wykonano restart.
+- Dithering włączony i wyłączony dał w oknie po 43,3 fps.
+
+**Profil klatek.** `[gl]` w TRIDGL.INI, `log=1` i `frametimes=1` (domyślnie 0).
+Przy zamykaniu kontekstu ICD wypisuje do TRIDGL.LOG pierwsze 2048 odstępów między
+SwapBuffers. Po słowie `times` jest indeks od zera i do 16 czasów w µs. Profil jest
+wspólny dla procesu. W logu narastającym należy brać ostatni start ICD. Histogram
+obejmuje też ładowanie gry. W poniższej serii z 1378 odstępów bierzemy ostatnie
+1345 między 1346 klatkami dema. Ich suma zgadza się z czasem z konsoli gry.
+
+Porównanie plików z tej samej sekwencji klatek:
+
+```sh
+python3 -I tools/tecra/frametimes.py --last 1345 work/results/g5/diag/0.log work/results/g5/diag/4.log
+```
+
+**Koszt grup trójkątów.** Tymczasowa wersja ICD pomijała wybraną grupę w `hw_tri`
+po odrzuceniu tylnych ścian. Zostają transformacje i część pracy nad stanem. Zmienia
+się obraz, także zawartość Z i koszt kolejnych przejść. Wyników nie można sumować.
+Ostatnia kolumna to średnia dla tych samych 68 odstępów, które były najdłuższe
+w pierwszym przebiegu kontrolnym. Pliki lokalne w `work/results/g5/diag/`.
+
+| Plik | Pominięta grupa | fps | p99 (ms) | ≥40 ms | 68 odstępów (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 0 | żadna | 43,3 | 44,3 | 30 | 40,21 |
+| 1 | mieszanie ONE, ONE | 44,5 | 42,4 | 17 | 38,22 |
+| 2 | mieszanie z celem ONE, źródło inne niż ONE | 45,9 | 39,7 | 14 | 35,65 |
+| 4 | mieszanie z celem innym niż ONE | 52,0 | 28,5 | 0 | 24,59 |
+| 7 | całe mieszanie | 56,8 | 22,8 | 0 | 19,42 |
+| 8 | bez mieszania, dwie jednostki tekstur | 51,9 | 39,0 | 13 | 35,16 |
+| 16 | bez mieszania, najwyżej jedna jednostka | 45,1 | 44,3 | 25 | 40,02 |
+| 0b | żadna, powtórzenie | 43,2 | 44,3 | 30 | 40,17 |
+
+W okolicy odstępów 937–942 (numeracja od zera po odcięciu ładowania) grupa 4
+odpowiada za dużą część spadku płynności. Po jej pominięciu czasy spadają z ok.
+50 do 20 ms i brakuje części HUD. Nie ustalono, które efekty są w tym miejscu
+widoczne. Pomijanie trójkątów służyło wyłącznie do diagnozy.
+
+**Próby bez pomijania geometrii.** Ograniczenie powtórzeń w bloku rejestrów
+tekstur (plik 256) wyeliminowało 1 160 857 zapisów w przebiegu, ale dało 43,2 fps.
+W połączeniu z testem alfa (288) wyszło 43,9 fps wobec 44,0 z samym testem
+alfa (32). Wersja z ograniczeniem zapisów wycofana.
+
+**Odrzucanie przezroczystych pikseli** (`alphazero=1`, domyślnie włączone tylko przy nieaktywnym ditheringu sprzętowym).
+Przy równaniu ADD i współczynnikach SRC_ALPHA i ONE_MINUS_SRC_ALPHA lub ONE
+fragment o zerowej alfie pozostawia kolor celu. Wtedy ICD może włączyć sprzętowy
+test alfa GREATER 0, jeśli aplikacja nie używa własnego testu, nie zapisuje Z i układ nie wykonuje ditheringu.
+Szablon trafia do swrast. Test nie zmienia współczynników mieszania.
+
+Ważne ograniczenie potwierdzone zrzutami. GLBENCH pkz, testy 116 i 117, osiem
+warstw tekstury RGBA z przezroczystym pasem i gradientem alfa. Pierwsza wersja
+bez warunku na dithering (`a0` i `a1`) dawała w Quake 3 43,3 i 44,0 fps, ale
+z ditheringiem w obu testach GLBENCH zmieniała 46 800 z 307 200 pikseli.
+Bez ditheringu (`d0` i `d1`) pary BMP są identyczne. Dlatego kod sprawdza
+bit EN_DITHER przy składaniu stanu. Ustawienie `dither=1` pozostaje domyślne.
+Wymuszenie `alphazero=0` wyłącza optymalizację niezależnie od ditheringu.
+
+Końcowy ICD, `dither=0`, porównanie `g0.log` i `g1.log` w tej samej wersji DLL:
+
+| alphazero | fps | p99 (ms) | maks. (ms) | ≥40 ms | średnia 68 najwolniejszych z g0 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 43,2 | 44,3 | 51,7 | 30 | 40,18 |
+| 1 | 43,9 | 42,6 | 48,2 | 19 | 38,35 |
+
+Zrzuty GLBENCH 116 i 117 zgodne bajt w bajt przy `dither=0` (g0/g1) oraz
+przy `dither=1` (gd wobec a0, czyli wersji kontrolnej bez optymalizacji).
+Porównanie nie obejmowało zrzutów Quake 3. Na Tecrze po testach przywrócono
+poprzedni ICD, INI z `dither=0` i poprzedni GLBENCH.
+
+**GLBENCH p.** We wcześniejszych pomiarach `z` i `zodrz` miały odwróconą kolejność
+głębokości, `q3` odrzucał siedem z ośmiu warstw, a w `addz` wszystkie przechodziły
+(brak zapisu Z i głębokość mniejsza od wartości Clear). Po poprawce 30 klatek
+na test w oknie 640×480, osiem warstw z Clear i SwapBuffers, czasy na klatkę
+z `work/results/g5/diag/fill.txt`:
+
+| Test | Wynik (ms) |
+| --- | ---: |
+| z, osiem zapisanych warstw | 23,59 |
+| zodrz, tylko pierwsza zapisana | 11,34 |
+| q3, dwie tekstury i osiem zapisanych warstw | 39,21 |
+| q3add, test Z bez zapisu, mieszanie ONE, ONE | 34,53 |
+| addz, odrzucenie wszystkich warstw przez Z | 9,60 |
+
+Dalsze pomiary G5, w tym ustawienie `coverage=1`, opisuje
+[analiza wydajności OpenGL w 16 bpp](09-wydajnosc-opengl-16bpp.md).
 
 ## Ryzyka
 

@@ -12,6 +12,7 @@
  *   k   krótko: 3 klatki na test (do testów poprawności na wolnych ścieżkach)
  *   r   po każdym teście odczyt tylnego bufora przez glReadPixels do C:\TRIDTEST\GLRn.BMP
  *       (przed SwapBuffers ostatniej klatki), z czasem odczytu w wynikach
+ *   p   zamiast testów 1-9 testy wypełniania (niżej, P1-P17): po 8 warstw na całe okno
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -29,6 +30,24 @@
  *              (ARB_multitexture), test Z
  *   9 q3pass   jak q3 bez multitekstury: dwa przejścia na powierzchnię w jednym LockArrays,
  *              drugie z mieszaniem DST_COLOR (ścieżka Quake 3 dla kart z jedną teksturą)
+ * Testy wypełniania (opcja p), każdy 8 prostokątów na całe okno, Mpix/s z czasu klatki
+ * (z Clear i SwapBuffers; koszt warstwy = różnica z P1 przez 8):
+ *   P1 pusty     bez warstw          P2 kolor     sam kolor, bez Z
+ *   P3 z         Z, każda warstwa bliżej (wszystkie przechodzą)
+ *   P4 zodrz     Z, pierwsza najbliżej (reszta odrzucona)
+ *   P5 near1     tekstura 256x256, GL_NEAREST, 1 teksel na piksel
+ *   P6 lin1      jak wyżej, LINEAR_MIPMAP_NEAREST
+ *   P7 lin4mip   pomniejszenie 4x, LINEAR_MIPMAP_NEAREST
+ *   P8 lin4      pomniejszenie 4x, GL_LINEAR bez mipmap
+ *   P9 tri1      1 teksel na piksel, LINEAR_MIPMAP_LINEAR
+ *   P10 lm       tekstura i mapa światła 128x128 (dwie jednostki), bez Z
+ *   P11 q3       jak lm z Z (wszystkie przechodzą)
+ *   P12 add      tekstura z mieszaniem ONE, ONE, bez Z
+ *   P13 q3add    tekstura, test Z bez zapisu (LEQUAL, bliżej), mieszanie ONE, ONE
+ *   P14 addat    jak add, ale alfa fragmentu 0 i test alfa GREATER 0: wszystkie odrzucone
+ *   P15 addz     jak q3add, ale test Z LESS: wszystkie odrzucone przez Z
+ *   P16 alpha    tekstura RGBA z pasami alfa 0 i gradientem, SRC_ALPHA, ONE_MINUS_SRC_ALPHA
+ *   P17 alphaadd jak alpha, SRC_ALPHA, ONE
  * Brakujące rozszerzenia: test zapisuje "brak" i idzie dalej.
  *
  * Kod wyjścia: 0 = OK, inaczej numer kroku z błędem. Bez CRT. Kod własny.
@@ -69,14 +88,16 @@ typedef struct VQ {                 /* wierzchołek jak tess w Quake 3 */
 static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
-static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback;
+static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
-static GLuint g_tex, g_lm;
+static GLuint g_tex, g_lm, g_rgba;
 static PFN_LOCK p_lock;
 static PFN_UNLOCK p_unlock;
 static PFN_ACTIVE p_active, p_client_active;
+typedef void (APIENTRY *PFN_MTC2F)(GLenum unit, GLfloat s, GLfloat t);
+static PFN_MTC2F p_mtc;
 
 static V2 g_tris[NTRI * 3], g_tiny[NTRI * 3], g_back[NTRI * 3];
 static V2 g_qv[NTRI * 2];
@@ -288,8 +309,9 @@ static int init(void)
         glGetIntegerv(0x84E2 /* GL_MAX_TEXTURE_UNITS_ARB */, &units);
         p_active = (PFN_ACTIVE)(void (*)(void))wglGetProcAddress("glActiveTextureARB");
         p_client_active = (PFN_ACTIVE)(void (*)(void))wglGetProcAddress("glClientActiveTextureARB");
+        p_mtc = (PFN_MTC2F)(void (*)(void))wglGetProcAddress("glMultiTexCoord2fARB");
         out("jednostki tekstur: %ld\r\n", (long)units);
-        if (units < 2)
+        if (units < 2 || !p_mtc)
             p_active = p_client_active = NULL;
     }
     out("glLockArraysEXT %s, glActiveTextureARB %s\r\n", p_lock && p_unlock ? "tak" : "brak",
@@ -447,6 +469,21 @@ static int make_textures(void)
     upload_mips(LMSZ, 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if (g_fill) {
+        static BYTE rgba[64 * 64 * 4];
+        int x, y;
+        for (y = 0; y < 64; y++)
+            for (x = 0; x < 64; x++) {
+                BYTE *p = &rgba[(y * 64 + x) * 4];
+                p[0] = 4 * y;
+                p[1] = 255 - 4 * x;
+                p[2] = 127;
+                p[3] = x < 32 ? 0 : (x - 32) * 255 / 31;
+            }
+        glGenTextures(1, &g_rgba);
+        glBindTexture(GL_TEXTURE_2D, g_rgba);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
     CHECK(10, glGetError() == GL_NO_ERROR);
     return 0;
@@ -648,6 +685,85 @@ static int f_q3pass(void)
     return 0;
 }
 
+/* ---------- wypełnianie ---------- */
+
+#define LAYERS 8
+
+typedef struct FILLCFG {
+    int z;                          /* 0 bez Z, 1 przechodzą, 2 odrzucone, 3 test bez zapisu */
+    int tex;                        /* 0 brak, 1 tekstura, 2 tekstura i mapa światła */
+    GLenum minf, magf;
+    float scale;                    /* teksele na piksel */
+    int blend;                      /* 1: ONE/ONE, 2: alfa, 3: alfa/ONE */
+    int kill;                       /* 1: alfa 0 i test alfa, 2: test Z LESS (równe odrzucone) */
+} FILLCFG;
+
+static FILLCFG g_fc;
+
+static int f_fill(void)
+{
+    float sw = (float)g_w / TEXSZ * g_fc.scale, sh = (float)g_h / TEXSZ * g_fc.scale;
+    int i;
+
+    if (g_fc.tex == 2 && !p_active)
+        return 1;
+    glDepthMask(g_fc.z == 3 ? GL_FALSE : GL_TRUE);
+    glDepthFunc(g_fc.kill == 2 ? GL_LESS : GL_LEQUAL);
+    if (g_fc.kill == 1) {
+        glEnable(GL_ALPHA_TEST);
+        glAlphaFunc(GL_GREATER, 0.0f);
+    }
+    if (g_fc.blend) {
+        glEnable(GL_BLEND);
+        glBlendFunc(g_fc.blend == 1 ? GL_ONE : GL_SRC_ALPHA,
+                    g_fc.blend == 2 ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE);
+    }
+    if (g_fc.tex) {
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, g_fc.blend >= 2 ? g_rgba : g_tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, g_fc.minf);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, g_fc.magf);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, g_fc.kill == 1 ? GL_MODULATE : GL_REPLACE);
+    }
+    if (g_fc.tex == 2) {
+        p_active(GL_TEXTURE1_ARB);
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, g_lm);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        p_active(GL_TEXTURE0_ARB);
+    }
+    glBegin(GL_QUADS);
+    for (i = 0; i < LAYERS; i++) {
+        /* Wysyłamy -z, więc glOrtho(-1, 1) daje głębokość (1+z)/2.
+         * 1: coraz bliżej, 2: przechodzi tylko pierwsza warstwa.
+         * Bez zapisu Z porównujemy z 1 po Clear, także w próbie LESS. */
+        float z = g_fc.kill == 2 ? 1.0f : g_fc.z == 3 ? 0.0f
+                  : g_fc.z == 2 ? -0.8f + 0.1f * (float)i : 0.8f - 0.1f * (float)i;
+        float c = 0.3f + 0.08f * (float)i;
+        glColor4f(c, 1.0f - c, 0.5f, g_fc.kill == 1 ? 0.0f : 1.0f);
+        if (g_fc.tex == 2) p_mtc(GL_TEXTURE1_ARB, 0, 0);
+        glTexCoord2f(0, 0);   glVertex3f(0, 0, -z);
+        if (g_fc.tex == 2) p_mtc(GL_TEXTURE1_ARB, 1, 0);
+        glTexCoord2f(sw, 0);  glVertex3f((float)g_w, 0, -z);
+        if (g_fc.tex == 2) p_mtc(GL_TEXTURE1_ARB, 1, 1);
+        glTexCoord2f(sw, sh); glVertex3f((float)g_w, (float)g_h, -z);
+        if (g_fc.tex == 2) p_mtc(GL_TEXTURE1_ARB, 0, 1);
+        glTexCoord2f(0, sh);  glVertex3f(0, (float)g_h, -z);
+    }
+    glEnd();
+    if (g_fc.tex == 2) {
+        p_active(GL_TEXTURE1_ARB);
+        glDisable(GL_TEXTURE_2D);
+        p_active(GL_TEXTURE0_ARB);
+    }
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_BLEND);
+    glDisable(GL_ALPHA_TEST);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LEQUAL);
+    return 0;
+}
+
 /* ---------- przebieg ---------- */
 
 typedef struct TEST {
@@ -812,9 +928,51 @@ static int run_all(DWORD mult)
         { "q3", f_q3, 1, NSURF * SIDX / 3, 0 },
         { "q3pass", f_q3pass, 1, NSURF * SIDX / 3, 0 },
     };
+    static const struct { const char *name; FILLCFG c; int layers; } fills[] = {
+        { "pusty",   { 0, 0, 0, 0, 0, 0, 0 }, 0 },
+        { "kolor",   { 0, 0, 0, 0, 0, 0, 0 }, 1 },
+        { "z",       { 1, 0, 0, 0, 0, 0, 0 }, 1 },
+        { "zodrz",   { 2, 0, 0, 0, 0, 0, 0 }, 1 },
+        { "near1",   { 0, 1, GL_NEAREST, GL_NEAREST, 1.0f, 0, 0 }, 1 },
+        { "lin1",    { 0, 1, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "lin4mip", { 0, 1, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 4.0f, 0, 0 }, 1 },
+        { "lin4",    { 0, 1, GL_LINEAR, GL_LINEAR, 4.0f, 0, 0 }, 1 },
+        { "tri1",    { 0, 1, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "lm",      { 0, 2, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "q3",      { 1, 2, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "add",     { 0, 1, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 1, 0 }, 1 },
+        { "q3add",   { 3, 1, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 1, 0 }, 1 },
+        { "addat",   { 0, 1, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 1, 1 }, 1 },
+        { "addz",    { 3, 1, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 1, 2 }, 1 },
+        { "alpha",   { 3, 1, GL_LINEAR, GL_LINEAR, 1.0f, 2, 0 }, 1 },
+        { "alphaadd",{ 3, 1, GL_LINEAR, GL_LINEAR, 1.0f, 3, 0 }, 1 },
+    };
     int i;
 
     glViewport(0, 0, g_w, g_h);
+    if (g_fill) {
+        glClearColor(0.125f, 0.19f, 0.25f, 1.0f);
+        glClearDepth(1.0);
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glOrtho(0, g_w, g_h, 0, -1, 1);
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+        glDisable(GL_CULL_FACE);
+        for (i = 0; i < (int)(sizeof fills / sizeof fills[0]); i++) {
+            TEST t;
+            t.name = fills[i].name;
+            t.frame = fills[i].layers ? f_fill : f_clear;
+            t.z = fills[i].c.z != 0;
+            t.per_frame = fills[i].layers ? LAYERS * g_w * g_h : g_w * g_h;
+            t.pixels = 1;
+            g_fc = fills[i].c;
+            if (run_test(100 + i + 1, &t, g_short ? 3 : 30 * mult) < 0)
+                return -1;
+        }
+        mark(0);
+        return 0;
+    }
     glClearColor(0.125f, 0.19f, 0.25f, 1.0f);
     glClearDepth(1.0);
     set_2d();
@@ -847,6 +1005,8 @@ void WinMainCRTStartup(void)
                 g_short = 1;
             else if (*a == 'r')
                 g_readback = 1;
+            else if (*a == 'p')
+                g_fill = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }

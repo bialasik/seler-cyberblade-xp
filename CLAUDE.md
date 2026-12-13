@@ -46,6 +46,7 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/06-tryb-new.md` | projekt trybu `new`: co zostaje w oryginale, jeden właściciel silnika, etapy N0–N3, testy i kryteria |
 | `docs/07-opengl.md` | OpenGL: własny ICD `tridgl.dll` na rdzeniu Mesy 7.8.2 z układem programowanym wprost, etapy G0–G6, cel Quake 3; budowanie, instalacja na Tecrze, wyniki G0 |
 | `docs/08-rejestry-3d.md` | rejestry silnika 3D z przemiatania stanów D3D (G1): wierzchołek, komenda trójkąta, Z, szablon, mieszanie, mgła, tekstury i gniazda mipmap, kombinery |
+| `docs/09-wydajnosc-opengl-16bpp.md` | G5 w 16 bpp, plan, profil tekstur i synchronizacji, wyniki na Tecrze |
 | `gl/` | `tridgl.dll` (ICD OpenGL): `icd.c` (eksporty `Drv*`, formaty pikseli), `swctx.c` (kontekst Mesy, rysowanie programowe, tryb null), `surf.c` (bufory okna jako powierzchnie DirectDraw w pamięci karty, SwapBuffers przez Blt), `hw.c` (dostęp do układu przez blok HAL-a pod Win16Mutex), `crt9x.c`, `glsl_stub.c`, `mesa-patches/`, `gen_matypes.py`; `make` w tym katalogu (źródła Mesy z `scripts/fetch-mesa.sh`) |
 | `hal/` | nowy `trid9910.dll`: pośrednik ładujący oryginał, tryby `orig`, `measure` i `new` (`newhal.c`, etapy N0–N1 z `docs/06`), `make` w tym katalogu; `w16lock.h` (Win16Mutex), `tridicd.h` (blok `TridHalIcd`: interfejs HAL → ICD i protokół `owner`) |
 | `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`, `GDISTRES.EXE`, `LISTTEST.EXE`, `CAPDUMP.EXE`, `GLBENCH.EXE`, `STATESWP.EXE`, `W16TEST.EXE`), `tecractl.py` (sterowanie z Maca), `capdec.py` (dekoder zapisu list komend), `g1map.py` (mapa stan D3D → rejestry z przemiatania), `fakeagent.py` (atrapa do testów), `tridev.h` i `tridcap.h` (liczniki, pierścień zdarzeń i zapis list HAL-a) |
@@ -171,7 +172,23 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    profil czasu w ICD; Clear i kopia na ekran silnikiem 2D wprost w liście ICD (bez Blt HAL-a,
    który czekał na układ), listy po 32 KB, jeden nowy wierzchołek dla trójkątów dzielących krawędź: Quake 3 38,3 fps
    w oknie, 39,6 w pełnym ekranie (było 32,1);
-   granica jest teraz w układzie (ok. 26 ms na klatkę w 640×480).
+   wtedy ok. 26 ms na klatkę w 640×480. G5, część 2 (13.12.2026): priorytet to
+   wydajność w 16 bpp i spadki płynności przy efektach. Rosnące listy (`lazy=1`,
+   `listkb=4`, domyślne) dają w oknie 43,2–43,3 fps. Największe skoki czasu klatki
+   w demo001 znikają przy pominięciu mieszania z celem innym niż ONE (znika też HUD,
+   wyłącznie eksperyment, przełącznika skip nie ma w ICD). Pomiar z `frametimes=1`
+   i `log=1`, porównanie `python3 -I tools/tecra/frametimes.py --last 1345 LOG1 LOG2`.
+   Poprawione testy Z w GLBENCH p. Próby z odroczeniem SwapBuffers, przełączaniem
+   buforów i skracaniem bloków tekstur wycofane. Przy `dither=0`
+   nowy ICD z `alphazero=1` daje 43,9 fps zamiast 43,2 i 19 zamiast 30 odstępów ≥40 ms.
+   Optymalizacja blokowana przy sprzętowym ditheringu (różnice w GLBENCH 116/117).
+   Na Tecrze przywrócone pliki sprzed prób. Wyniki w docs/07, logi w work/results/g5/diag/.
+   G5, część 3 w `docs/09-wydajnosc-opengl-16bpp.md`, logi w `work/results/g5/cover/`.
+   Profil `log=1`, `coverage=1`, analiza przez `tools/tecra/glcoverage.py`. W odstępach
+   937–942 obiekt 1233 (64×64, SRC_ALPHA, ONE_MINUS_SRC_ALPHA) pokrywa średnio 10,35
+   ekranów na klatkę. Jeden glFinish na klatkę. Większy pitch i selektywne update bez zysku.
+   Stałe rozmiary kopii wierzchołków i oznaczanie tekstur przy emisji stanu zostają
+   (320×240 59,9 → 61,7 fps, 640×480 44,0 → 44,1). Na Tecrze przywrócono pliki sprzed testów.
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

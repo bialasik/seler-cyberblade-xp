@@ -24,17 +24,21 @@ struct tgl_pf {
 
 struct tgl_cfg {
     int log;        /* 1 = log wywołań Drv* do TGL_LOG */
+    int coverage;   /* pole trójkątów i oczekiwanie w każdym odstępie */
+    int frametimes; /* 1 = czasy między SwapBuffers do logu po zakończeniu pomiaru */
     int null;       /* 1 = bez rasteryzacji, bez Clear i bez wyświetlania */
     int hw;         /* 1 = dostęp do układu przez HAL (G2: na razie tylko test przy otwarciu) */
     int vram;       /* 1 = bufory okien jako powierzchnie DirectDraw w pamięci karty (G3) */
     int tri;        /* 1 = trójkąty rysuje układ przez listy komend (G4) */
     int dither;     /* 1 = dithering w układzie, gdy GL_DITHER (domyślnie włączony w GL) */
-    int listkb;     /* po ilu KB lista idzie do układu, zanim się zapełni */
+    int listkb;     /* co ile KB sprawdzamy, czy uruchomić listę */
     int tex;        /* 1 = tekstury w pamięci karty i teksturowanie w układzie (G4b) */
     int tex32;      /* 1 = tekstury bez rozmiaru (GL_RGB, GL_RGBA) w 32 bitach, 0 = w 16 */
     int lclear;     /* 1 = Clear silnikiem 2D w liście ICD (G5), 0 = przez Blt HAL-a */
     int lpresent;   /* 1 = SwapBuffers w oknie: kopia na ekran w liście ICD (G5), 0 = Blt HAL-a */
     int vreuse;     /* 1 = trójkąt dzielący krawędź z poprzednim wysyła jeden nowy wierzchołek (G5) */
+    int alphazero;  /* pomijanie całkowicie przezroczystych fragmentów przy mieszaniu */
+    int lazy;       /* lista rośnie, dopóki układ pracuje (G5) */
 };
 
 extern struct tgl_cfg tgl_cfg;
@@ -83,7 +87,8 @@ DWORD tgl_hw_cmd2d_extra(void);             /* bity 16 i 17 słowa komendy 2D (z
  * tgl_list.p to miejsce następnego słowa, tgl_list.end granica (z zapasem). Kto zaczyna
  * pisać do świeżej listy (tgl_list.fresh), wysyła najpierw pełny stan. */
 struct tgl_list {
-    DWORD *p, *end;
+    DWORD *p, *end;             /* end: następne sprawdzenie (co listkb), cap: koniec odcinka */
+    DWORD *cap;
     DWORD *base;
     int fresh;                  /* lista pusta od ostatniego uruchomienia: stan od nowa */
     DWORD serial;               /* rośnie z każdą nową listą (odcinkiem) */
@@ -122,6 +127,7 @@ enum {
     TP_SYNC,        /* pełna synchronizacja z układem poza flush (tekstury, swrast) */
     TP_UPDATE,      /* hwtri_update (przeliczenie stanu) */
     TP_TEXLOAD,     /* kopia poziomów tekstur do pamięci karty */
+    TP_FINISH,      /* czekanie na bezczynność po opróżnieniu w glFinish */
     TP_N
 };
 struct tgl_prof {
@@ -129,7 +135,11 @@ struct tgl_prof {
     DWORD n[TP_N];
     DWORD frames;
     DWORD kick_idle, kick_busy;     /* przy uruchomieniu listy układ już bezczynny / jeszcze pracował */
+    DWORD extend;                   /* lazy: układ pracował, lista rośnie bez czekania */
     unsigned long long first, last; /* pierwszy i ostatni SwapBuffers */
+    DWORD hist[6];                  /* klatki: <20, <30, <40, <60, <100, >=100 ms */
+    unsigned long long hist_t[6];   /* czas w tych klatkach */
+    unsigned long long max;         /* najdłuższa klatka */
 };
 extern struct tgl_prof tgl_prof;
 static inline unsigned long long tgl_tsc(void)
@@ -141,5 +151,11 @@ static inline unsigned long long tgl_tsc(void)
 #define TP_ADD(cat, t0) (tgl_prof.t[cat] += tgl_tsc() - (t0), tgl_prof.n[cat]++)
 void  tgl_prof_frame(void);                 /* przy każdym SwapBuffers */
 void  tgl_prof_log(void);
+
+#define FRAME_SAMPLES 2048
+void coverage_tri(int group, DWORD tex, DWORD blend, DWORD width, DWORD height,
+                  DWORD flags, float area, int zero);
+void coverage_frame(DWORD cycles_ms);
+void coverage_log(void);
 
 #endif

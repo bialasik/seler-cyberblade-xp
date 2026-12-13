@@ -1,0 +1,228 @@
+# OpenGL w 16 bpp na Tecrze 8200 — analiza i plan G5
+
+13 grudnia 2026. Punkt odniesienia to Quake 3 Arena Demo 1.11, timedemo
+`demo001`, okno 640×480, RGB565, Z16, picmip 1, GL_LINEAR_MIPMAP_NEAREST,
+multitekstura i dynamiczne światła. [Metoda i historia pomiarów](07-opengl.md).
+Kod przed dalszymi próbami obejmuje rosnące listy AGP i warunkowe `alphazero`.
+
+## Budżet klatki
+
+Przy `dither=0` i `alphazero=1` zmierzyliśmy 43,9 fps (22,8 ms). Pierwszy
+cel roboczy to 50 fps i mniej skoków powyżej 33 ms przy zachowaniu obrazu.
+Osiągalność 60 fps pozostaje otwarta.
+
+| Cel w fps | Budżet w ms | Do odzyskania w ms |
+| ---: | ---: | ---: |
+| 45 | 22,2 | 0,6 |
+| 50 | 20,0 | 2,8 |
+| 55 | 18,2 | 4,6 |
+| 60 | 16,7 | 6,1 |
+
+## Co pokazują te same fragmenty dema
+
+Seria diagnostyczna z ditheringiem, przed optymalizacją alfa. Pliki w
+`work/results/g5/diag/`. Z każdego przebiegu bierzemy ostatnie 1345 odstępów
+między SwapBuffers. W kolumnie „wolne” porównujemy te same 30 indeksów, dla
+których w 0.log czas wynosił co najmniej 40 ms. Ostatnia kolumna obejmuje sześć
+kolejnych odstępów 937–942, licząc od zera. Czasy są średnimi w ms.
+
+| Plik | Pominięta geometria | fps | Wolne | 937–942 |
+| --- | --- | ---: | ---: | ---: |
+| 0 | brak | 43,3 | 44,83 | 50,31 |
+| 0b | brak, powtórzenie | 43,2 | 44,50 | 50,15 |
+| 1 | ONE, ONE | 44,5 | 42,40 | 49,19 |
+| 2 | cel ONE, źródło inne niż ONE | 45,9 | 40,91 | 49,80 |
+| 4 | mieszanie z celem innym niż ONE | 52,0 | 23,66 | 19,31 |
+| 7 | całe mieszanie | 56,8 | 18,98 | 18,35 |
+| 8 | dwie tekstury bez mieszania | 51,9 | 40,64 | 50,18 |
+| 16 | najwyżej jedna tekstura bez mieszania | 45,1 | 44,59 | 50,65 |
+
+Grupy 4 i 8 skracają demo o zbliżony czas (5,20 i 5,17 s), ale w najwolniejszym
+fragmencie dominuje grupa 4. Łącznie 30 wolnych odstępów odpowiada tylko za
+0,64 s z 5,20 s różnicy grupy 4. Dla średniej warto uwzględnić też typowe klatki.
+Pomijanie geometrii zmienia obraz, w tym HUD, oraz zawartość Z i koszt kolejnych
+przejść. Wyników nie sumujemy. Nie ustalono, które konkretne efekty widać
+w tym fragmencie. W docelowym ICD nie ma przełącznika skip.
+
+## Przegląd kodu i priorytety
+
+1. **Profil tekstur i mieszania.** W `gl/hwtri.c` po odrzuceniu tylnych ścian
+   mamy pozycje ekranowe i stan jednostek. Pole z wyznacznika podzielonego przez
+   dwa pozwala znaleźć kosztowne warstwy. To przybliżenie pokrycia przed testami
+   Z i alfa. Sprawdzić osobno sceny wolne i typowe, liczbę trójkątów, identyfikatory
+   tekstur, współczynniki mieszania i sumę pól. Pomiar nie powinien usuwać HUD.
+2. **Przezroczystość.** Sprawdzić, ile pracy można odrzucić przed rasteryzacją.
+   W `gl/hwtex.c` przy ładowaniu można wyznaczyć obszar niezerowej alfy.
+   Uwzględnić aktualizacje poziomów, mipmapy, filtrację, powtarzanie, kombinery,
+   interpolację perspektywiczną, dithering i zapisy Z. Najpierw zbadać całe
+   trójkąty. Przycinanie geometrii wymaga dodatkowo kontroli szwów i LOD.
+   Wcześniejszy test alfa na układzie działa tylko bez ditheringu sprzętowego.
+3. **Przepustowość VRAM.** W GLBENCH p osiem warstw z Clear i SwapBuffers
+   kosztuje 13,11 ms dla samego koloru, 23,59 ms z zapisem Z, 19,88 ms dla
+   jednej tekstury bez Z, 30,39 ms dla dwóch bez Z i 39,21 ms dla dwóch z Z.
+   Odrzucenie wszystkich warstw w addz kosztuje 9,60 ms. W `gl/surf.c` i
+   `gl/hwtex.c` DirectDraw przydziela powierzchnie, każdy poziom osobno.
+   Zmierzyć wpływ pitch, odstępów i wyrównania buforów przy tej samej liczbie
+   pikseli. Konflikty banków SDRAM pozostają hipotezą.
+4. **Równoległość CPU i GPU.** Zmierzyć razem z punktem 1. W profilu g1
+   `kickwait` to 3,196 ms, w tym `xferwait` 3,132 ms. Czekanie w `hwtri_finish`
+   po ostatnim flush pozostaje poza tym pomiarem. Odróżnić przerwy w pracy GPU
+   od czasu, gdy GPU pracuje, a CPU czeka. Zachować semantykę glFinish i protokół
+   właściciela z HAL. Średnie profilu procesu obejmują ładowanie gry.
+5. **Tablice indeksów.** Mesa VBO i TNL przygotowują wierzchołki. `hw_start`
+   instaluje atrybuty, a `hw_tri` rezerwuje miejsce i kopiuje dane dla każdego
+   trójkąta. Zmierzyć grupowanie indeksów, emisję do AGP i ewentualnie SSE
+   Pentium III z zachowaniem ścieżki ogólnej dla obcinania i nietypowych stanów.
+   Historyczny tryb null dał 77,7 fps bez rasteryzacji. Test 320×240 pomaga
+   wydzielić koszt CPU, ale wynik docelowy mierzymy w 640×480.
+6. **Stan.** `drv_update_state` nie przekazuje maski new_state do `hwtri_update`.
+   `eval_tex` powtarza walidację, a `build_tex_block` buduje rejestry od nowa.
+   Łączne update zajmuje ok. 1,1 ms przy 118 wywołaniach na klatkę. Rozważyć
+   selektywną aktualizację po sprawdzeniu utraty powierzchni i zmiany kontekstu.
+
+## Co odłożyć
+
+- Przełączanie buforów zyskało 0,3 fps i zostawiało zmieniony stan CR51.
+  Odroczenie SwapBuffers z wątkiem pogarszało wynik.
+- Ominięcie ponad miliona powtórzonych zapisów rejestrów tekstur nie przyspieszyło gry.
+- Wcześniejszy filtr najbliższy dawał ok. 1%, sam dithering nie zmienił FPS.
+- W g1 wejście do silnika zajmuje 10 µs na klatkę, ładowanie tekstur 45 µs,
+  szczyt tekstur to 6580 KB bez usuwania z VRAM. Zwiększanie puli ma niski priorytet.
+- VertexBufEnable oryginału powodował spowolnienia i zawieszenia.
+
+## Weryfikacja
+
+Każdą zmianę mierzyć wobec kontroli z tym samym ustawieniem ditheringu.
+Porównać FPS, p99, liczbę odstępów ≥40 ms, te same indeksy wolnych klatek
+i zrzuty obrazu. Rozdzielać wyniki narzędzi diagnostycznych od zwykłego ICD.
+Przykład dla pomiaru alfa z [poprzedniej serii](07-opengl.md):
+
+```sh
+python3 -I tools/tecra/frametimes.py --last 1345 work/results/g5/diag/g0.log work/results/g5/diag/g1.log
+```
+
+## Realizacja — profil pokrycia i synchronizacji
+
+W sekcji `[gl]` ustawić `log=1` i `coverage=1` (domyślnie 0). Włącza to
+również `frametimes`. Profil obejmuje jeden strumień rysowania w procesie.
+Po zakończeniu dema pobrać TRIDGL.LOG. Lokalne pliki tego etapu są
+w `work/results/g5/cover/`. Przykład:
+
+```sh
+python3 -I tools/tecra/glcoverage.py work/results/g5/cover/cover1.log --last 1345 --range 937 942
+```
+
+Wiersz `cover` zawiera kolejno indeks, czas kickwait i końcowego oczekiwania
+glFinish w µs, liczbę takich oczekiwań, liczbę trójkątów poza tabelą i cztery
+sumy pola w pikselach (bez mieszania 0–1 i 2 tekstury, z mieszaniem cel ONE
+i inne). Dalej dwa rekordy o największym polu wśród trójkątów z mieszaniem.
+Pola rekordu to nazwa obiektu GL jednostki 0, para współczynników src/dst
+w zapisie szesnastkowym, szerokość i wysokość poziomu bazowego, rejestr 2C04
+w zapisie szesnastkowym, liczba trójkątów, pole i część pola z zerową alfą
+we wszystkich trzech kolorach wierzchołków. To ostatnie nie uwzględnia alfy
+z tekstury. Numer obiektu zależy od kolejności ładowania. Przy dwóch teksturach
+rekord grupuje różne obiekty drugiej jednostki. Poza pierwszą dwójką pole
+wchodzi tylko do sum grup. Limit to 512 kombinacji stanu na odstęp i 2048
+odstępów. Analizator odrzuca niekompletny zapis.
+
+### Wyniki na Tecrze, 640×480, dither=0
+
+Kontrola bez zbierania pól dała 44,0 fps (`cover0`), profil 43,8 fps
+(`cover1`). Nie było przepełnienia tabeli. Dane poniżej obejmują wyłącznie
+ostatnie 1345 odstępów. Każdy miał dokładnie jedno końcowe oczekiwanie glFinish.
+
+| Próbka | Średni odstęp ms | kickwait ms | koniec glFinish ms | pole z mieszaniem i celem innym niż ONE, tys. px |
+| --- | ---: | ---: | ---: | ---: |
+| całe demo | 22,84 | 3,26 | 3,49 | 343 |
+| 18 odstępów ≥40 ms | 45,02 | 15,80 | 10,33 | 2742 |
+| 937–942 | 47,00 | 14,51 | 14,87 | 3566 |
+
+Czasy kickwait i końcowego oczekiwania są rozłączne. Wcześniejszy flush
+wewnątrz glFinish może wchodzić do kickwait. CPU czeka na rzeczywistą pracę
+GPU. Suma obu czasów nie jest prognozą zysku po zmianie synchronizacji.
+
+**Dominująca tekstura w wolnym fragmencie.** Obiekt 1233, 64×64, SRC_ALPHA
+i ONE_MINUS_SRC_ALPHA zajmuje 19,07 mln px w sześciu odstępach, średnio
+10,35 powierzchni ekranu na odstęp. W 15 z 18 wolnych odstępów znalazł się
+w pierwszej dwójce. W obrębie całego dema wśród dwóch największych warstw
+pojawiają się też 1229 (64×64, te same współczynniki) i 1028 (16×16, DST_COLOR
+i ONE). W żadnej z tych trzech grup nie zaobserwowano istotnego pola z zerową
+alfą wszystkich wierzchołków. Nazwy plików gry i rodzaj efektu nieustalone.
+
+Dodatkowa wersja pomiarowa (`padmask.log`) potwierdziła format ARGB4444.
+W poziomie 0 obiektu 1233 aż 2215 z 4096 tekseli ma zerową alfę, ale prostokąt
+obejmujący niezerową alfę ma 60×60 (x 3–62, y 1–60). Już bez marginesu filtra
+odciąłby najwyżej 12,1% pola pełnego prostokąta UV. Dla 1229 to 2374 z 4096
+i obszar 54×50. W obu przypadkach poziomy 2×2 i 1×1 nie zawierają zerowej
+alfy. Próbki dużych trójkątów 1233 mają stałe RHW, alfę wierzchołków 140
+i często obejmują cały kwadrat UV parą trójkątów. Wniosek: odrzucanie całych
+trójkątów na podstawie zerowej alfy wierzchołków ma tu mały potencjał.
+Przycięcie do granic poziomu 0 byłoby ryzykowne dla mipmap i filtrowania.
+Nie dodano specjalnych przypadków dla numerów tekstur gry.
+
+W całym demie suma pól wynosiła średnio 3,79 powierzchni ekranu, a w odstępach
+937–942 aż 14,35. Po odjęciu obu oczekiwań od średniego czasu odstępu zostaje
+odpowiednio 16,09 i 17,62 ms. Pozostały czas zawiera grę, Mesę, kod sterownika
+i ewentualne inne oczekiwania. Skoki są więc silnie związane z pracą nad
+pikselami. Zachowujemy synchronizację glFinish.
+
+### Odstęp wierszy VRAM
+
+Tymczasowy ICD prosił DirectDraw o 32 dodatkowe piksele szerokości przy
+przydziale wybranych powierzchni. Wymiary logiczne, obszar rysowania i kopii
+pozostały 640×480. W logach sprawdzono rzeczywisty pitch. Próba dotyczy
+tylko jednego kroku i nie rozstrzyga kwestii wszystkich wyrównań pamięci.
+
+| Plik | Pitch koloru w B | Pitch Z w B | fps |
+| --- | ---: | ---: | ---: |
+| cover0 | 1280 | 1280 | 44,0 |
+| padz | 1280 | 1344 | 43,8 |
+| padc | 1344 | 1280 | 43,7 |
+| padboth | 1344 | 1344 | 43,6 |
+
+Brak zysku. Kod do poszerzania buforów wycofany. Warianty z większą
+powierzchnią koloru zmieniły też położenie początku Z w pamięci karty.
+
+### Ścieżka wierzchołków i stan Mesy
+
+W `gl/hwtri.c` długość wierzchołka to dokładnie 5, 7 lub 9 słów. Kompilator
+MinGW dla zmiennej długości generował w hw_tri cztery miejsca z `rep movsb`
+(trzy kopie pełnego trójkąta i osobna kopia przy ponownym użyciu krawędzi).
+W `put_vertex` kopiujemy stały nagłówek i po dwie współrzędne na aktywną
+jednostkę. W kodzie wynikowym tej funkcji rysującej nie ma już `rep movsb`.
+Oznaczanie tekstur jako będących w użyciu przeniesione z każdej rezerwacji
+do emisji stanu. Po zmianie stanu, zmianie kontekstu lub rozpoczęciu kolejnej
+listy oznaczenie jest odnawiane. Układ listy AGP, culling, obcinanie, kolory
+płaskie, przesunięcie Z i ponowne użycie wierzchołków pozostają bez zmian.
+
+Osobny wariant `state` pomijał dodatkowo aktualizację stanu ICD, gdy zmieniły
+się tylko tablice lub bieżące atrybuty, a kontekst nadal posiadał listę.
+W 640×480 obniżyło to liczbę wywołań update ze 118 do 115 przy wzroście
+mierzonego czasu z 1084 do 1124 µs na klatkę. Przy 320×240 kontrola dała
+1023 µs, a wariant state 1030 µs. Brak wskazania na zysk. Wycofano zmianę
+w swctx.c. Nie testowano jeszcze osobnego przebiegu TNL z SSE ani pamięci
+podręcznej pełnych bloków stanu tekstur.
+
+| Wersja | 320×240 fps | 640×480 fps | p99 w 640×480, ms | ≥40 ms w 640×480 |
+| --- | ---: | ---: | ---: | ---: |
+| Kontrola (base0, cover0) | 59,9 | 44,0 | 42,2 | 18 |
+| Stałe kopie i oznaczenie przy emisji stanu (cpu3) | — | 44,1 | 41,7 | 17 |
+| Dodatkowo próba selektywnego update (state0, state3) | 62,4 | 44,0 | 41,9 | 17 |
+| Końcowy ICD (fast0, fast3) | 61,7 | 44,1 | 41,9 | 17 |
+
+Końcowy ICD i cpu3 mają identyczną sekcję kodu. W 320×240 zysk względem
+kontroli wyniósł ok. 3%, w 640×480 różnica 0,1 fps mieści się w rozrzucie.
+Nie osiągnięto 50 fps. Dziewięć obrazów GLBENCH z (`dither=1`) w obu
+wariantach state i fast pokryło się co do piksela ze wzorcem
+`work/results/g5/lazyfin/`. Bez przekroczeń limitu oczekiwania na listy
+w końcowych przebiegach. Porównanie obrazów nie obejmowało klatek gry.
+Po próbach na Tecrze przywrócono zastane TRIDGL.DLL i TRIDGL.INI.
+
+### Dalsza praca
+
+Najpierw ocenić na kopii danych w pamięci CPU, ile powierzchni da się pominąć
+po uwzględnieniu filtracji przy dużym powiększeniu. Dla efektów podobnych do
+1233 porównać obrys z odciętymi narożnikami z pełnym prostokątem. Warunkiem
+próby rysowania jest jednoznaczny wybór poziomu mipmapy i zachowanie interpolacji.
+Sprawdzić obraz na deterministycznych scenach GLBENCH i zrzutach gry. Nie
+wyłączać glFinish ani nie stosować dodatniego progu przezroczystości dla poprawy FPS.

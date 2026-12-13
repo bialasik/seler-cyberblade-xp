@@ -283,6 +283,7 @@ static void seg_begin(void)
     }
     tgl_list.base = tgl_list.p = ls.lin[ls.cur];
     tgl_list.end = tgl_list.base + (lim < cap ? lim : cap);
+    tgl_list.cap = tgl_list.base + cap;
     tgl_list.fresh = 1;
     tgl_list.owner = NULL;
     tgl_list.serial++;
@@ -352,11 +353,28 @@ void tgl_list_close(void)
 
 static int list_flush(void);
 
+/* Profil: kto wymusza uruchomienie listy (adres powrotu) i ile wtedy czeka. */
+#define WHY_N 12
+static struct { void *ra; DWORD n; unsigned long long t; } why[WHY_N];
+
+static void why_add(void *ra, unsigned long long t)
+{
+    int i;
+    for (i = 0; i < WHY_N && why[i].ra && why[i].ra != ra; i++)
+        ;
+    if (i == WHY_N)
+        i = WHY_N - 1;
+    why[i].ra = ra;
+    why[i].n++;
+    why[i].t += t;
+}
+
 int tgl_list_flush(void)
 {
     unsigned long long t0 = tgl_tsc();
     int r = list_flush();
     TP_ADD(TP_FLUSH, t0);
+    why_add(__builtin_return_address(0), tgl_tsc() - t0);
     return r;
 }
 
@@ -456,13 +474,32 @@ int tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w,
     return 1;
 }
 
+/* demo001 ma 1346 klatek. Bez zapisu do pliku w trakcie rysowania. */
+static DWORD frame_us[FRAME_SAMPLES];
+static DWORD nsamples;
+
 void tgl_prof_frame(void)
 {
     unsigned long long t = tgl_tsc();
 
     if (!tgl_prof.frames++)
         tgl_prof.first = t;
+    else if (hw.cyc_ms) {
+        static const DWORD edge[5] = { 20, 30, 40, 60, 100 };
+        unsigned long long d = t - tgl_prof.last;
+        DWORD ms = (DWORD)(d / hw.cyc_ms), b = 0;
+        while (b < 5 && ms >= edge[b])
+            b++;
+        if (tgl_cfg.frametimes && nsamples < FRAME_SAMPLES)
+            frame_us[nsamples++] = (DWORD)(d * 1000 / hw.cyc_ms);
+        tgl_prof.hist[b]++;
+        tgl_prof.hist_t[b] += d;
+        if (d > tgl_prof.max)
+            tgl_prof.max = d;
+    }
     tgl_prof.last = t;
+    if (tgl_cfg.coverage)
+        coverage_frame(hw.cyc_ms);
 }
 
 /* Średnio na klatkę, w µs (cyc_ms z kalibracji przy otwarciu). */
@@ -470,27 +507,61 @@ void tgl_prof_log(void)
 {
     static const char *const name[TP_N] = {
         "swap", "present", "preswait", "clear", "fill", "flush", "kickwait", "xferwait", "enter",
-        "segwait", "sync", "update", "texload"
+        "segwait", "sync", "update", "texload", "finish"
     };
     DWORD f = tgl_prof.frames > 1 ? tgl_prof.frames - 1 : 0, i;
     unsigned long long per = hw.cyc_ms ? hw.cyc_ms / 1000 : 0;
 
+    if (tgl_cfg.coverage)
+        coverage_log();
     if (!f || !per)
         return;
     tgl_log("prof: klatek %lu, średnio %lu us na klatkę; uruchomień list: układ bezczynny %lu,"
-            " pracował %lu", f, (DWORD)((tgl_prof.last - tgl_prof.first) / f / per),
-            tgl_prof.kick_idle, tgl_prof.kick_busy);
+            " pracował %lu; przedłużeń listy %lu", f,
+            (DWORD)((tgl_prof.last - tgl_prof.first) / f / per),
+            tgl_prof.kick_idle, tgl_prof.kick_busy, tgl_prof.extend);
+    tgl_log("prof: klatki <20 ms %lu (%lu ms), 20-30 %lu (%lu ms), 30-40 %lu (%lu ms), 40-60 %lu"
+            " (%lu ms), 60-100 %lu (%lu ms), >=100 %lu (%lu ms); najdłuższa %lu ms",
+            tgl_prof.hist[0], (DWORD)(tgl_prof.hist_t[0] / hw.cyc_ms), tgl_prof.hist[1],
+            (DWORD)(tgl_prof.hist_t[1] / hw.cyc_ms), tgl_prof.hist[2],
+            (DWORD)(tgl_prof.hist_t[2] / hw.cyc_ms), tgl_prof.hist[3],
+            (DWORD)(tgl_prof.hist_t[3] / hw.cyc_ms), tgl_prof.hist[4],
+            (DWORD)(tgl_prof.hist_t[4] / hw.cyc_ms), tgl_prof.hist[5],
+            (DWORD)(tgl_prof.hist_t[5] / hw.cyc_ms), (DWORD)(tgl_prof.max / hw.cyc_ms));
     for (i = 0; i < TP_N; i++)
         if (tgl_prof.n[i])
             tgl_log("prof:   %-9s %6lu us/klatkę, %5lu wywołań/klatkę", name[i],
                     (DWORD)(tgl_prof.t[i] / f / per), tgl_prof.n[i] / f);
+    for (i = 0; i < WHY_N && why[i].ra; i++)
+        tgl_log("prof:   uruchomienie z %08lx: %5lu na klatkę x10, %6lu us/klatkę",
+                (DWORD)why[i].ra, why[i].n * 10 / f, (DWORD)(why[i].t / f / per));
+    for (i = 0; i < nsamples; i += 16) {
+        char buf[16 * 11 + 1];  /* spacja i do 10 cyfr na DWORD */
+        DWORD j, n = 0;
+        for (j = i; j < i + 16 && j < nsamples; j++)
+            n += wsprintfA(buf + n, " %lu", frame_us[j]);
+        tgl_log("times %lu%s", i, buf);
+    }
+    nsamples = 0;
+    ZeroMemory(why, sizeof why);
     ZeroMemory(&tgl_prof, sizeof tgl_prof);
 }
 
+/* Co listkb sprawdzenie: układ bezczynny, to uruchamiamy zapisane; pracuje (lazy), to lista
+ * rośnie dalej bez czekania, do końca odcinka. Wtedy układ nie stoi, gdy CPU wolniej pisze
+ * listę, niż układ ją wykonuje, a CPU nie czeka, gdy jest odwrotnie. */
 int tgl_list_room(DWORD words)
 {
     if (tgl_list.p + words <= tgl_list.end)
         return TGL_HW_OK;
+    if (tgl_cfg.lazy && tgl_list.ok && tgl_list.end < tgl_list.cap && !engine_idle()) {
+        DWORD step = (DWORD)tgl_cfg.listkb * 256u;
+        tgl_list.end = (DWORD)(tgl_list.cap - tgl_list.end) > step ? tgl_list.end + step
+                                                                   : tgl_list.cap;
+        tgl_prof.extend++;
+        if (tgl_list.p + words <= tgl_list.end)
+            return TGL_HW_OK;
+    }
     return tgl_list_flush();
 }
 

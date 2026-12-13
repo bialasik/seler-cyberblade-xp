@@ -28,6 +28,7 @@ Szczegóły i test na Tecrze: [docs/04-budowanie-win98.md](docs/04-budowanie-win
 `scripts/fetch-mesa.sh` (źródła Mesy 7.8.2 do `work/ext/`), potem `cd gl && make`.
 Wynik: `gl/build/tridgl.dll`, sprawdzony przez `tools/pe9x.py check-icd`.
 Instalacja na Tecrze i wyniki: [docs/07-opengl.md](docs/07-opengl.md).
+[Analiza wydajności w 16 bpp i profilowanie Quake 3](docs/09-wydajnosc-opengl-16bpp.md).
 
 ## Stanowisko testowe (Tecra w sieci lokalnej)
 

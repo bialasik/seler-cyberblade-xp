@@ -538,6 +538,17 @@ static void eval_regs(struct hwtri *h)
     }
     h->regs[S2C3C] = 0x41000000u;           /* jeden, zero */
     if (ctx->Color.BlendEnabled & 1) {
+        /* G5: przy alfa=0 oba równania zachowują kolor celu. Nie wolno
+         * pominąć zapisu głębokości ani zmieniać testu alfa aplikacji.
+         * Dithering może zmienić kolor nawet dla alfa=0 (GLBENCH 116/117).
+         * Szablon i równania inne niż ADD wykluczają tę ścieżkę wcześniej. */
+        if (tgl_cfg.alphazero && !(en & (EN_ZWRITE | EN_ATEST | EN_DITHER))
+            && ctx->Color.BlendSrcRGB == GL_SRC_ALPHA
+            && (ctx->Color.BlendDstRGB == GL_ONE_MINUS_SRC_ALPHA
+                || ctx->Color.BlendDstRGB == GL_ONE)) {
+            en |= EN_ATEST;
+            h->regs[S2C34] = (DWORD)(GL_GREATER - GL_NEVER) << 29;
+        }
         en |= EN_BLEND;
         h->regs[S2C3C] = (DWORD)blend_factor(ctx->Color.BlendSrcRGB, 1) << 16
                        | (DWORD)blend_factor(ctx->Color.BlendDstRGB, 0);
@@ -603,6 +614,13 @@ static void emit_state(struct hwtri *h)
     tgl_list.fresh = 0;
     tgl_list.owner = h;
     h->dirty = 0;
+    /* Nowa lista i każda zmiana stanu przechodzą tędy. Do następnego
+     * opróżnienia kolejne trójkąty używają tych samych tekstur. */
+    if (h->tobj[0]) {
+        hwtex_used(h->tobj[0]);
+        if (h->tobj[1])
+            hwtex_used(h->tobj[1]);
+    }
 }
 
 /* Miejsce na words słów po aktualnym stanie (stan mieści się w zapasie za end). Tekstury
@@ -610,14 +628,9 @@ static void emit_state(struct hwtri *h)
 static inline DWORD *reserve(struct hwtri *h, DWORD words)
 {
     if (tgl_list.p + words + 2 * (NSTATE + TB_MAX) + 1 > tgl_list.end)
-        tgl_list_flush();
+        tgl_list_room(words + 2 * (NSTATE + TB_MAX) + 1);
     if (tgl_list.fresh || tgl_list.owner != h || h->dirty)
         emit_state(h);
-    if (h->tobj[0]) {
-        hwtex_used(h->tobj[0]);
-        if (h->tobj[1])
-            hwtex_used(h->tobj[1]);
-    }
     return tgl_list.p;
 }
 
@@ -706,6 +719,17 @@ static void hw_line(GLcontext *ctx, GLuint e0, GLuint e1)
     h->swprims++;
 }
 
+/* Format ma 5, 7 albo 9 słów. Przy długości zmiennej GCC generuje
+ * rep movsb także dla krótkich kopii do AGP na Pentium III. */
+static inline void put_vertex(DWORD *dst, const GLfloat *v, int words)
+{
+    memcpy(dst, v, 5 * sizeof *dst);
+    if (words >= 7)
+        memcpy(dst + 5, v + 5, 2 * sizeof *dst);
+    if (words == 9)
+        memcpy(dst + 7, v + 7, 2 * sizeof *dst);
+}
+
 static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
 {
     struct hwtri *h = H_(ctx);
@@ -723,6 +747,18 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
             h->culled++;
             return;
         }
+    }
+    if (tgl_cfg.coverage) {
+        struct gl_texture_object *obj = h->tobj[0];
+        struct gl_texture_image *img = obj ? obj->Image[0][obj->BaseLevel] : NULL;
+        int blend = ctx->Color.BlendEnabled & 1;
+        int group = blend ? (ctx->Color.BlendDstRGB == GL_ONE ? 2 : 3) : (h->units == 2);
+        coverage_tri(group, obj ? obj->Name : 0,
+                     (DWORD)ctx->Color.BlendSrcRGB << 16 | ctx->Color.BlendDstRGB,
+                     img ? img->Width : 0, img ? img->Height : 0, h->regs[S2C04],
+                     FABSF(cc) * 0.5f,
+                     !(((const GLubyte *)&v0[4])[3] | ((const GLubyte *)&v1[4])[3]
+                       | ((const GLubyte *)&v2[4])[3]));
     }
     sw_end(h);
     vw = h->vw;
@@ -743,7 +779,7 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         }
         if (code) {
             p[0] = (h->cmd & ~CMD_SLOTS) | code;
-            memcpy(p + 1, vert(ctx, nv), vw * 4);
+            put_vertex(p + 1, vert(ctx, nv), vw);
             tgl_list.p = h->sv_p = p + 1 + vw;
             h->tris++;
             h->reused++;
@@ -751,9 +787,9 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         }
     }
     p[0] = h->cmd;
-    memcpy(p + 1, v0, vw * 4);
-    memcpy(p + 1 + vw, v1, vw * 4);
-    memcpy(p + 1 + 2 * vw, v2, vw * 4);
+    put_vertex(p + 1, v0, vw);
+    put_vertex(p + 1 + vw, v1, vw);
+    put_vertex(p + 1 + 2 * vw, v2, vw);
     if (ctx->Light.ShadeModel == GL_FLAT)
         p[5] = p[5 + vw] = p[5 + 2 * vw];
     if (ctx->Polygon.OffsetFill) {
@@ -1059,7 +1095,10 @@ void hwtri_finish(GLcontext *ctx)
 {
     (void)ctx;
     if (tgl_list.ok) {
+        unsigned long long t0;
         tgl_list_flush();
+        t0 = tgl_tsc();
         tgl_list_idle(1000);
+        TP_ADD(TP_FINISH, t0);
     }
 }
