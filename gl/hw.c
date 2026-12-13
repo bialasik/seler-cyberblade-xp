@@ -248,6 +248,30 @@ int tgl_list_idle(DWORD ms)
     return 0;
 }
 
+/* Koniec pobierania listy przez układ (0x2370 bit 8 = 0, trzy odczyty z rzędu), bez
+ * czekania na koniec rysowania. Bez blokady. 0 = pobrana. */
+static int xfer_wait(DWORD ms)
+{
+    unsigned long long t0, limit;
+    int ok = 0;
+
+    t0 = rdtsc();
+    limit = hw.cyc_ms * ms;
+    while (ok < 3) {
+        ok = !(tgl_hw_rd(TRIDICD_R_LIST) & TRIDICD_LIST_BUSY) ? ok + 1 : 0;
+        if (ok < 3 && rdtsc() - t0 > limit) {
+            ls.timeouts++;
+            if (hw.sh)
+                __atomic_add_fetch(&hw.sh->timeouts, 1, __ATOMIC_RELAXED);
+            tgl_log("hw: lista nie została pobrana w %lu ms: 2120 %08lx 2370 %08lx 2800 %08lx",
+                    ms, tgl_hw_rd(TRIDICD_R_STATUS), tgl_hw_rd(TRIDICD_R_LIST),
+                    tgl_hw_rd(TRIDICD_R_ENGINE));
+            return -1;
+        }
+    }
+    return 0;
+}
+
 static void seg_begin(void)
 {
     DWORD cap = ls.words - LIST_SLACK, lim = (DWORD)tgl_cfg.listkb * 256u;
@@ -357,6 +381,16 @@ static int list_flush(void)
     else
         tgl_prof.kick_busy++;
     t0 = tgl_tsc();
+    if (xfer_wait(1000)) {
+        r = TGL_HW_TIMEOUT;
+        goto drop;
+    }
+    TP_ADD(TP_XFERWAIT, t0);
+    /* Pobrana lista: jej odcinek można zapisywać od nowa. */
+    ls.busy[(ls.cur + ls.n - 1) % ls.n] = 0;
+    /* Następna lista dopiero po bezczynności, jak u oryginału: koniec pobierania wypada
+     * prawie razem z końcem rysowania (G5: 9,5 z 9,8 ms czekania), więc wcześniejsze
+     * uruchomienie dałoby mało. */
     if (tgl_list_idle(1000)) {
         r = TGL_HW_TIMEOUT;
         goto drop;
@@ -434,7 +468,7 @@ void tgl_prof_frame(void)
 void tgl_prof_log(void)
 {
     static const char *const name[TP_N] = {
-        "swap", "present", "preswait", "clear", "fill", "flush", "kickwait", "enter",
+        "swap", "present", "preswait", "clear", "fill", "flush", "kickwait", "xferwait", "enter",
         "segwait", "sync", "update", "texload"
     };
     DWORD f = tgl_prof.frames > 1 ? tgl_prof.frames - 1 : 0, i;

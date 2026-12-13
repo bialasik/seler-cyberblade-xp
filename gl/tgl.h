@@ -114,6 +114,7 @@ enum {
     TP_FILL,        /* wypełnienie przez Blt HAL-a (czeka na listy ICD) */
     TP_FLUSH,       /* tgl_list_flush całe */
     TP_KICKWAIT,    /* w nim: czekanie na koniec poprzedniej listy */
+    TP_XFERWAIT,    /*   w tym: do końca pobierania poprzedniej listy (0x2370 bit 8) */
     TP_ENTER,       /* w nim: tgl_hw_enter (Win16Mutex, przejęcie od HAL-a) */
     TP_SEGWAIT,     /* czekanie na wolny odcinek listy */
     TP_SYNC,        /* pełna synchronizacja z układem poza flush (tekstury, swrast) */

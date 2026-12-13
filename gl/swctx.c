@@ -389,7 +389,7 @@ static const GLubyte *drv_get_string(GLcontext *ctx, GLenum name)
         return (const GLubyte *)"tecra-xp-driver";
     case GL_RENDERER:
         return (const GLubyte *)(tgl_cfg.null ? "CyberBlade XP (tridgl null)"
-                                 : c->draw && c->draw->vram ? "CyberBlade XP (tridgl G3 vram)"
+                                 : c->draw && c->draw->vram ? "CyberBlade XP (tridgl)"
                                  : "CyberBlade XP (tridgl software)");
     default:
         return NULL;

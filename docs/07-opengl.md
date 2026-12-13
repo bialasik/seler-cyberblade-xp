@@ -459,14 +459,24 @@ koniec poprzedniej listy, a w 320×240 (cztery razy mniej pikseli) tylko ok. 2 m
 z teksturami, mieszanie, dwie jednostki), a procesor ok. 16 ms. Ustawienia gry są domyślne
 (`GL_LINEAR_MIPMAP_NEAREST`, `picmip 1`), filtr odpowiada im w układzie.
 
+**Pełny ekran** (`r_fullscreen 1`, tryb 640×480×16): **39,6 fps**. Zmiana trybu ekranu wywołuje
+ponowne `DriverInit`, listy zostają (4 bufory, przydział AGP oddany z zachowanego, `docs/07` G4).
+Kopia na ekran działa tu tak samo jak w oknie (okno gry zajmuje cały ekran).
+
+**Następna lista przed bezczynnością układu (pytanie 1 z `docs/06`): nie warto (pewne co do
+zysku).** Z 9,8 ms czekania na klatkę 9,5 ms to czekanie na koniec pobierania poprzedniej listy
+(0x2370 bit 8), a tylko 0,3 ms od pobrania do bezczynności: kolejka poleceń w układzie jest
+płytka i pobieranie idzie w tempie wykonywania. Uruchamianie zaraz po pobraniu dałoby najwyżej
+0,3 ms, przy ryzyku zawieszenia; ICD dalej czeka na bezczynność jak oryginał.
+
 **GDI obok OpenGL.** `GDISTRES` z Quake 3 jako programem potomnym: 0 złych pikseli na 114 768
 sprawdzonych, gra 35,0 fps przy stałym rysowaniu GDI obok. Pierwsze przebiegi zgłaszały ok. 2 000
 złych pikseli także w trybie `null` (ICD nie dotyka układu) i ze starą ścieżką: dolna część okna
 `GDISTRES` leżała pod paskiem zadań. Okno przesunięte wyżej (y = 480).
 
-**Dalej:** głębsza kolejka list (dziś czekamy na koniec poprzedniej przed każdym
-uruchomieniem, pytanie 1 z `docs/06`), koszt układu po stronie stanu (bloki tekstur ok. 90
-na klatkę), pełny ekran (Flip zamiast kopii) i Quake 3 w 32 bpp.
+**Dalej:** mniej słów na trójkąt (pakiet z jednym nowym wierzchołkiem dla pasków i wachlarzy,
+`docs/08`; dziś każdy trójkąt to 28 słów, ok. 0,64 µs pobierania), koszt bloków tekstur (ok. 90
+na klatkę) i Quake 3 w 32 bpp.
 
 ## Ryzyka
 
