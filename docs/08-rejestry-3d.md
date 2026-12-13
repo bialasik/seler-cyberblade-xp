@@ -69,9 +69,25 @@ floaty i ten sam ARGB). Przykład: trójkąt z kolorem i jedną teksturą to 1 +
 | 0 | komenda rysowania | pewne |
 | 4 | druga jednostka tekstur włączona | pewne |
 | 7 / 5 | cieniowanie Gourauda (0x80) / płaskie (0x20) | pewne (kodowanie), do sprawdzenia, który wierzchołek daje kolor |
-| 15 / 14 | trzy nowe wierzchołki / jeden nowy (`docs/03`) | pewne |
+| 15–9 | gniazda wierzchołków (niżej): 0x8000 trzy nowe, 0x7000, 0x3800 i 0x4600 jeden nowy | pewne (G5, obrazy) |
 | 16 | culling w układzie (razem z 0x2C04 bit 27) | pewne (kodowanie) |
 | 22, 21, 19 | stałe 1 | pewne |
+
+**Gniazda wierzchołków.** Układ pamięta trzy ostatnie wierzchołki w gniazdach S0, S1, S2 i rysuje
+trójkąt (S0, S1, S2). Bity 9–15 komendy mówią, jak je zmienić przed rysowaniem; za komendą idzie
+tyle wierzchołków, ile jest nowych:
+
+| Bity 9–15 | Zmiana gniazd | Trójkąt | Typowo |
+| --- | --- | --- | --- |
+| 0x8000 | S0, S1, S2 = trzy nowe | (nowy, nowy, nowy) | pierwszy trójkąt |
+| 0x7000 | S0 = S2, S2 = nowy | (S2, S1, nowy) | pasek (co drugi trójkąt) |
+| 0x3800 | S1 = S2, S2 = nowy | (S0, S2, nowy) | wachlarz, pasek, czworokąt 0-1-2 / 0-2-3 |
+| 0x4600 | S0 = S1, S1 = nowy | (S1, nowy, S2) | drugi trójkąt czworokąta 0-1-3 / 1-2-3 |
+
+Ustalone z kodu ścieżki B oryginału (porównanie indeksów z poprzednim trójkątem) i sprawdzone w ICD:
+`GLBENCH` z tym kodowaniem daje obrazy identyczne co do piksela, Quake 3 różni się od wysyłania
+pełnych trójkątów tyle samo co dwa przebiegi bez zmiany (losowe efekty gry). Gniazda przeżywają
+zapisy rejestrów stanu? Nie sprawdzone: ICD wysyła trzy nowe po każdym innym pakiecie.
 
 **Culling.** D3D CULL_CCW (domyślny) oryginał robi w układzie: zapala 0x2C04 bit 27 i bit 16
 komendy. CULL_CW robi na CPU (trójkąt nie trafia do listy). Najpewniej układ odrzuca tylko jedną

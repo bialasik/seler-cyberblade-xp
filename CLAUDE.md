@@ -169,7 +169,8 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    znikanie buforów list przy ponownym `DriverInit` (przyczyna: nasz bit 18 G+0x56; HAL gasi go
    przed `DriverInit` i zachowuje przydział AGP z IOCTL 0x8002 na całą sesję). G5, część 1:
    profil czasu w ICD; Clear i kopia na ekran silnikiem 2D wprost w liście ICD (bez Blt HAL-a,
-   który czekał na układ), listy po 32 KB: Quake 3 37,7 fps w oknie, 39,6 w pełnym ekranie (było 32,1);
+   który czekał na układ), listy po 32 KB, jeden nowy wierzchołek dla trójkątów dzielących krawędź: Quake 3 38,3 fps
+   w oknie, 39,6 w pełnym ekranie (było 32,1);
    granica jest teraz w układzie (ok. 26 ms na klatkę w 640×480).
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64

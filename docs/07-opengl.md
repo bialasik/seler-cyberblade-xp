@@ -463,6 +463,14 @@ z teksturami, mieszanie, dwie jednostki), a procesor ok. 16 ms. Ustawienia gry s
 ponowne `DriverInit`, listy zostają (4 bufory, przydział AGP oddany z zachowanego, `docs/07` G4).
 Kopia na ekran działa tu tak samo jak w oknie (okno gry zajmuje cały ekran).
 
+**Jeden nowy wierzchołek na trójkąt** (`vreuse=1`, domyślnie): gdy trójkąt dzieli krawędź
+z poprzednim w tej samej liście (indeksy w VB tnl, bez wierzchołków z obcinania, bez cieniowania
+płaskiego i przesunięcia Z), komenda z kodem gniazd (`docs/08`) i tylko nowy wierzchołek: 10 słów
+zamiast 28 przy dwóch jednostkach. W Quake 3 to połowa trójkątów (1,98 mln z 3,95 mln), list
+na klatkę 8 zamiast 11, **38,3 fps** (było 37,8). Mało, bo układ ogranicza wypełnianie pikseli,
+nie pobieranie. Obraz: `GLBENCH` identyczny co do piksela, klatki `cl_avidemo` z Quake 3 różnią
+się od `vreuse=0` o 0–61 pikseli, tyle samo co dwa przebiegi `vreuse=0` (0–52, losowe efekty).
+
 **Następna lista przed bezczynnością układu (pytanie 1 z `docs/06`): nie warto (pewne co do
 zysku).** Z 9,8 ms czekania na klatkę 9,5 ms to czekanie na koniec pobierania poprzedniej listy
 (0x2370 bit 8), a tylko 0,3 ms od pobrania do bezczynności: kolejka poleceń w układzie jest
@@ -474,9 +482,8 @@ sprawdzonych, gra 35,0 fps przy stałym rysowaniu GDI obok. Pierwsze przebiegi z
 złych pikseli także w trybie `null` (ICD nie dotyka układu) i ze starą ścieżką: dolna część okna
 `GDISTRES` leżała pod paskiem zadań. Okno przesunięte wyżej (y = 480).
 
-**Dalej:** mniej słów na trójkąt (pakiet z jednym nowym wierzchołkiem dla pasków i wachlarzy,
-`docs/08`; dziś każdy trójkąt to 28 słów, ok. 0,64 µs pobierania), koszt bloków tekstur (ok. 90
-na klatkę) i Quake 3 w 32 bpp.
+**Dalej:** Quake 3 w 32 bpp (bufory 32-bitowe i Z24S8 w układzie), bloki tekstur (ok. 90 na
+klatkę), G6 (solidność).
 
 ## Ryzyka
 

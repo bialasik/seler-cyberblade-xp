@@ -34,6 +34,7 @@ struct tgl_cfg {
     int tex32;      /* 1 = tekstury bez rozmiaru (GL_RGB, GL_RGBA) w 32 bitach, 0 = w 16 */
     int lclear;     /* 1 = Clear silnikiem 2D w liście ICD (G5), 0 = przez Blt HAL-a */
     int lpresent;   /* 1 = SwapBuffers w oknie: kopia na ekran w liście ICD (G5), 0 = Blt HAL-a */
+    int vreuse;     /* 1 = trójkąt dzielący krawędź z poprzednim wysyła jeden nowy wierzchołek (G5) */
 };
 
 extern struct tgl_cfg tgl_cfg;
@@ -85,6 +86,7 @@ struct tgl_list {
     DWORD *p, *end;
     DWORD *base;
     int fresh;                  /* lista pusta od ostatniego uruchomienia: stan od nowa */
+    DWORD serial;               /* rośnie z każdą nową listą (odcinkiem) */
     void *owner;                /* kontekst, którego stan jest w tej liście */
     int ok;                     /* bufory przydzielone */
 };

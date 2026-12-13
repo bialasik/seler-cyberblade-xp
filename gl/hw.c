@@ -285,6 +285,7 @@ static void seg_begin(void)
     tgl_list.end = tgl_list.base + (lim < cap ? lim : cap);
     tgl_list.fresh = 1;
     tgl_list.owner = NULL;
+    tgl_list.serial++;
 }
 
 int tgl_list_open(void)

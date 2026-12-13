@@ -51,6 +51,16 @@
 #define FMT_TRIS    0x0020u
 #define CMD_TRI     0xFFE88081u             /* trzy nowe wierzchołki, Gouraud (docs/08) */
 #define CMD_TEX1    0x00000010u             /* druga jednostka tekstur */
+/* Bity 9-15 komendy: które gniazda wierzchołków układu wymienić (docs/08). Układ trzyma trzy
+ * ostatnie wierzchołki S0, S1, S2 i rysuje trójkąt (S0, S1, S2) po wymianie:
+ *   0x8000  trzy nowe (S0, S1, S2 z listy)
+ *   0x7000  S0 = S2, S2 = nowy      -> (S2, S1, nowy): pasek
+ *   0x3800  S1 = S2, S2 = nowy      -> (S0, S2, nowy): wachlarz, czworokąt 0-1-2, 0-2-3
+ *   0x4600  S0 = S1, S1 = nowy      -> (S1, nowy, S2): drugi trójkąt czworokąta tnl */
+#define CMD_SLOTS   0x0000FE00u
+#define CMD_STRIP   0x00007000u
+#define CMD_FAN     0x00003800u
+#define CMD_QUAD2   0x00004600u
 
 /* Rejestry stanu w kolejności wysyłania (jak oryginał: 0x2C2C przed buforem Z). */
 enum { S2C00, S2C04, S2C2C, S2C24, S2C28, S2C30, S2C34, S2C38, S2C3C, S2C50, S2C54, S2C80,
@@ -125,7 +135,12 @@ struct hwtri {
     struct gl_renderbuffer *crb, *zrb;
     DWORD zfmt;
     int logs;
-    DWORD tris, culled, swprims, switches, clears, swclears, texblocks;
+    DWORD tris, culled, swprims, switches, clears, swclears, texblocks, reused;
+    /* Gniazda wierzchołków układu po ostatnim trójkącie (indeksy w VB), ważne tylko, gdy
+     * zaraz za nim w tej samej liście nic innego nie zapisano (sv_p, sv_serial). */
+    GLuint sv[3];
+    DWORD *sv_p, sv_serial;
+    GLuint sv_limit;                /* indeksy >= VB->Count to wierzchołki z obcinania */
 };
 
 static inline struct hwtri *H_(GLcontext *ctx)
@@ -712,6 +727,29 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
     sw_end(h);
     vw = h->vw;
     p = reserve(h, 1 + 3 * vw);
+    if (p == h->sv_p && tgl_list.serial == h->sv_serial && e0 < h->sv_limit
+        && e1 < h->sv_limit && e2 < h->sv_limit) {
+        DWORD code = 0;
+        GLuint nv = 0;
+        if (e0 == h->sv[2] && e1 == h->sv[1]) {
+            code = CMD_STRIP; nv = e2;
+            h->sv[0] = h->sv[2]; h->sv[2] = e2;
+        } else if (e0 == h->sv[0] && e1 == h->sv[2]) {
+            code = CMD_FAN; nv = e2;
+            h->sv[1] = h->sv[2]; h->sv[2] = e2;
+        } else if (e0 == h->sv[1] && e2 == h->sv[2]) {
+            code = CMD_QUAD2; nv = e1;
+            h->sv[0] = h->sv[1]; h->sv[1] = e1;
+        }
+        if (code) {
+            p[0] = (h->cmd & ~CMD_SLOTS) | code;
+            memcpy(p + 1, vert(ctx, nv), vw * 4);
+            tgl_list.p = h->sv_p = p + 1 + vw;
+            h->tris++;
+            h->reused++;
+            return;
+        }
+    }
     p[0] = h->cmd;
     memcpy(p + 1, v0, vw * 4);
     memcpy(p + 1 + vw, v1, vw * 4);
@@ -734,6 +772,15 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
     }
     tgl_list.p = p + 1 + 3 * vw;
     h->tris++;
+    /* Wierzchołki zmienione dla tego trójkąta (kolor płaski, przesunięcie Z) nie nadają się
+     * do ponownego użycia. */
+    if (tgl_cfg.vreuse && ctx->Light.ShadeModel != GL_FLAT && !ctx->Polygon.OffsetFill) {
+        h->sv[0] = e0; h->sv[1] = e1; h->sv[2] = e2;
+        h->sv_p = tgl_list.p;
+        h->sv_serial = tgl_list.serial;
+    } else {
+        h->sv_p = NULL;
+    }
 }
 
 static void hw_quad(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2, GLuint e3)
@@ -785,6 +832,8 @@ static void hw_start(GLcontext *ctx)
     VB->AttribPtr[VERT_ATTRIB_POS] = VB->NdcPtr;
     hw_install_attrs(h);
     reserve(h, 0);
+    h->sv_p = NULL;                         /* nowy VB: indeksy znaczą co innego */
+    h->sv_limit = VB->Count;
 }
 
 static void hw_finish(GLcontext *ctx)
@@ -865,8 +914,9 @@ void hwtri_destroy(struct hwtri *h)
     if (tgl_list.owner == h)
         tgl_list.owner = NULL;
     tgl_log("hwtri: trójkątów %lu, odrzuconych %lu, linii i punktów przez swrast %lu, przełączeń %lu,"
-            " Clear przez układ %lu, przez swrast %lu, bloków tekstur %lu", h->tris, h->culled,
-            h->swprims, h->switches, h->clears, h->swclears, h->texblocks);
+            " Clear przez układ %lu, przez swrast %lu, bloków tekstur %lu, z jednym nowym"
+            " wierzchołkiem %lu", h->tris, h->culled,
+            h->swprims, h->switches, h->clears, h->swclears, h->texblocks, h->reused);
     hwtex_log_stats();
     tgl_prof_log();
     free(h);
