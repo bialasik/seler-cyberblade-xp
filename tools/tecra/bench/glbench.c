@@ -8,6 +8,10 @@
  *   g   format pikseli z programowej implementacji Microsoftu (PFD_GENERIC_FORMAT), do
  *       porównania z naszym ICD; domyślnie pierwszy format z ChoosePixelFormat
  *   s   format z szablonem 8 bitów (domyślnie bez szablonu)
+ *   z   po każdym teście zrzut obszaru klienta okna z ekranu (GDI) do C:\TRIDTEST\GLBn.BMP
+ *   k   krótko: 3 klatki na test (do testów poprawności na wolnych ścieżkach)
+ *   r   po każdym teście odczyt tylnego bufora przez glReadPixels do C:\TRIDTEST\GLRn.BMP
+ *       (przed SwapBuffers ostatniej klatki), z czasem odczytu w wynikach
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -65,7 +69,8 @@ typedef struct VQ {                 /* wierzchołek jak tess w Quake 3 */
 static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
-static int g_full, g_generic, g_stencil;
+static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback;
+static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
 static GLuint g_tex, g_lm;
@@ -653,6 +658,102 @@ typedef struct TEST {
     int pixels;
 } TEST;
 
+static void write_bmp(const char *path, const void *bits, DWORD size)
+{
+    BITMAPFILEHEADER fh;
+    BITMAPINFOHEADER ih;
+    HANDLE f;
+    DWORD n;
+
+    ZeroMemory(&ih, sizeof ih);
+    ih.biSize = sizeof ih;
+    ih.biWidth = g_w;
+    ih.biHeight = g_h;
+    ih.biPlanes = 1;
+    ih.biBitCount = 24;
+    ih.biCompression = BI_RGB;
+    ZeroMemory(&fh, sizeof fh);
+    fh.bfType = 0x4D42;
+    fh.bfOffBits = sizeof fh + sizeof ih;
+    fh.bfSize = fh.bfOffBits + size;
+    f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        WriteFile(f, &fh, sizeof fh, &n, NULL);
+        WriteFile(f, &ih, sizeof ih, &n, NULL);
+        WriteFile(f, bits, size, &n, NULL);
+        CloseHandle(f);
+    }
+}
+
+/* Odczyt tylnego bufora (glReadPixels, wiersze od dołu jak w BMP) do GLRn.BMP. */
+static void readback(int num)
+{
+    static BYTE buf[640 * 480 * 3];
+    char path[40];
+    LONGLONG t0;
+    DWORD i;
+
+    if (g_w * g_h * 3 > sizeof buf)
+        return;
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    t0 = now();
+    glReadPixels(0, 0, g_w, g_h, GL_RGB, GL_UNSIGNED_BYTE, buf);
+    g_read_us = us(now() - t0);
+    for (i = 0; i < g_w * g_h * 3; i += 3) {
+        BYTE t = buf[i];
+        buf[i] = buf[i + 2];
+        buf[i + 2] = t;
+    }
+    wsprintfA(path, "C:\\TRIDTEST\\GLR%d.BMP", num);
+    write_bmp(path, buf, g_w * g_h * 3);
+}
+
+/* Zrzut obszaru klienta okna z ekranu (to, co widać po SwapBuffers) do 24-bitowego BMP. */
+static void shot(int num)
+{
+    char path[40];
+    BITMAPFILEHEADER fh;
+    BITMAPINFOHEADER ih;
+    void *bits = NULL;
+    HBITMAP bmp;
+    HDC sdc, mdc;
+    HANDLE f;
+    DWORD n, size = ((g_w * 3 + 3) & ~3u) * g_h;
+
+    ZeroMemory(&ih, sizeof ih);
+    ih.biSize = sizeof ih;
+    ih.biWidth = g_w;
+    ih.biHeight = g_h;
+    ih.biPlanes = 1;
+    ih.biBitCount = 24;
+    ih.biCompression = BI_RGB;
+    sdc = GetDC(g_hwnd);
+    mdc = CreateCompatibleDC(sdc);
+    bmp = CreateDIBSection(mdc, (BITMAPINFO *)&ih, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (bmp && bits) {
+        HGDIOBJ old = SelectObject(mdc, bmp);
+        BitBlt(mdc, 0, 0, g_w, g_h, sdc, 0, 0, SRCCOPY);
+        GdiFlush();
+        SelectObject(mdc, old);
+        wsprintfA(path, "C:\\TRIDTEST\\GLB%d.BMP", num);
+        ZeroMemory(&fh, sizeof fh);
+        fh.bfType = 0x4D42;
+        fh.bfOffBits = sizeof fh + sizeof ih;
+        fh.bfSize = fh.bfOffBits + size;
+        f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            WriteFile(f, &fh, sizeof fh, &n, NULL);
+            WriteFile(f, &ih, sizeof ih, &n, NULL);
+            WriteFile(f, bits, size, &n, NULL);
+            CloseHandle(f);
+        }
+    }
+    if (bmp)
+        DeleteObject(bmp);
+    DeleteDC(mdc);
+    ReleaseDC(g_hwnd, sdc);
+}
+
 static int run_test(int num, const TEST *t, DWORD frames)
 {
     LONGLONG t0;
@@ -675,6 +776,8 @@ static int run_test(int num, const TEST *t, DWORD frames)
     for (f = 0; f < frames; f++) {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         t->frame();
+        if (g_readback && f == frames - 1)
+            readback(num);              /* czas odczytu wchodzi do czasu testu */
         SwapBuffers(g_dc);
         pump();
     }
@@ -682,12 +785,17 @@ static int run_test(int num, const TEST *t, DWORD frames)
     tu = us(now() - t0);
     if (!tu)
         tu = 1;
+    if (g_shots)
+        shot(num);
     err = glGetError();
     fps10 = (DWORD)((unsigned long long)frames * 10000000 / tu);
     rate10 = (DWORD)((unsigned long long)t->per_frame * frames * (t->pixels ? 10 : 10000) / tu);
-    out("%d %-8s %5lu klatek %9lu us %7lu us/klatke %4lu.%01lu fps %6lu.%01lu %s%s\r\n",
+    out("%d %-8s %5lu klatek %9lu us %7lu us/klatke %4lu.%01lu fps %6lu.%01lu %s%s",
         num, t->name, frames, tu, tu / frames, fps10 / 10, fps10 % 10, rate10 / 10, rate10 % 10,
         t->pixels ? "Mpix/s" : "tys. trojkatow/s", err ? " BLAD GL" : "");
+    if (g_readback)
+        out(", glReadPixels %lu us", g_read_us);
+    out("\r\n");
     return 0;
 }
 
@@ -711,7 +819,7 @@ static int run_all(DWORD mult)
     glClearDepth(1.0);
     set_2d();
     for (i = 0; i < (int)(sizeof tests / sizeof tests[0]); i++)
-        if (run_test(i + 1, &tests[i], 30 * mult) < 0)
+        if (run_test(i + 1, &tests[i], g_short ? 3 : 30 * mult) < 0)
             return -1;
     mark(0);
     return 0;
@@ -733,6 +841,12 @@ void WinMainCRTStartup(void)
                 g_generic = 1;
             else if (*a == 's')
                 g_stencil = 1;
+            else if (*a == 'z')
+                g_shots = 1;
+            else if (*a == 'k')
+                g_short = 1;
+            else if (*a == 'r')
+                g_readback = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }

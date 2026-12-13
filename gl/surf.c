@@ -1,0 +1,704 @@
+/*
+ * tridgl.dll, etap G3 (docs/07-opengl.md): bufory okien jako powierzchnie DirectDraw.
+ *
+ * Kolor i Z każdego okna leżą w pamięci karty, w powierzchniach DirectDraw przydzielonych
+ * przez nasz HAL (sterty oryginału). Mesa widzi je jako renderbuffery: funkcje wierszy
+ * niżej czytają i piszą pamięć karty wprost (wiersz 0 w GL to dół, w pamięci góra).
+ * SwapBuffers kopiuje bufor koloru do okna przez Blt na powierzchnię główną z obcinaczem
+ * okna. W G4 te same powierzchnie dostanie układ: cel rysowania i bufor Z.
+ *
+ * Gdy w karcie brak miejsca, powierzchnia idzie do pamięci systemowej (DDSCAPS_SYSTEMMEMORY)
+ * i wszystko działa dalej, tylko bez układu. Każda powierzchnia i obcinacz trzymają
+ * odwołanie do obiektu DirectDraw procesu (w DX7 zwolnienie obiektu niszczy powierzchnie).
+ *
+ * Kod własny.
+ */
+#include "tgl.h"
+#include <ddraw.h>
+#include <d3d.h>
+
+#include "main/glheader.h"
+#include "main/mtypes.h"
+#include "main/renderbuffer.h"
+#include "main/formats.h"
+#include "surf.h"
+
+typedef HRESULT (WINAPI *PFN_DDCREATEEX)(GUID *, void **, REFIID, IUnknown *);
+
+static struct {
+    CRITICAL_SECTION cs;
+    LONG refs;
+    HMODULE lib;
+    LPDIRECTDRAW7 dd;
+    LPDIRECTDRAWSURFACE7 primary;
+    DDPIXELFORMAT ppf;              /* format pulpitu */
+    DDPIXELFORMAT zpf[2];           /* 0: Z16, 1: Z24S8 (z EnumZBufferFormats) */
+    int have_z[2];
+} g;
+
+void tgl_surf_init(void)
+{
+    InitializeCriticalSection(&g.cs);
+}
+
+/* ------------------------------------------------------- obiekt DirectDraw */
+
+static HRESULT WINAPI zbuf_cb(LPDDPIXELFORMAT pf, LPVOID ctx)
+{
+    (void)ctx;
+    tgl_log("surf: format Z: %lu bit, szablon %lu bit, maska Z %08lx, szablonu %08lx",
+            pf->dwZBufferBitDepth, pf->dwStencilBitDepth, pf->dwZBitMask, pf->dwStencilBitMask);
+    if (!(pf->dwFlags & DDPF_ZBUFFER))
+        return D3DENUMRET_OK;
+    if (!g.have_z[0] && pf->dwZBufferBitDepth == 16 && !(pf->dwFlags & DDPF_STENCILBUFFER)) {
+        g.zpf[0] = *pf;
+        g.have_z[0] = 1;
+    }
+    if (!g.have_z[1] && pf->dwZBufferBitDepth == 32 && (pf->dwFlags & DDPF_STENCILBUFFER)
+        && pf->dwStencilBitDepth == 8) {
+        g.zpf[1] = *pf;
+        g.have_z[1] = 1;
+    }
+    return D3DENUMRET_OK;
+}
+
+static void dd_open(void)
+{
+    PFN_DDCREATEEX create;
+    DDSURFACEDESC2 d;
+    LPDIRECT3D7 d3d;
+    HRESULT r;
+
+    if (!g.lib)
+        g.lib = LoadLibraryA("DDRAW.DLL");
+    create = g.lib ? (PFN_DDCREATEEX)(void (*)(void))GetProcAddress(g.lib, "DirectDrawCreateEx")
+                   : NULL;
+    if (!create) {
+        tgl_log("surf: brak DirectDrawCreateEx");
+        return;
+    }
+    r = create(NULL, (void **)&g.dd, &IID_IDirectDraw7, NULL);
+    if (r != DD_OK) {
+        tgl_log("surf: DirectDrawCreateEx = %08lx", (DWORD)r);
+        g.dd = NULL;
+        return;
+    }
+    r = IDirectDraw7_SetCooperativeLevel(g.dd, NULL, DDSCL_NORMAL);
+    if (r != DD_OK)
+        tgl_log("surf: SetCooperativeLevel = %08lx", (DWORD)r);
+    ZeroMemory(&d, sizeof d);
+    d.dwSize = sizeof d;
+    d.dwFlags = DDSD_CAPS;
+    d.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE;
+    r = IDirectDraw7_CreateSurface(g.dd, &d, &g.primary, NULL);
+    if (r != DD_OK) {
+        tgl_log("surf: powierzchnia główna = %08lx", (DWORD)r);
+        g.primary = NULL;
+    } else {
+        g.ppf.dwSize = sizeof g.ppf;
+        IDirectDrawSurface7_GetPixelFormat(g.primary, &g.ppf);
+    }
+    if (IDirectDraw7_QueryInterface(g.dd, &IID_IDirect3D7, (void **)&d3d) == DD_OK) {
+        IDirect3D7_EnumZBufferFormats(d3d, &IID_IDirect3DHALDevice, zbuf_cb, NULL);
+        IDirect3D7_Release(d3d);
+    }
+    tgl_log("surf: DirectDraw: pulpit %lu bpp (R %08lx G %08lx B %08lx), Z16 %d, Z24S8 %d",
+            g.ppf.dwRGBBitCount, g.ppf.dwRBitMask, g.ppf.dwGBitMask, g.ppf.dwBBitMask,
+            g.have_z[0], g.have_z[1]);
+}
+
+int tgl_dd_acquire(void)
+{
+    int ok;
+
+    EnterCriticalSection(&g.cs);
+    if (g.refs++ == 0)
+        dd_open();
+    ok = g.dd != NULL;
+    LeaveCriticalSection(&g.cs);
+    return ok;
+}
+
+void tgl_dd_release(void)
+{
+    EnterCriticalSection(&g.cs);
+    if (g.refs > 0 && --g.refs == 0) {
+        if (g.primary)
+            IDirectDrawSurface7_Release(g.primary);
+        if (g.dd)
+            IDirectDraw7_Release(g.dd);
+        g.primary = NULL;
+        g.dd = NULL;
+        g.have_z[0] = g.have_z[1] = 0;
+    }
+    LeaveCriticalSection(&g.cs);
+}
+
+int tgl_vrb_color_kind(int alpha_bits)
+{
+    if (!g.primary || !(g.ppf.dwFlags & DDPF_RGB))
+        return -1;
+    if (g.ppf.dwRGBBitCount == 16 && g.ppf.dwGBitMask == 0x07E0)
+        return alpha_bits ? -1 : TGL_VRB_RGB565;
+    if (g.ppf.dwRGBBitCount == 32 && g.ppf.dwRBitMask == 0x00FF0000)
+        return alpha_bits ? TGL_VRB_ARGB8888 : TGL_VRB_XRGB8888;
+    return -1;
+}
+
+/* ------------------------------------------------------- renderbuffer */
+
+#define VRB_CLASS 0x54474C56u       /* "TGLV" */
+
+struct tgl_vrb {
+    struct gl_renderbuffer base;
+    enum tgl_vrb_kind kind;
+    LPDIRECTDRAWSURFACE7 surf;
+    BYTE *mem;                      /* wiersz pamięci 0 = górny wiersz bufora */
+    LONG pitch;
+    int cpp;
+    int sysmem;                     /* powierzchnia w pamięci systemowej */
+};
+
+static inline struct tgl_vrb *vrb(struct gl_renderbuffer *rb)
+{
+    return (struct tgl_vrb *)rb;
+}
+
+static inline BYTE *row(struct tgl_vrb *v, GLint y)
+{
+    return v->mem + (v->base.Height - 1 - y) * v->pitch;
+}
+
+static void *get_pointer(GLcontext *ctx, struct gl_renderbuffer *rb, GLint x, GLint y)
+{
+    struct tgl_vrb *v = vrb(rb);
+    (void)ctx;
+    if (!v->mem)
+        return NULL;
+    return row(v, y) + x * v->cpp;
+}
+
+/* --- kolor 5-6-5 --- */
+
+static inline GLushort pack565(const GLubyte *c)
+{
+    return (GLushort)(((c[0] & 0xF8) << 8) | ((c[1] & 0xFC) << 3) | (c[2] >> 3));
+}
+
+static inline void unpack565(GLushort p, GLubyte *c)
+{
+    GLuint r = p >> 11, gg = (p >> 5) & 0x3F, b = p & 0x1F;
+    c[0] = (GLubyte)(r << 3 | r >> 2);
+    c[1] = (GLubyte)(gg << 2 | gg >> 4);
+    c[2] = (GLubyte)(b << 3 | b >> 2);
+    c[3] = 255;
+}
+
+static void get_row_565(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y,
+                        void *values)
+{
+    const GLushort *s = (const GLushort *)row(vrb(rb), y) + x;
+    GLubyte (*d)[4] = values;
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        unpack565(s[i], d[i]);
+}
+
+static void get_values_565(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n,
+                           const GLint x[], const GLint y[], void *values)
+{
+    struct tgl_vrb *v = vrb(rb);
+    GLubyte (*d)[4] = values;
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        unpack565(((const GLushort *)row(v, y[i]))[x[i]], d[i]);
+}
+
+static void put_row_565(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y,
+                        const void *values, const GLubyte *mask)
+{
+    GLushort *d = (GLushort *)row(vrb(rb), y) + x;
+    const GLubyte (*s)[4] = values;
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        if (!mask || mask[i])
+            d[i] = pack565(s[i]);
+}
+
+static void put_row_rgb_565(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x,
+                            GLint y, const void *values, const GLubyte *mask)
+{
+    GLushort *d = (GLushort *)row(vrb(rb), y) + x;
+    const GLubyte (*s)[3] = values;
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        if (!mask || mask[i])
+            d[i] = pack565(s[i]);
+}
+
+static void put_mono_row_565(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x,
+                             GLint y, const void *value, const GLubyte *mask)
+{
+    GLushort *d = (GLushort *)row(vrb(rb), y) + x, p = pack565(value);
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        if (!mask || mask[i])
+            d[i] = p;
+}
+
+static void put_values_565(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n,
+                           const GLint x[], const GLint y[], const void *values,
+                           const GLubyte *mask)
+{
+    struct tgl_vrb *v = vrb(rb);
+    const GLubyte (*s)[4] = values;
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        if (!mask || mask[i])
+            ((GLushort *)row(v, y[i]))[x[i]] = pack565(s[i]);
+}
+
+static void put_mono_values_565(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n,
+                                const GLint x[], const GLint y[], const void *value,
+                                const GLubyte *mask)
+{
+    struct tgl_vrb *v = vrb(rb);
+    GLushort p = pack565(value);
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        if (!mask || mask[i])
+            ((GLushort *)row(v, y[i]))[x[i]] = p;
+}
+
+/* --- kolor 8-8-8-8 (bajty B, G, R, A) --- */
+
+static inline GLuint pack8888(const GLubyte *c, int alpha)
+{
+    return (GLuint)c[2] | (GLuint)c[1] << 8 | (GLuint)c[0] << 16 | (alpha ? (GLuint)c[3] << 24 : 0);
+}
+
+static inline void unpack8888(GLuint p, GLubyte *c, int alpha)
+{
+    c[0] = (GLubyte)(p >> 16);
+    c[1] = (GLubyte)(p >> 8);
+    c[2] = (GLubyte)p;
+    c[3] = alpha ? (GLubyte)(p >> 24) : 255;
+}
+
+#define ALPHA(rb) (vrb(rb)->kind == TGL_VRB_ARGB8888)
+
+static void get_row_8888(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y,
+                         void *values)
+{
+    const GLuint *s = (const GLuint *)row(vrb(rb), y) + x;
+    GLubyte (*d)[4] = values;
+    int a = ALPHA(rb);
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        unpack8888(s[i], d[i], a);
+}
+
+static void get_values_8888(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n,
+                            const GLint x[], const GLint y[], void *values)
+{
+    struct tgl_vrb *v = vrb(rb);
+    GLubyte (*d)[4] = values;
+    int a = ALPHA(rb);
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        unpack8888(((const GLuint *)row(v, y[i]))[x[i]], d[i], a);
+}
+
+static void put_row_8888(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x, GLint y,
+                         const void *values, const GLubyte *mask)
+{
+    GLuint *d = (GLuint *)row(vrb(rb), y) + x;
+    const GLubyte (*s)[4] = values;
+    int a = ALPHA(rb);
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        if (!mask || mask[i])
+            d[i] = pack8888(s[i], a);
+}
+
+static void put_row_rgb_8888(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x,
+                             GLint y, const void *values, const GLubyte *mask)
+{
+    GLuint *d = (GLuint *)row(vrb(rb), y) + x;
+    const GLubyte (*s)[3] = values;
+    GLuint i, a = ALPHA(rb) ? 0xFF000000u : 0;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        if (!mask || mask[i])
+            d[i] = (GLuint)s[i][2] | (GLuint)s[i][1] << 8 | (GLuint)s[i][0] << 16 | a;
+}
+
+static void put_mono_row_8888(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x,
+                              GLint y, const void *value, const GLubyte *mask)
+{
+    GLuint *d = (GLuint *)row(vrb(rb), y) + x, p = pack8888(value, ALPHA(rb));
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        if (!mask || mask[i])
+            d[i] = p;
+}
+
+static void put_values_8888(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n,
+                            const GLint x[], const GLint y[], const void *values,
+                            const GLubyte *mask)
+{
+    struct tgl_vrb *v = vrb(rb);
+    const GLubyte (*s)[4] = values;
+    int a = ALPHA(rb);
+    GLuint i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        if (!mask || mask[i])
+            ((GLuint *)row(v, y[i]))[x[i]] = pack8888(s[i], a);
+}
+
+static void put_mono_values_8888(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n,
+                                 const GLint x[], const GLint y[], const void *value,
+                                 const GLubyte *mask)
+{
+    struct tgl_vrb *v = vrb(rb);
+    GLuint p = pack8888(value, ALPHA(rb)), i;
+    (void)ctx;
+    for (i = 0; i < n; i++)
+        if (!mask || mask[i])
+            ((GLuint *)row(v, y[i]))[x[i]] = p;
+}
+
+/* --- Z16 (GLushort) i Z24S8 (GLuint, Z << 8 | S): kopie słów --- */
+
+#define ZFUNCS(T, sfx)                                                                         \
+static void get_row_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x,       \
+                          GLint y, void *values)                                              \
+{                                                                                             \
+    const T *s = (const T *)row(vrb(rb), y) + x;                                              \
+    T *d = values;                                                                            \
+    GLuint i;                                                                                 \
+    (void)ctx;                                                                                \
+    for (i = 0; i < n; i++)                                                                   \
+        d[i] = s[i];                                                                          \
+}                                                                                             \
+static void get_values_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n,             \
+                             const GLint x[], const GLint y[], void *values)                  \
+{                                                                                             \
+    struct tgl_vrb *v = vrb(rb);                                                              \
+    T *d = values;                                                                            \
+    GLuint i;                                                                                 \
+    (void)ctx;                                                                                \
+    for (i = 0; i < n; i++)                                                                   \
+        d[i] = ((const T *)row(v, y[i]))[x[i]];                                               \
+}                                                                                             \
+static void put_row_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x,       \
+                          GLint y, const void *values, const GLubyte *mask)                   \
+{                                                                                             \
+    T *d = (T *)row(vrb(rb), y) + x;                                                          \
+    const T *s = values;                                                                      \
+    GLuint i;                                                                                 \
+    (void)ctx;                                                                                \
+    for (i = 0; i < n; i++)                                                                   \
+        if (!mask || mask[i])                                                                 \
+            d[i] = s[i];                                                                      \
+}                                                                                             \
+static void put_mono_row_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x,  \
+                               GLint y, const void *value, const GLubyte *mask)               \
+{                                                                                             \
+    T *d = (T *)row(vrb(rb), y) + x, p = *(const T *)value;                                   \
+    GLuint i;                                                                                 \
+    (void)ctx;                                                                                \
+    for (i = 0; i < n; i++)                                                                   \
+        if (!mask || mask[i])                                                                 \
+            d[i] = p;                                                                         \
+}                                                                                             \
+static void put_values_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n,             \
+                             const GLint x[], const GLint y[], const void *values,            \
+                             const GLubyte *mask)                                             \
+{                                                                                             \
+    struct tgl_vrb *v = vrb(rb);                                                              \
+    const T *s = values;                                                                      \
+    GLuint i;                                                                                 \
+    (void)ctx;                                                                                \
+    for (i = 0; i < n; i++)                                                                   \
+        if (!mask || mask[i])                                                                 \
+            ((T *)row(v, y[i]))[x[i]] = s[i];                                                 \
+}                                                                                             \
+static void put_mono_values_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n,        \
+                                  const GLint x[], const GLint y[], const void *value,        \
+                                  const GLubyte *mask)                                        \
+{                                                                                             \
+    struct tgl_vrb *v = vrb(rb);                                                              \
+    T p = *(const T *)value;                                                                  \
+    GLuint i;                                                                                 \
+    (void)ctx;                                                                                \
+    for (i = 0; i < n; i++)                                                                   \
+        if (!mask || mask[i])                                                                 \
+            ((T *)row(v, y[i]))[x[i]] = p;                                                    \
+}
+
+ZFUNCS(GLushort, z16)
+ZFUNCS(GLuint, z24s8)
+
+/* --- przydział --- */
+
+static void surf_free(struct tgl_vrb *v)
+{
+    if (v->surf)
+        IDirectDrawSurface7_Release(v->surf);
+    v->surf = NULL;
+    v->mem = NULL;
+    v->pitch = 0;
+}
+
+/* Adres i pitch powierzchni. W Windows 9x adres pamięci karty jest liniowy we wspólnym
+ * obszarze i nie zmienia się po Unlock, dopóki powierzchnia żyje i nie jest utracona. */
+static int surf_addr(struct tgl_vrb *v)
+{
+    DDSURFACEDESC2 d;
+    HRESULT r;
+
+    ZeroMemory(&d, sizeof d);
+    d.dwSize = sizeof d;
+    r = IDirectDrawSurface7_Lock(v->surf, NULL, &d, DDLOCK_WAIT | DDLOCK_NOSYSLOCK, NULL);
+    if (r != DD_OK) {
+        tgl_log("surf: Lock = %08lx", (DWORD)r);
+        return 0;
+    }
+    v->mem = d.lpSurface;
+    v->pitch = d.lPitch;
+    IDirectDrawSurface7_Unlock(v->surf, NULL);
+    return v->mem != NULL;
+}
+
+static HRESULT surf_create(struct tgl_vrb *v, GLuint w, GLuint h, int sysmem)
+{
+    DDSURFACEDESC2 d;
+    HRESULT r;
+
+    ZeroMemory(&d, sizeof d);
+    d.dwSize = sizeof d;
+    d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT;
+    d.dwWidth = w;
+    d.dwHeight = h;
+    if (v->kind == TGL_VRB_Z16 || v->kind == TGL_VRB_Z24S8) {
+        d.dwFlags |= DDSD_PIXELFORMAT;
+        d.ddsCaps.dwCaps = DDSCAPS_ZBUFFER;
+        d.ddpfPixelFormat = g.zpf[v->kind == TGL_VRB_Z24S8];
+    } else {
+        d.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE;
+    }
+    d.ddsCaps.dwCaps |= sysmem ? DDSCAPS_SYSTEMMEMORY : DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
+    r = IDirectDraw7_CreateSurface(g.dd, &d, &v->surf, NULL);
+    if (r != DD_OK)
+        v->surf = NULL;
+    return r;
+}
+
+static GLboolean vrb_storage(GLcontext *ctx, struct gl_renderbuffer *rb, GLenum ifmt,
+                             GLuint w, GLuint h)
+{
+    struct tgl_vrb *v = vrb(rb);
+    HRESULT r;
+    (void)ctx; (void)ifmt;
+
+    surf_free(v);
+    if (!w)
+        w = 1;
+    if (!h)
+        h = 1;
+    v->sysmem = 0;
+    r = surf_create(v, w, h, 0);
+    if (r != DD_OK) {
+        tgl_log("surf: bufor %d %ux%u w pamięci karty = %08lx, biorę pamięć systemową",
+                v->kind, w, h, (DWORD)r);
+        v->sysmem = 1;
+        r = surf_create(v, w, h, 1);
+    }
+    if (r != DD_OK || !surf_addr(v)) {
+        tgl_log("surf: bufor %d %ux%u = %08lx", v->kind, w, h, (DWORD)r);
+        surf_free(v);
+        rb->Width = rb->Height = 0;
+        return GL_FALSE;
+    }
+    rb->Width = w;
+    rb->Height = h;
+    tgl_log("surf: bufor %d %ux%u: %08lx, pitch %ld%s", v->kind, w, h, (DWORD)v->mem,
+            (long)v->pitch, v->sysmem ? " (pamięć systemowa)" : "");
+    return GL_TRUE;
+}
+
+static void vrb_delete(struct gl_renderbuffer *rb)
+{
+    surf_free(vrb(rb));
+    free(rb);
+    tgl_dd_release();
+}
+
+struct gl_renderbuffer *tgl_vrb_new(GLcontext *ctx, enum tgl_vrb_kind kind)
+{
+    struct tgl_vrb *v;
+    struct gl_renderbuffer *rb;
+    (void)ctx;
+
+    if (!tgl_dd_acquire()) {
+        tgl_dd_release();
+        return NULL;
+    }
+    if ((kind == TGL_VRB_Z16 && !g.have_z[0]) || (kind == TGL_VRB_Z24S8 && !g.have_z[1])) {
+        tgl_dd_release();
+        return NULL;
+    }
+    v = calloc(1, sizeof(*v));
+    if (!v) {
+        tgl_dd_release();
+        return NULL;
+    }
+    rb = &v->base;
+    _mesa_init_renderbuffer(rb, 0);
+    rb->ClassID = VRB_CLASS;
+    rb->Delete = vrb_delete;
+    rb->AllocStorage = vrb_storage;
+    rb->GetPointer = get_pointer;
+    v->kind = kind;
+    switch (kind) {
+    case TGL_VRB_RGB565:
+        v->cpp = 2;
+        rb->InternalFormat = GL_RGB5;
+        rb->_BaseFormat = GL_RGB;
+        rb->Format = MESA_FORMAT_RGB565;
+        rb->DataType = GL_UNSIGNED_BYTE;
+        rb->GetRow = get_row_565;
+        rb->GetValues = get_values_565;
+        rb->PutRow = put_row_565;
+        rb->PutRowRGB = put_row_rgb_565;
+        rb->PutMonoRow = put_mono_row_565;
+        rb->PutValues = put_values_565;
+        rb->PutMonoValues = put_mono_values_565;
+        break;
+    case TGL_VRB_XRGB8888:
+    case TGL_VRB_ARGB8888:
+        v->cpp = 4;
+        rb->InternalFormat = kind == TGL_VRB_ARGB8888 ? GL_RGBA8 : GL_RGB8;
+        rb->_BaseFormat = kind == TGL_VRB_ARGB8888 ? GL_RGBA : GL_RGB;
+        rb->Format = MESA_FORMAT_ARGB8888;
+        rb->DataType = GL_UNSIGNED_BYTE;
+        rb->GetRow = get_row_8888;
+        rb->GetValues = get_values_8888;
+        rb->PutRow = put_row_8888;
+        rb->PutRowRGB = put_row_rgb_8888;
+        rb->PutMonoRow = put_mono_row_8888;
+        rb->PutValues = put_values_8888;
+        rb->PutMonoValues = put_mono_values_8888;
+        break;
+    case TGL_VRB_Z16:
+        v->cpp = 2;
+        rb->InternalFormat = GL_DEPTH_COMPONENT16;
+        rb->_BaseFormat = GL_DEPTH_COMPONENT;
+        rb->Format = MESA_FORMAT_Z16;
+        rb->DataType = GL_UNSIGNED_SHORT;
+        rb->GetRow = get_row_z16;
+        rb->GetValues = get_values_z16;
+        rb->PutRow = put_row_z16;
+        rb->PutMonoRow = put_mono_row_z16;
+        rb->PutValues = put_values_z16;
+        rb->PutMonoValues = put_mono_values_z16;
+        break;
+    case TGL_VRB_Z24S8:
+        v->cpp = 4;
+        rb->InternalFormat = GL_DEPTH24_STENCIL8_EXT;
+        rb->_BaseFormat = GL_DEPTH_STENCIL_EXT;
+        rb->Format = MESA_FORMAT_Z24_S8;
+        rb->DataType = GL_UNSIGNED_INT_24_8_EXT;
+        rb->GetRow = get_row_z24s8;
+        rb->GetValues = get_values_z24s8;
+        rb->PutRow = put_row_z24s8;
+        rb->PutMonoRow = put_mono_row_z24s8;
+        rb->PutValues = put_values_z24s8;
+        rb->PutMonoValues = put_mono_values_z24s8;
+        break;
+    }
+    return rb;
+}
+
+int tgl_vrb_is(const struct gl_renderbuffer *rb)
+{
+    return rb && rb->ClassID == VRB_CLASS;
+}
+
+int tgl_vrb_validate(struct gl_renderbuffer *rb)
+{
+    struct tgl_vrb *v = vrb(rb);
+
+    if (!v->surf)
+        return -1;
+    if (IDirectDrawSurface7_IsLost(v->surf) != DDERR_SURFACELOST)
+        return 0;
+    tgl_log("surf: bufor %d utracony, odtwarzam", v->kind);
+    v->mem = NULL;
+    if (IDirectDrawSurface7_Restore(v->surf) != DD_OK || !surf_addr(v))
+        return -1;
+    return 0;
+}
+
+/* ------------------------------------------------------- wyświetlanie */
+
+int tgl_vrb_present(struct gl_renderbuffer *rb, HWND hwnd, void **clipper)
+{
+    struct tgl_vrb *v = vrb(rb);
+    LPDIRECTDRAWCLIPPER c = *clipper;
+    RECT src, dst;
+    POINT p = { 0, 0 };
+    LONG w, h;
+    HRESULT r;
+
+    if (!g.primary || !v->surf || !hwnd)
+        return 0;
+    if (!c) {
+        if (IDirectDraw7_CreateClipper(g.dd, 0, &c, NULL) != DD_OK)
+            return 0;
+        IDirectDrawClipper_SetHWnd(c, 0, hwnd);
+        tgl_dd_acquire();
+        *clipper = c;
+    }
+    if (!GetClientRect(hwnd, &dst) || !ClientToScreen(hwnd, &p))
+        return 0;
+    w = dst.right < (LONG)rb->Width ? dst.right : (LONG)rb->Width;
+    h = dst.bottom < (LONG)rb->Height ? dst.bottom : (LONG)rb->Height;
+    if (w <= 0 || h <= 0)
+        return 1;                           /* okno zminimalizowane */
+    SetRect(&src, 0, 0, w, h);
+    SetRect(&dst, p.x, p.y, p.x + w, p.y + h);
+    if (IDirectDrawSurface7_IsLost(g.primary) == DDERR_SURFACELOST)
+        IDirectDrawSurface7_Restore(g.primary);
+    IDirectDrawSurface7_SetClipper(g.primary, c);
+    r = IDirectDrawSurface7_Blt(g.primary, &dst, v->surf, &src, DDBLT_WAIT, NULL);
+    if (r != DD_OK) {
+        tgl_log("surf: Blt na ekran = %08lx", (DWORD)r);
+        return 0;
+    }
+    /* CPU zaraz zacznie następną klatkę w tym samym buforze. */
+    while (IDirectDrawSurface7_GetBltStatus(v->surf, DDGBS_ISBLTDONE) == DDERR_WASSTILLDRAWING)
+        ;
+    return 1;
+}
+
+void tgl_clipper_free(void *clipper)
+{
+    if (!clipper)
+        return;
+    IDirectDrawClipper_Release((LPDIRECTDRAWCLIPPER)clipper);
+    tgl_dd_release();
+}

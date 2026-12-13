@@ -6,6 +6,10 @@
  * w formacie ekranu i kopiują go do okna przez GDI. To rozwiązanie przejściowe:
  * w G3 bufory staną się powierzchniami DirectDraw w pamięci karty.
  *
+ * Etap G3 ([gl] vram=1, domyślnie): bufor rysowania (tylny przy podwójnym buforowaniu) i Z
+ * są powierzchniami DirectDraw w pamięci karty (surf.c), SwapBuffers to Blt na ekran.
+ * Przedni bufor przy podwójnym buforowaniu zostaje programowy (rysuje w nim mało kto).
+ *
  * Tryb null (TRIDGL.INI: [gl] null=1): potok tnl liczy i buduje wierzchołki
  * w układzie zbliżonym do sprzętowego, ale trójkąty, Clear i kopia na ekran
  * nic nie robią. Służy do pomiaru kosztu samego rdzenia na wierzchołek.
@@ -28,11 +32,14 @@
 #include "tnl/t_pipeline.h"
 #include "tnl/t_vertex.h"
 #include "vbo/vbo.h"
+#include "surf.h"
 
 struct tgl_fb {
     struct gl_framebuffer *fb;
     HWND hwnd;
     struct tgl_pf pf;
+    void *clipper;              /* obcinacz okna dla Blt na ekran (G3) */
+    int vram;                   /* bufor rysowania i Z w pamięci karty (G3) */
     void *dib;                  /* piksele w formacie ekranu, od dołu */
     size_t dib_bytes;
     struct {
@@ -193,9 +200,58 @@ static void fb_release(struct tgl_fb *f)
 {
     f->hwnd = NULL;
     _mesa_reference_framebuffer(&f->fb, NULL);
+    tgl_clipper_free(f->clipper);
+    f->clipper = NULL;
     free(f->dib);
     f->dib = NULL;
     f->dib_bytes = 0;
+}
+
+/* G3: bufor rysowania i Z w pamięci karty. 0: nie wyszło, framebuffer bez zmian. */
+static int fb_add_vram(GLcontext *ctx, struct gl_framebuffer *fb, const struct tgl_pf *pf)
+{
+    struct gl_renderbuffer *c = NULL, *z = NULL;
+    int kind, zs = pf->depth > 16 || pf->stencil > 0;
+
+    tgl_dd_acquire();
+    kind = tgl_vrb_color_kind(pf->alpha);
+    if (kind >= 0)
+        c = tgl_vrb_new(ctx, (enum tgl_vrb_kind)kind);
+    if (c && (pf->depth || pf->stencil))
+        z = tgl_vrb_new(ctx, zs ? TGL_VRB_Z24S8 : TGL_VRB_Z16);
+    tgl_dd_release();
+    if (!c || ((pf->depth || pf->stencil) && !z)) {
+        tgl_log("bufory w pamięci karty niedostępne (kolor %d, Z %d): bufory programowe",
+                kind, z != NULL);
+        if (c)
+            c->Delete(c);
+        if (z)
+            z->Delete(z);
+        return 0;
+    }
+    _mesa_add_renderbuffer(fb, pf->db ? BUFFER_BACK_LEFT : BUFFER_FRONT_LEFT, c);
+    if (pf->db)
+        _mesa_add_color_renderbuffers(ctx, fb, 8, pf->alpha ? 8 : 0,
+                                      GL_TRUE, GL_FALSE, GL_FALSE, GL_FALSE);
+    if (z) {
+        if (pf->depth)
+            _mesa_add_renderbuffer(fb, BUFFER_DEPTH, z);
+        if (pf->stencil)
+            _mesa_add_renderbuffer(fb, BUFFER_STENCIL, z);
+    }
+    return 1;
+}
+
+/* Powierzchnie utracone przy zmianie trybu ekranu albo przełączeniu na DOS: odtworzenie. */
+static void fb_validate(struct tgl_fb *f)
+{
+    GLuint i;
+
+    for (i = 0; i < BUFFER_COUNT; i++) {
+        struct gl_renderbuffer *rb = f->fb->Attachment[i].Renderbuffer;
+        if (tgl_vrb_is(rb))
+            tgl_vrb_validate(rb);
+    }
 }
 
 static struct tgl_fb *fb_get(HWND hwnd, const struct tgl_pf *pf, GLcontext *ctx)
@@ -222,8 +278,10 @@ static struct tgl_fb *fb_get(HWND hwnd, const struct tgl_pf *pf, GLcontext *ctx)
         free(f);
         return NULL;
     }
-    _mesa_add_soft_renderbuffers(f->fb, GL_TRUE, pf->depth > 0, pf->stencil > 0,
-                                 GL_FALSE, GL_FALSE, GL_FALSE);
+    f->vram = tgl_cfg.vram && !tgl_cfg.null && fb_add_vram(ctx, f->fb, pf);
+    if (!f->vram)
+        _mesa_add_soft_renderbuffers(f->fb, GL_TRUE, pf->depth > 0, pf->stencil > 0,
+                                     GL_FALSE, GL_FALSE, GL_FALSE);
     client_size(hwnd, &w, &h);
     _mesa_resize_framebuffer(ctx, f->fb, w, h);
     f->next = g_fbs;
@@ -262,7 +320,13 @@ static void present(GLcontext *ctx, struct tgl_fb *f, HDC hdc, int buffer)
     size_t need = pitch * h;
     int src_px;
 
-    if (tgl_cfg.null || !rb || !rb->Data || !hdc)
+    if (tgl_cfg.null || !rb || !hdc)
+        return;
+    if (tgl_vrb_is(rb)) {
+        tgl_vrb_present(rb, f->hwnd, &f->clipper);
+        return;
+    }
+    if (!rb->Data)
         return;
     src_px = rb->Format == MESA_FORMAT_RGB888 ? 3 : 4;
     if (need > f->dib_bytes) {
@@ -321,8 +385,9 @@ static const GLubyte *drv_get_string(GLcontext *ctx, GLenum name)
     case GL_VENDOR:
         return (const GLubyte *)"tecra-xp-driver";
     case GL_RENDERER:
-        return (const GLubyte *)(tgl_cfg.null ? "CyberBlade XP (tridgl G0 null)"
-                                              : "CyberBlade XP (tridgl G0 software)");
+        return (const GLubyte *)(tgl_cfg.null ? "CyberBlade XP (tridgl null)"
+                                 : c->draw && c->draw->vram ? "CyberBlade XP (tridgl G3 vram)"
+                                 : "CyberBlade XP (tridgl software)");
     default:
         return NULL;
     }
@@ -541,8 +606,10 @@ int tgl_ctx_make_current(struct tgl_ctx *c, HDC hdc)
         return 0;           /* rysowanie do bitmapy w pamięci: nieobsługiwane */
     fb_lock();
     f = fb_get(hwnd, &c->pf, &c->gl);
-    if (f)
+    if (f) {
         fb_check_size(&c->gl, f);
+        fb_validate(f);
+    }
     fb_unlock();
     if (!f)
         return 0;
@@ -587,6 +654,7 @@ int tgl_swap(HDC hdc)
         _swrast_flush(ctx);
         present(ctx, f, hdc, BUFFER_BACK_LEFT);
         fb_check_size(ctx, f);
+        fb_validate(f);
     } else if (ctx) {
         present(ctx, f, hdc, BUFFER_BACK_LEFT);
     }

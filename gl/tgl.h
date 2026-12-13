@@ -26,6 +26,7 @@ struct tgl_cfg {
     int log;        /* 1 = log wywołań Drv* do TGL_LOG */
     int null;       /* 1 = bez rasteryzacji, bez Clear i bez wyświetlania */
     int hw;         /* 1 = dostęp do układu przez HAL (G2: na razie tylko test przy otwarciu) */
+    int vram;       /* 1 = bufory okien jako powierzchnie DirectDraw w pamięci karty (G3) */
 };
 
 extern struct tgl_cfg tgl_cfg;
@@ -46,6 +47,13 @@ int  tgl_ctx_share(struct tgl_ctx *from, struct tgl_ctx *to);
 int  tgl_ctx_copy(struct tgl_ctx *src, struct tgl_ctx *dst, UINT mask);
 int  tgl_swap(HDC hdc);
 void tgl_forget_window(HWND hwnd);
+
+/* surf.c: obiekt DirectDraw procesu (IDirectDraw7, DDSCL_NORMAL) z licznikiem odwołań;
+ * pierwsze utworzenie w systemie wywołuje DriverInit HAL-a. tgl_dd_acquire zwiększa licznik
+ * zawsze (także przy błędzie, wtedy zwraca 0), więc każde wywołanie wymaga tgl_dd_release. */
+void  tgl_surf_init(void);                  /* DllMain */
+int   tgl_dd_acquire(void);
+void  tgl_dd_release(void);
 
 /* hw.c: dostęp do układu przez blok TRIDICD naszego HAL-a (hal/tridicd.h) */
 #define TGL_HW_OK       0

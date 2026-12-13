@@ -79,7 +79,7 @@ Na wypadek gorszej awarii zostaje menu startowe Windows 98 (F8): tryb awaryjny z
 
 - **Zegar.** Licznik cykli (RDTSC), kalibrowany na początku każdego przebiegu względem `QueryPerformanceCounter`, ale na zajętym procesorze. Na Tecrze licznik cykli stoi, gdy bezczynny procesor śpi: w czasie `Sleep(500)` przybyło go 3,76 mln, czyli procesor pracował poniżej 1% czasu (zmierzone). Czas całych testów i wszystkiego, co czeka na układ, mierzymy więc zegarem `QueryPerformanceCounter`. Licznik cykli tylko w krótkich odcinkach, w których procesor na pewno pracuje (np. koszt callbacku bez czekania).
 - **SpeedStep.** Pentium III-M zmienia częstotliwość, a licznik cykli razem z nią. Testy robimy na zasilaczu, z procesorem ustawionym na stałą pełną szybkość w narzędziach Toshiby. Agent zapisuje zmierzoną częstotliwość w każdym wyniku, a Mac odrzuca przebiegi, w których się zmieniła.
-- **Cisza w tle.** Wyłączone wygaszacz, usypianie (APM), Harmonogram zadań i programy w zasobniku.
+- **Cisza w tle.** Wyłączone wygaszacz, usypianie (APM), Harmonogram zadań i programy w zasobniku. Usypianie zostało jednak włączone i przerwało przebieg Quake 3 (13.12.2026), więc agent od wersji 5 sam blokuje usypianie i wygaszanie ekranu (`SetThreadExecutionState` z `ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED`, na cały czas pracy agenta).
 - **Powtórzenia.** Każdy pomiar 5 razy; Mac liczy medianę i rozrzut. Każdy wynik ma hash DLL-a, commit gita, tryb HAL-a i ustawienia z rejestru.
 - **Kolejność konfiguracji.**
   1. oryginał bez pośrednika;

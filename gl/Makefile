@@ -29,7 +29,7 @@ LDFLAGS := -shared -nostdlib -mcrtdll=msvcrt-os -s \
            -Wl,--disable-dynamicbase,--disable-nxcompat,--enable-reloc-section \
            -Wl,--major-subsystem-version,4 -Wl,--minor-subsystem-version,0 \
            -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--subsystem,windows:4.0
-LIBS    := -lmingwex -lmsvcrt-os -lgcc -lmingwex -lmsvcrt-os -lkernel32 -luser32 -lgdi32
+LIBS    := -ldxguid -lmingwex -lmsvcrt-os -lgcc -lmingwex -lmsvcrt-os -lkernel32 -luser32 -lgdi32
 
 # Rdzeń bez kompilatora GLSL (slang): Quake 3 i sterowniki klasy TNT2 go nie potrzebują,
 # a jego biblioteki wbudowanych funkcji wymagają osobnego narzędzia; zaślepki w glsl_stub.c.
@@ -40,7 +40,7 @@ CORE_C  := $(MAIN_SOURCES) $(MATH_SOURCES) $(MATH_XFORM_SOURCES) $(VBO_SOURCES) 
 CORE_S  := $(X86_SOURCES) $(X86_API)
 
 CORE_O  := $(addprefix $(B)/mesa/,$(CORE_C:.c=.o) $(CORE_S:.S=.o))
-OWN_O   := $(B)/icd.o $(B)/swctx.o $(B)/hw.o $(B)/crt9x.o $(B)/glsl_stub.o
+OWN_O   := $(B)/icd.o $(B)/swctx.o $(B)/surf.o $(B)/hw.o $(B)/crt9x.o $(B)/glsl_stub.o
 
 PATCHED := $(MESA)/.tridgl-patched
 PATCHES := $(sort $(wildcard mesa-patches/*.patch))
@@ -79,6 +79,7 @@ $(B)/%.o: %.c $(PATCHED)
 
 $(OWN_O): tgl.h
 $(B)/hw.o: ../hal/tridicd.h ../hal/w16lock.h
+$(B)/swctx.o $(B)/surf.o: surf.h
 
 $(B)/libmesacore.a: $(CORE_O)
 	rm -f $@

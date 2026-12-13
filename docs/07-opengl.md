@@ -206,7 +206,9 @@ dotyka układu. DrawPrimitives2, Blt, Flip, Lock i reszta callbacków silnika za
   - ICD przy wejściu (`tgl_hw_enter`): bierze Win16Mutex; odmawia, gdy istnieje kontekst D3D
     oryginału albo G+0x56 ma bit 0 lub 10; zapala G+0x88. Jeśli właścicielem był HAL, czeka na
     opróżnienie kolejki zapisów i bezczynność silnika 2D, wyłącza kolejkę (0x2C04 bit 22; listy
-    działają bez niej, jak u oryginału) i zostaje właścicielem. HAL włącza kolejkę z powrotem przy
+    działają bez niej, jak u oryginału) i zostaje właścicielem. Bit kolejki sprawdza przy każdym
+    wejściu, nie tylko przy przejęciu, bo `.drv` włącza kolejkę sam, gdy znika ostatni obiekt
+    DirectDraw (przebieg Quake 3 w G3 skończył z włączoną kolejką). HAL włącza kolejkę z powrotem przy
     swoim następnym blicie, jak dotąd.
   - GDI przy obiekcie DirectDraw czeka przed każdą operacją na koniec list i bezczynność (`.drv`,
     `docs/03`), więc listy ICD go nie wyprzedzą. W drugą stronę ICD, tak jak oryginał, nie czeka na
@@ -231,6 +233,73 @@ dotyka układu. DrawPrimitives2, Blt, Flip, Lock i reszta callbacków silnika za
 Stan układu przy przejęciu: 0x2120 = 0x04, 0x2370 = 0, 0x2800 = 0x84AA8AFF (bezczynny),
 0x2C04 = 0x029C05C0 (kolejka wyłączona). Liczba buforów różni się od `docs/03` (5 × 3 MB albo
 4 × 2 MB): na Tecrze jest 4 × 3 MB (pewne, odczyt z danych oryginału).
+
+## G3: bufory okna w pamięci karty (13.12.2026)
+
+Pliki: `gl/surf.c` (DirectDraw i bufory jako renderbuffery Mesy), zmiany w `gl/swctx.c` i
+`gl/icd.c`. Ustawienie `[gl] vram=1` w `TRIDGL.INI` (domyślne); `vram=0` wraca do buforów
+programowych z G0.
+
+- **DirectDraw w procesie gry.** Jeden obiekt DirectDraw 7 na proces (`DDSCL_NORMAL`, bez okna),
+  wspólny dla kontekstów, z powierzchnią główną. Formaty Z z `IDirect3D7::EnumZBufferFormats`
+  (Tecra: Z16, Z24 z 8 bitami szablonu, Z32).
+- **Bufory.** Kolor to powierzchnia pozaekranowa `OFFSCREENPLAIN | 3DDEVICE` w pamięci lokalnej
+  karty (gdy brakuje miejsca: pamięć systemowa), Z to powierzchnia `ZBUFFER`. Z z szablonem to
+  jedna powierzchnia Z24S8 podpięta w Mesie jako bufor głębi i szablonu. Mesa rysuje do nich
+  programowo pod adresem z Lock (`DDLOCK_NOSYSLOCK`), z odwróconymi wierszami, bo OpenGL liczy y od
+  dołu. Przedni bufor przy podwójnym buforowaniu jest programowy (tylko `glDrawBuffer(GL_FRONT)`
+  i odczyt).
+- **SwapBuffers** to Blt powierzchni na ekran z clipperem okna (DirectDraw sam przycina do
+  widocznych części okna), potem czekanie na koniec Blt, bo procesor zaraz rysuje w tym samym
+  buforze. Utracone powierzchnie (zmiana trybu) są odtwarzane przy MakeCurrent i po SwapBuffers.
+- **Formaty pikseli:** drugi format 16-bitowy ma teraz Z24 i 8 bitów szablonu (wcześniej Z16
+  i szablon), bo układ zna szablon tylko w Z24S8 (`docs/08`).
+
+**Wyniki** (`GLBENCH` w oknie 640×480, kolor 16 bpp, Z16; µs na klatkę):
+
+| Test | G0 (pamięć systemowa) | G3 (pamięć karty) |
+| --- | --- | --- |
+| clear | 25 119 | 13 350 |
+| imm | 52 252 | 113 312 |
+| arrays | 49 792 | 111 365 |
+| tiny | 30 779 | 20 693 |
+| culled | 26 985 | 15 305 |
+| tex | 373 744 | 421 994 |
+| q3 | 964 511 | 1 185 509 |
+| q3pass | 927 647 | 1 645 579 |
+
+Pełny ekran daje te same czasy. Z Z24S8 clear trwa 251 ms, a imm 435 ms na klatkę: czyszczenie
+samego Z z zachowaniem szablonu czyta pamięć karty.
+
+- **Zapis do pamięci karty jest szybki, odczyt przez procesor bardzo wolny.** Clear i małe
+  trójkąty są szybsze, a kopia na ekran to blit układu zamiast `SetDIBitsToDevice`.
+  `glReadPixels` 640×480 trwa ok. 250 ms, czyli ok. 0,8 µs na piksel (pewne, pomiar).
+  Rasteryzacja programowa czyta Z przy każdym pikselu i kolor przy mieszaniu, więc jest
+  wolniejsza. Nie ma to znaczenia, bo od G4 rysuje układ; przypadki, które zostaną programowe, nie
+  mogą czytać pamięci karty piksel po pikselu.
+- **Poprawność:**
+  - Zrzuty ekranu `GLBENCH` (okno, Z24S8, pełny ekran) są identyczne co do piksela z G0 w testach
+    1–8.
+  - q3pass różni się najwyżej o 15/255 na kanał. Bufor koloru ma teraz naprawdę 5-6-5 bitów,
+    więc mieszanie wieloprzebiegowe zaokrągla po każdym przebiegu; G0 trzymał 8 bitów na kanał
+    i zaokrąglał dopiero na ekranie. Tak samo zachowuje się każda karta w 16 bpp (prawdopodobne).
+  - `glReadPixels` zwraca to samo co ekran we wszystkich 9 testach; okno i pełny ekran dają
+    identyczne obrazy.
+  - Quake 3 (`demo001`, zrzuty `cl_avidemo`): 34 klatki z tą samą treścią co w G0, różnice do
+    39/255 z tego samego zaokrąglania. Wczytywanie mapy trwa 59 s zamiast 31–34 s (przyczyna do
+    sprawdzenia, prawdopodobnie odczyty z pamięci karty).
+- **Wygaszony ekran (do sprawdzenia w G6).** W trakcie przebiegu Quake 3 Tecra wygasiła ekran,
+  a potem zasnęła. Przez ostatnie 20 klatek przed uśpieniem Blt na ekran zwracał
+  `DDERR_SURFACEBUSY`, odczyt bufora w pamięci karty dawał same jedynki (białe zrzuty), a DirectDraw
+  nie zgłaszał utraty powierzchni (pewne, log ICD i zrzuty). Nie wiadomo, czy to DirectDraw
+  przełącza swoje odwzorowanie pamięci karty na stronę zastępczą, czy układ w trybie oszczędzania
+  nie odpowiada. Do sprawdzenia: co wtedy czyta się z MMIO (ważne dla G4: same jedynki wyglądają
+  jak „silnik bezczynny”) i czy po powrocie rysowanie wraca do normy. Wygaszanie da się wywołać
+  bez usypiania (`SC_MONITORPOWER`). Agent v5 nie pozwala Tecrze zasnąć ani wygasić ekranu
+  (`SetThreadExecutionState`).
+- **Adresy do G4.** Lock z `DDLOCK_NOSYSLOCK` daje adres aliasu (np. 0x833EDC00), inny niż adres
+  pamięci karty z G+0x20 (0xCCD92000). Przesunięcie powierzchni w pamięci karty, potrzebne układowi,
+  trzeba liczyć względem aliasu powierzchni głównej albo z opisu powierzchni w DirectDraw.
 
 ## Ryzyka
 

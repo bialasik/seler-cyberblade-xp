@@ -88,7 +88,7 @@ static const ICDTABLE g_icd_table = { ICD_TABLE_SIZE, {
 static const struct tgl_pf g_pf16[] = {
     /* color alpha depth stencil db */
     { 16, 0, 16, 0, 1 },
-    { 16, 0, 16, 8, 1 },
+    { 16, 0, 24, 8, 1 },        /* układ ma szablon tylko przy Z 24+8 (docs/08) */
     { 16, 0, 16, 0, 0 },
 };
 
@@ -388,13 +388,15 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         InitializeCriticalSection(&g_cs);
         InitializeCriticalSection(&g_log_cs);
         tgl_hw_init();
+        tgl_surf_init();
         tgl_cfg.log = GetPrivateProfileIntA("gl", "log", 1, TGL_INI);
         tgl_cfg.null = GetPrivateProfileIntA("gl", "null", 0, TGL_INI);
         tgl_cfg.hw = GetPrivateProfileIntA("gl", "hw", 1, TGL_INI);
+        tgl_cfg.vram = GetPrivateProfileIntA("gl", "vram", 1, TGL_INI);
         if (!GetModuleFileNameA(NULL, exe, sizeof(exe)))
             exe[0] = 0;
-        tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d",
-                exe, tgl_cfg.null, tgl_cfg.hw);
+        tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d vram=%d",
+                exe, tgl_cfg.null, tgl_cfg.hw, tgl_cfg.vram);
     } else if (reason == DLL_PROCESS_DETACH) {
         tgl_log("koniec procesu");
         tgl_run_atexit();

@@ -46,7 +46,7 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/06-tryb-new.md` | projekt trybu `new`: co zostaje w oryginale, jeden właściciel silnika, etapy N0–N3, testy i kryteria |
 | `docs/07-opengl.md` | OpenGL: własny ICD `tridgl.dll` na rdzeniu Mesy 7.8.2 z układem programowanym wprost, etapy G0–G6, cel Quake 3; budowanie, instalacja na Tecrze, wyniki G0 |
 | `docs/08-rejestry-3d.md` | rejestry silnika 3D z przemiatania stanów D3D (G1): wierzchołek, komenda trójkąta, Z, szablon, mieszanie, mgła, tekstury i gniazda mipmap, kombinery |
-| `gl/` | `tridgl.dll` (ICD OpenGL): `icd.c` (eksporty `Drv*`, formaty pikseli), `swctx.c` (kontekst Mesy, na razie rysowanie programowe i tryb null), `hw.c` (dostęp do układu przez blok HAL-a pod Win16Mutex), `crt9x.c`, `glsl_stub.c`, `mesa-patches/`, `gen_matypes.py`; `make` w tym katalogu (źródła Mesy z `scripts/fetch-mesa.sh`) |
+| `gl/` | `tridgl.dll` (ICD OpenGL): `icd.c` (eksporty `Drv*`, formaty pikseli), `swctx.c` (kontekst Mesy, rysowanie programowe, tryb null), `surf.c` (bufory okna jako powierzchnie DirectDraw w pamięci karty, SwapBuffers przez Blt), `hw.c` (dostęp do układu przez blok HAL-a pod Win16Mutex), `crt9x.c`, `glsl_stub.c`, `mesa-patches/`, `gen_matypes.py`; `make` w tym katalogu (źródła Mesy z `scripts/fetch-mesa.sh`) |
 | `hal/` | nowy `trid9910.dll`: pośrednik ładujący oryginał, tryby `orig`, `measure` i `new` (`newhal.c`, etapy N0–N1 z `docs/06`), `make` w tym katalogu; `w16lock.h` (Win16Mutex), `tridicd.h` (blok `TridHalIcd`: interfejs HAL → ICD i protokół `owner`) |
 | `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`, `GDISTRES.EXE`, `LISTTEST.EXE`, `CAPDUMP.EXE`, `GLBENCH.EXE`, `STATESWP.EXE`, `W16TEST.EXE`), `tecractl.py` (sterowanie z Maca), `capdec.py` (dekoder zapisu list komend), `g1map.py` (mapa stan D3D → rejestry z przemiatania), `fakeagent.py` (atrapa do testów), `tridev.h` i `tridcap.h` (liczniki, pierścień zdarzeń i zapis list HAL-a) |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
@@ -160,7 +160,10 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    Interfejs HAL → ICD zrobiony i sprawdzony na Tecrze: blok `TridHalIcd` (`hal/tridicd.h`) z
    adresami, stanem silnika i wolnymi buforami list oryginału (na Tecrze 4 × 3 MB, wolne 2),
    protokół `owner` (HAL czeka na listy ICD na wejściu callbacków, ICD przejmuje silnik w 4–5 µs,
-   potem para enter/leave 126 ns). Dalej G3 (rysowanie do powierzchni DirectDraw).
+   potem para enter/leave 126 ns). G3: bufory okna to powierzchnie DirectDraw w pamięci karty
+   (`gl/surf.c`), Mesa rysuje do nich programowo, SwapBuffers to Blt układu; obraz zgodny z G0
+   (`GLBENCH`, Quake 3), odczyt procesorem z pamięci karty ok. 0,8 µs na piksel. Dalej G4
+   (trójkąty rysowane przez układ, `docs/08`).
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

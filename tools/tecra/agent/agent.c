@@ -21,7 +21,7 @@
 #include <tlhelp32.h>
 #include "../tridev.h"
 
-#define AGENT_VERSION 4
+#define AGENT_VERSION 5
 #define PROTO_VERSION 1
 #define DIR_TEST      "C:\\TRIDTEST"
 #define EXE_NAME      "TAGENT.EXE"
@@ -1167,6 +1167,11 @@ static void agent_main(void)
         return;
     }
     g_usock = socket(AF_INET, SOCK_DGRAM, 0);
+    /* Stanowisko testowe nie może zasnąć ani wygasić ekranu: uśpienie przerwało przebieg
+     * Quake 3, a przy wygaszonym ekranie DirectDraw i pamięć karty zachowują się inaczej
+     * (docs/07, G3). Stan trwa, dopóki żyje ten wątek, czyli cały czas pracy agenta. */
+    if (!SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED))
+        log_msg("SetThreadExecutionState nieudane");
     log_msg("start: agent %d, Mac %s:%d (UDP %d), bootid %08lx", AGENT_VERSION, g_host, g_port, g_udp, g_bootid);
 
     for (;;) {

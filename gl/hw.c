@@ -10,17 +10,14 @@
  * niej, a przy czekaniu na układ oddajemy ją między odczytami.
  *
  * Blok powstaje przy DriverInit HAL-a, czyli przy pierwszym obiekcie DirectDraw w systemie.
- * Gdy go nie ma, tgl_hw_open tworzy obiekt DirectDraw (ddraw.dll ładowany dopiero wtedy)
- * i trzyma go do ostatniego tgl_hw_close; w G3 ten sam obiekt da powierzchnie buforów.
+ * Gdy go nie ma, tgl_hw_open bierze obiekt DirectDraw procesu (surf.c, ten sam, który daje
+ * powierzchnie buforów) i trzyma go do ostatniego tgl_hw_close.
  *
  * Kod własny; pola G i rejestry według docs/03 i docs/06.
  */
 #include "tgl.h"
-#include <ddraw.h>
 #include "../hal/w16lock.h"
 #include "../hal/tridicd.h"
-
-typedef HRESULT (WINAPI *PFN_DDCREATE)(GUID *, LPDIRECTDRAW *, IUnknown *);
 
 static struct {
     CRITICAL_SECTION cs;
@@ -29,8 +26,7 @@ static struct {
     TRIDICD *sh;
     W16LOCK w16;
     int w16_ok;
-    HMODULE ddraw;
-    LPDIRECTDRAW dd;
+    int dd_ref;                     /* odwołanie do obiektu DirectDraw (tgl_dd_acquire) */
     volatile BYTE *mmio;
     BYTE *g;
     unsigned long long cyc_ms;      /* cykle RDTSC na milisekundę, do limitów czekania */
@@ -129,33 +125,6 @@ static void map_close(void)
     hw.g = NULL;
 }
 
-/* Obiekt DirectDraw: wywołuje DriverInit HAL-a, jeśli w systemie jeszcze go nie było. */
-static void dd_create(void)
-{
-    PFN_DDCREATE create;
-    HRESULT r;
-
-    if (hw.dd)
-        return;
-    if (!hw.ddraw)
-        hw.ddraw = LoadLibraryA("DDRAW.DLL");
-    create = hw.ddraw ? (PFN_DDCREATE)(void (*)(void))GetProcAddress(hw.ddraw, "DirectDrawCreate")
-                      : NULL;
-    if (!create) {
-        tgl_log("hw: brak DirectDrawCreate");
-        return;
-    }
-    r = create(NULL, &hw.dd, NULL);
-    if (r != DD_OK) {
-        tgl_log("hw: DirectDrawCreate = %08lx", (DWORD)r);
-        hw.dd = NULL;
-        return;
-    }
-    r = IDirectDraw_SetCooperativeLevel(hw.dd, NULL, DDSCL_NORMAL);
-    if (r != DD_OK)
-        tgl_log("hw: SetCooperativeLevel = %08lx", (DWORD)r);
-}
-
 /* ------------------------------------------------------------ silnik */
 
 int tgl_hw_enter(void)
@@ -179,9 +148,11 @@ int tgl_hw_enter(void)
         goto fail;
     }
     *(volatile BYTE *)(hw.g + TRIDICD_G_BUSY) = 0xFF;
-    if (s->owner != TRIDICD_OWNER_ICD) {
-        /* HAL mógł zostawić operacje 2D, także w kolejce zapisów w pamięci karty. Listy
-         * działają bez kolejki (oryginał wyłącza ją przed listami, docs/06). */
+    /* Kolejkę zapisów w pamięci karty włącza nie tylko HAL: .drv włącza ją sam, gdy znika
+     * ostatni obiekt DirectDraw (G3, docs/07). Listy działają bez niej (oryginał wyłącza ją
+     * przed listami, docs/06), więc sprawdzamy ją przy każdym wejściu: jeden odczyt. */
+    if (s->owner != TRIDICD_OWNER_ICD || (tgl_hw_rd(TRIDICD_R_3DEN) & TRIDICD_Q_EN)) {
+        /* HAL albo GDI mogły zostawić operacje 2D, także w kolejce. */
         if (hw_wait(TRIDICD_R_STATUS, TRIDICD_ST_QUEUED, 0, 200)
             || hw_wait(TRIDICD_R_ENGINE, 0x80000000u, 0x80000000u, 100)) {
             *(volatile BYTE *)(hw.g + TRIDICD_G_BUSY) = 0;
@@ -190,8 +161,10 @@ int tgl_hw_enter(void)
         }
         if (tgl_hw_rd(TRIDICD_R_3DEN) & TRIDICD_Q_EN)
             tgl_hw_wr(TRIDICD_R_3DEN, tgl_hw_rd(TRIDICD_R_3DEN) & ~TRIDICD_Q_EN);
-        s->owner = TRIDICD_OWNER_ICD;
-        __atomic_add_fetch(&s->icd_takes, 1, __ATOMIC_RELAXED);
+        if (s->owner != TRIDICD_OWNER_ICD) {
+            s->owner = TRIDICD_OWNER_ICD;
+            __atomic_add_fetch(&s->icd_takes, 1, __ATOMIC_RELAXED);
+        }
     }
     return TGL_HW_OK;
 fail:
@@ -278,7 +251,9 @@ int tgl_hw_open(void)
         if (!hw.w16_ok)
             tgl_log("hw: brak funkcji Win16Mutex w KERNEL32");
         if (!map_open()) {
-            dd_create();
+            /* Obiekt DirectDraw wywołuje DriverInit HAL-a, jeśli w systemie jeszcze go nie było. */
+            tgl_dd_acquire();
+            hw.dd_ref = 1;
             if (!map_open())
                 tgl_log("hw: brak bloku %s (HAL nie w trybie new?)", TRIDICD_NAME);
         }
@@ -297,9 +272,9 @@ void tgl_hw_close(void)
 {
     EnterCriticalSection(&hw.cs);
     if (hw.refs > 0 && --hw.refs == 0) {
-        if (hw.dd) {
-            IDirectDraw_Release(hw.dd);     /* callbacki HAL-a: tu HAL przejmuje silnik z powrotem */
-            hw.dd = NULL;
+        if (hw.dd_ref) {
+            tgl_dd_release();
+            hw.dd_ref = 0;
         }
         if (hw.sh) {
             __atomic_sub_fetch(&hw.sh->icd_contexts, 1, __ATOMIC_RELAXED);
