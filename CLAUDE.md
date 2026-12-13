@@ -65,6 +65,7 @@ zrozumieć sprzęt (interoperacyjność).
 | `scripts/unpack.sh` | rozpakowuje `vendor/t820vid8.exe` do `work/` |
 | `scripts/fetch-mesa.sh` | pobiera i sprawdza źródła Mesy 7.8.2 (MIT) do `work/ext/` |
 | `scripts/analyze.sh` | import do Ghidry i eksport do `work/out/` (`.dll`, `.drv` i cztery VxD) |
+| `scripts/analyze-6077.sh` | to samo dla sterownika 6.50.6077 z `work/tecra/bak6077/` (HAL, `.drv`, ICD `TRIDICDF.DLL`, VxD) do `work/out6077/` |
 | `vendor/` (ignorowany) | oryginalny `t820vid8.exe` (SHA-256 `5fccacbe3d2da8c791a7b5d9e9ce612e5451a244a9566b8855eefd75b56bda3c`) |
 | `work/` (ignorowany) | rozpakowane pliki, projekt Ghidry, dekompilacja |
 
