@@ -25,6 +25,7 @@ struct tgl_pf {
 struct tgl_cfg {
     int log;        /* 1 = log wywołań Drv* do TGL_LOG */
     int null;       /* 1 = bez rasteryzacji, bez Clear i bez wyświetlania */
+    int hw;         /* 1 = dostęp do układu przez HAL (G2: na razie tylko test przy otwarciu) */
 };
 
 extern struct tgl_cfg tgl_cfg;
@@ -45,5 +46,19 @@ int  tgl_ctx_share(struct tgl_ctx *from, struct tgl_ctx *to);
 int  tgl_ctx_copy(struct tgl_ctx *src, struct tgl_ctx *dst, UINT mask);
 int  tgl_swap(HDC hdc);
 void tgl_forget_window(HWND hwnd);
+
+/* hw.c: dostęp do układu przez blok TRIDICD naszego HAL-a (hal/tridicd.h) */
+#define TGL_HW_OK       0
+#define TGL_HW_NONE     (-1)    /* brak bloku albo HAL nie w trybie new */
+#define TGL_HW_D3D      (-2)    /* silnik u kontekstu D3D oryginału */
+#define TGL_HW_LOST     (-3)    /* Windows w tle albo pamięć VGA u DOS-a */
+#define TGL_HW_TIMEOUT  (-4)    /* układ nie wrócił do bezczynności */
+void  tgl_hw_init(void);                    /* DllMain */
+int   tgl_hw_open(void);                    /* 1: układ dostępny */
+void  tgl_hw_close(void);
+int   tgl_hw_enter(void);                   /* TGL_HW_OK: Win16Mutex wzięty, silnik nasz */
+void  tgl_hw_leave(void);
+DWORD tgl_hw_rd(DWORD reg);
+void  tgl_hw_wr(DWORD reg, DWORD v);
 
 #endif

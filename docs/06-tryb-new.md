@@ -178,7 +178,7 @@ Zysk widać tam, gdzie program między blitami liczy coś na CPU, czyli w grach 
 - Bufory AGP list przydziela oryginał w `DriverInit` (5 × 3 MB albo 4 × 2 MB, `docs/03`).
 - Gdy oryginał nie ma kontekstu D3D, jego pierścień jest pusty, więc możemy pisać w te same bufory.
 - Przed oddaniem silnika (ContextCreate) czekamy, aż nasze listy się wykonają.
-- Adresy buforów (liniowy i AGP dla 0x2350) odczytamy ze stanu oryginału albo z pól G+0xDD…+0x10D. To trzeba jeszcze rozpisać.
+- Adresy buforów (liniowy i AGP dla 0x2350) czytamy z danych oryginału (pewne, `LISTTEST`, blok `TridHalIcd` w `docs/07`): na Tecrze 4 bufory po 3 MB, start 0xA0001. Z tych buforów korzysta już ICD OpenGL (protokół `owner`, `hal/tridicd.h`): HAL na wejściu każdego callbacku czeka na jego listy.
 
 **Pytania do sprawdzenia na sprzęcie** (rozstrzygają, ile kolejki da się zbudować):
 

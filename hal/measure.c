@@ -176,6 +176,7 @@ static DWORD slot_call(unsigned i, void *data)
         __atomic_or_fetch(&g_ring->stat[i].id, held ? TRIDEV_ID_W16 : TRIDEV_ID_NOW16, __ATOMIC_RELAXED);
         __atomic_add_fetch(held ? &g_ring->w16_held : &g_ring->w16_free, 1, __ATOMIC_RELAXED);
     }
+    new_yield_icd();
     cap_before(&cp);
     t0 = rdtsc();
     if (s->impl) {

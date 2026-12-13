@@ -190,12 +190,55 @@ dotyka układu. DrawPrimitives2, Blt, Flip, Lock i reszta callbacków silnika za
 - Gdy działa kontekst D3D oryginału, silnik należy do niego (`docs/06`); ICD czeka albo rysuje
   programowo. W zwykłym użyciu (jedna gra) się to nie zdarza.
 
+**Interfejs HAL → ICD (zrobiony 13.12.2026).** Nagłówek `hal/tridicd.h`, po stronie HAL-a
+`hal/newhal.c`, po stronie ICD `gl/hw.c`.
+
+- **Blok `TridHalIcd`:** nazwane odwzorowanie pliku stronicowania, które nasz HAL tworzy przy
+  `DriverInit` (w `DDHELP.EXE`, więc żyje do końca sesji), tylko w trybie `new`. Zawiera G, MMIO,
+  adres i rozmiar pamięci karty, liczbę kontekstów D3D oryginału, pole `owner` i opis buforów list.
+  ICD otwiera je przy pierwszym kontekście; gdy bloku nie ma, tworzy obiekt DirectDraw
+  (`ddraw.dll` ładowany dopiero wtedy), co wywołuje `DriverInit`, i próbuje drugi raz.
+- **Protokół `owner`** (kto mógł zostawić w układzie niedokończoną pracę), zmieniany pod
+  Win16Mutex:
+  - HAL na wejściu każdego callbacku, przed oryginałem i przed naszym kodem: jeśli właścicielem
+    jest ICD, czeka na koniec transferu listy (0x2370 bit 8) i bezczynność (0x2800 bity 0 i 31),
+    potem właścicielem jest HAL. Gdy nic nie czeka, to jeden odczyt pamięci.
+  - ICD przy wejściu (`tgl_hw_enter`): bierze Win16Mutex; odmawia, gdy istnieje kontekst D3D
+    oryginału albo G+0x56 ma bit 0 lub 10; zapala G+0x88. Jeśli właścicielem był HAL, czeka na
+    opróżnienie kolejki zapisów i bezczynność silnika 2D, wyłącza kolejkę (0x2C04 bit 22; listy
+    działają bez niej, jak u oryginału) i zostaje właścicielem. HAL włącza kolejkę z powrotem przy
+    swoim następnym blicie, jak dotąd.
+  - GDI przy obiekcie DirectDraw czeka przed każdą operacją na koniec list i bezczynność (`.drv`,
+    `docs/03`), więc listy ICD go nie wyprzedzą. W drugą stronę ICD, tak jak oryginał, nie czeka na
+    ostatnią operację GDI przed uruchomieniem listy (prawdopodobne, że układ to obsługuje: oryginał
+    robi tak samo).
+- **Bufory list:** ICD pisze w bufory AGP oryginału, ale tylko gdy jego pierścień jest pusty (brak
+  kontekstu D3D) i tylko w te, których nie dotknie (wszystkie poza bieżącym i następnym). Maskę
+  wolnych buforów HAL liczy przy `DriverInit` i po ostatnim ContextDestroy, a przy ContextCreate ją
+  zeruje (`list_gen` mówi ICD, że trzeba wybrać od nowa). Adresy danych oryginału jak w `LISTTEST`,
+  więc tylko dla znanej wersji 6.50.6046.
+
+**Wynik na Tecrze (13.12.2026, `GLBENCH`, HAL w trybie `new`):**
+
+| Co | Wynik |
+| --- | --- |
+| blok od HAL-a | G 0x8031158A, MMIO 0xCC952000, pamięć karty 0xCCD92000 (16 MB) |
+| bufory list oryginału | 4 po 3 MB (AGP 0xF2000000–0xF2BFFFFF), start 0xA0001; wolne dla ICD bufory 2 i 3 (6 MB) |
+| pierwsze wejście (przejęcie od HAL-a) | 3,8–5,5 µs |
+| para `tgl_hw_enter`/`tgl_hw_leave` z silnikiem już u ICD | 126 ns |
+| liczniki po dwóch przebiegach | przejęć przez ICD 2, ustąpień HAL-a 1, przekroczonych limitów 0 |
+
+Stan układu przy przejęciu: 0x2120 = 0x04, 0x2370 = 0, 0x2800 = 0x84AA8AFF (bezczynny),
+0x2C04 = 0x029C05C0 (kolejka wyłączona). Liczba buforów różni się od `docs/03` (5 × 3 MB albo
+4 × 2 MB): na Tecrze jest 4 × 3 MB (pewne, odczyt z danych oryginału).
+
 ## Ryzyka
 
 | Ryzyko | Co robimy |
 | --- | --- |
 | Niepełny opis silnika 3D | G1 zrobione dla stanów Quake 3 (`docs/08`); otwarte punkty sprawdzamy obrazami w G4, czego nie umiemy, robi Mesa programowo |
-| ICD rysuje poza callbackami DirectDraw, równolegle z GDI | zbadane (G2): GDI i callbacki silnika działają pod Win16Mutex, ICD bierze tę samą blokadę na czas dostępu do układu |
+| ICD rysuje poza callbackami DirectDraw, równolegle z GDI | zbadane (G2): GDI i callbacki silnika działają pod Win16Mutex, ICD bierze tę samą blokadę na czas dostępu do układu; protokół `owner` z HAL-em działa (`hal/tridicd.h`) |
+| ICD a pierścień list oryginału | bufory tylko przy pustym pierścieniu i poza bieżącym i następnym; przy ContextCreate HAL zabiera je ICD (maska 0) i najpierw czeka na listy ICD |
 | CRT MinGW-w64 a Windows 98 | sprawdzać importy względem bibliotek z Tecry (`tools/pe9x.py`) |
 | SSE na Windows 98 | Mesa sprawdza obsługę SSE przez system w czasie działania; kod kompilowany bez SSE, asembler SSE tylko po wykryciu; test niezamaskowanych wyjątków pominięty łatką (G0) |
 | Koszt rdzenia Mesy na CPU | bramka G0; szybkie ścieżki w sterowniku |

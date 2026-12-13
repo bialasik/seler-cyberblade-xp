@@ -40,7 +40,7 @@ CORE_C  := $(MAIN_SOURCES) $(MATH_SOURCES) $(MATH_XFORM_SOURCES) $(VBO_SOURCES) 
 CORE_S  := $(X86_SOURCES) $(X86_API)
 
 CORE_O  := $(addprefix $(B)/mesa/,$(CORE_C:.c=.o) $(CORE_S:.S=.o))
-OWN_O   := $(B)/icd.o $(B)/swctx.o $(B)/crt9x.o $(B)/glsl_stub.o
+OWN_O   := $(B)/icd.o $(B)/swctx.o $(B)/hw.o $(B)/crt9x.o $(B)/glsl_stub.o
 
 PATCHED := $(MESA)/.tridgl-patched
 PATCHES := $(sort $(wildcard mesa-patches/*.patch))
@@ -76,6 +76,9 @@ $(B)/mesa/%.o: $(M)/%.S $(PATCHED) $(B)/gen/matypes.h
 $(B)/%.o: %.c $(PATCHED)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(OWN_O): tgl.h
+$(B)/hw.o: ../hal/tridicd.h ../hal/w16lock.h
 
 $(B)/libmesacore.a: $(CORE_O)
 	rm -f $@

@@ -49,6 +49,8 @@ struct tgl_ctx {
     struct tgl_fb *draw;
     int null_attrs;             /* tryb null: układ wierzchołka zainstalowany */
     char *ext;                  /* nasz GL_EXTENSIONS, budowany przy pierwszym pytaniu */
+    int hw_open;                /* tgl_hw_open udane albo nie: do zamknięcia przy zniszczeniu */
+    int hw;                     /* układ dostępny przez HAL (G2: tylko test) */
 };
 
 /*
@@ -498,6 +500,10 @@ struct tgl_ctx *tgl_ctx_create(HDC hdc, const struct tgl_pf *pf)
         null_install(ctx);
     else
         _swsetup_Wakeup(ctx);
+    if (tgl_cfg.hw) {
+        c->hw_open = 1;
+        c->hw = tgl_hw_open();
+    }
     return c;
 }
 
@@ -514,6 +520,8 @@ void tgl_ctx_destroy(struct tgl_ctx *c)
     _swrast_DestroyContext(ctx);
     _mesa_meta_free(ctx);
     _mesa_free_context_data(ctx);
+    if (c->hw_open)
+        tgl_hw_close();
     free(c->ext);
     free(c);
 }

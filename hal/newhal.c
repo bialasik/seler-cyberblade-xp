@@ -10,6 +10,9 @@
  * do tej samej powierzchni i przed każdym callbackiem oryginału.
  * Etap N1b: Flip (zapis początku obrazu do 0x216C, NOVSYNC przez bit 2 CR51) i
  * GetFlipStatus; zakończenie Flipa pokazuje 0x2120 bit 2.
+ * Etap G2 (docs/07): blok TRIDICD dla ICD OpenGL (hal/tridicd.h): adresy układu, liczba
+ * kontekstów D3D oryginału, wolne bufory list i protokół owner; na wejściu każdego callbacku
+ * czekamy na listy ICD (new_yield_icd).
  *
  * Kod własny, bez kodu Tridenta. Rejestry i pola G opisują docs/03 i docs/06, zachowanie
  * silnika 2D sprawdził ENGTEST (docs/05).
@@ -23,6 +26,7 @@
 #include "tridev.h"
 #include "measure.h"
 #include "newhal.h"
+#include "tridicd.h"
 
 #define MODE_FILE "C:\\TRIDTEST\\HAL.INI"
 
@@ -85,6 +89,15 @@
 #define NBUSY        8
 
 #define FB_SIZE   (16u << 20)               /* pamięć karty Tecry */
+
+/* Pierścień list oryginału 6.50.6046 (docs/06, N2; te same adresy w LISTTEST): */
+#define RVA_BUFSIZE  0x5C880u               /* rozmiar bufora */
+#define RVA_NBUF     0x5C884u               /* liczba buforów */
+#define RVA_CURBUF   0x5C88Cu               /* opis bufora, do którego pisze */
+#define RVA_WRITEPTR 0x5C910u               /* wskaźnik zapisu */
+#define RVA_KICKBUF  0x5CA80u               /* opis następnego bufora do uruchomienia */
+#define RVA_BUFTAB   0x5CAA0u               /* opisy po 0x18 B: +0 AGP, +4 początek, +0x14 następny */
+#define RVA_P        0x5CB88u               /* P (dane DirectDraw sterownika), adres płaski */
 #define SRCCOPY_ROP 0x00CC0020u
 
 /* Stan we wspólnej sekcji: callbacki przychodzą z różnych procesów, a silnik jest jeden. */
@@ -103,6 +116,9 @@ static volatile DWORD g_q_cost;             /* praca zlecona od ostatniej bezczy
 static int g_crtc_mmio;                     /* CRTC przez lustro portów VGA w MMIO */
 static volatile int g_flip_pending;         /* nasz Flip mógł jeszcze nie wejść na ekran */
 static volatile DWORD g_flip_old;           /* fpVidMem schodzącego z ekranu (nowy tylny bufor) */
+static BYTE *g_orig;                        /* baza oryginału */
+static TRIDICD *g_icd;                      /* blok dla ICD (G2), NULL: brak */
+static HANDLE g_icd_map;                    /* uchwyt w DDHELP.EXE, trzyma blok do końca sesji */
 
 static inline unsigned long long rdtsc(void)
 {
@@ -262,6 +278,89 @@ void new_before_orig(void)
         new_quiesce();
 }
 
+/* ---------- G2: ICD OpenGL (hal/tridicd.h) ---------- */
+
+/* Bufory list oryginału, których teraz nie używa: wszystkie poza bieżącym i następnym,
+ * i tylko przy pustym pierścieniu (wskaźnik zapisu na początku bieżącego, nic do
+ * uruchomienia). Wołane pod Win16Mutex: przy DriverInit i po ostatnim ContextDestroy. */
+static void icd_lists(void)
+{
+    DWORD n, size, cur, kick, wptr, i, mask = 0;
+    BYTE *p;
+
+    if (!g_icd)
+        return;
+    n = *(DWORD *)(g_orig + RVA_NBUF);
+    size = *(DWORD *)(g_orig + RVA_BUFSIZE);
+    cur = *(DWORD *)(g_orig + RVA_CURBUF);
+    kick = *(DWORD *)(g_orig + RVA_KICKBUF);
+    wptr = *(DWORD *)(g_orig + RVA_WRITEPTR);
+    p = *(BYTE **)(g_orig + RVA_P);
+    if (n < 3 || n > TRIDICD_LISTS || !size || !cur || !p || cur != kick
+        || wptr != *(DWORD *)(cur + 4)) {
+        g_icd->list_free = 0;
+        g_icd->flags &= ~TRIDICD_F_LISTS;
+        g_icd->list_gen++;
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        DWORD e = (DWORD)g_orig + RVA_BUFTAB + i * 0x18;
+        g_icd->list_agp[i] = *(DWORD *)e;
+        g_icd->list_lin[i] = *(DWORD *)(e + 4);
+        if (e != cur && e != *(DWORD *)(cur + 0x14))
+            mask |= 1u << i;
+    }
+    g_icd->list_n = n;
+    g_icd->list_size = size;
+    g_icd->list_start = (p[0x543] & 2) ? 0xA0001u : 0xA0000u;
+    g_icd->list_free = mask;
+    g_icd->flags |= TRIDICD_F_LISTS;
+    g_icd->list_gen++;
+}
+
+/* Blok TRIDICD przy każdym DriverInit (pierwszy tworzy odwzorowanie). */
+static void icd_publish(void)
+{
+    if (!g_icd) {
+        if (!g_icd_map)
+            g_icd_map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
+                                           sizeof(TRIDICD), TRIDICD_NAME);
+        if (!g_icd_map)
+            return;
+        g_icd = (TRIDICD *)MapViewOfFile(g_icd_map, FILE_MAP_WRITE, 0, 0, 0);
+        if (!g_icd)
+            return;
+        g_icd->magic = 0;                   /* ICD nie czyta bloku w trakcie wypełniania */
+        g_icd->version = TRIDICD_VERSION;
+        g_icd->size = sizeof(TRIDICD);
+        g_icd->owner = TRIDICD_OWNER_HAL;
+    }
+    g_icd->g_flat = (DWORD)g_G;
+    g_icd->mmio = (DWORD)g_mmio;
+    g_icd->fb = g_fb;
+    g_icd->fb_size = FB_SIZE;
+    g_icd->d3d_contexts = g_contexts;
+    g_icd->inits++;
+    if (!g_contexts)
+        icd_lists();
+    g_icd->flags |= TRIDICD_F_NEW;
+    g_icd->magic = TRIDICD_MAGIC;
+}
+
+void new_yield_icd(void)
+{
+    if (!g_icd)
+        return;
+    if (g_icd->owner == TRIDICD_OWNER_ICD) {
+        /* Listy ICD: koniec transferu, potem 3D i 2D bezczynne (jak czeka oryginał). */
+        if (eng_wait(R_LIST, LIST_BUSY, 0, 200)
+            || eng_wait(R_ENGINE, TRIDICD_ENG_IDLE, TRIDICD_ENG_IDLE, 1000))
+            __atomic_add_fetch(&g_icd->timeouts, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_icd->hal_yields, 1, __ATOMIC_RELAXED);
+    }
+    g_icd->owner = TRIDICD_OWNER_HAL;
+}
+
 static DWORD call_orig(CB1 orig, void *data)
 {
     new_quiesce();
@@ -308,6 +407,11 @@ static DWORD impl_context_create(void *data, CB1 orig)
     r = orig(data);
     if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK) {
         __atomic_add_fetch(&g_contexts, 1, __ATOMIC_RELAXED);
+        if (g_icd) {
+            g_icd->d3d_contexts = g_contexts;
+            g_icd->list_free = 0;           /* pierścień należy teraz do oryginału */
+            g_icd->list_gen++;
+        }
         /* E1: oryginał uznaje kontekst za pełnoekranowy (pole +0x284 jego kontekstu, uchwyt
          * w dwhContext), gdy cel ma rozmiar ekranu; wtedy Clear, EndScene i Blt na ekran nie
          * opróżniają list. W oknie Blt na ekran trafia do tej samej listy co rysowanie, a Lock
@@ -327,8 +431,12 @@ static DWORD impl_context_destroy(void *data, CB1 orig)
     DWORD r = orig(data);
 
     if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK && g_contexts > 0
-        && !__atomic_sub_fetch(&g_contexts, 1, __ATOMIC_RELAXED))
+        && !__atomic_sub_fetch(&g_contexts, 1, __ATOMIC_RELAXED)) {
         orig_mmio(1);
+        icd_lists();                        /* pierścień oryginału znowu pusty */
+    }
+    if (g_icd)
+        g_icd->d3d_contexts = g_contexts;
     return r;
 }
 
@@ -780,10 +888,12 @@ int new_init(HMODULE original, BYTE *g)
         g_crtc_mmio = (*(DWORD *)(g + G_FLAGS62) & 0x04000000u) != 0;
         g_cyc_ms = calibrate();
         g_groups = read_groups();
+        g_orig = (BYTE *)original;
         g_G = g;
     }
     /* Po każdym DriverInit (pierścień oryginału jest wtedy pusty): poza D3D oryginał na MMIO. */
     if (!g_contexts)
         orig_mmio(1);
+    icd_publish();
     return 0;
 }

@@ -387,12 +387,14 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         DisableThreadLibraryCalls(inst);
         InitializeCriticalSection(&g_cs);
         InitializeCriticalSection(&g_log_cs);
+        tgl_hw_init();
         tgl_cfg.log = GetPrivateProfileIntA("gl", "log", 1, TGL_INI);
         tgl_cfg.null = GetPrivateProfileIntA("gl", "null", 0, TGL_INI);
+        tgl_cfg.hw = GetPrivateProfileIntA("gl", "hw", 1, TGL_INI);
         if (!GetModuleFileNameA(NULL, exe, sizeof(exe)))
             exe[0] = 0;
-        tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d",
-                exe, tgl_cfg.null);
+        tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d",
+                exe, tgl_cfg.null, tgl_cfg.hw);
     } else if (reason == DLL_PROCESS_DETACH) {
         tgl_log("koniec procesu");
         tgl_run_atexit();
