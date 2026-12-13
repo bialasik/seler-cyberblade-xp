@@ -189,6 +189,17 @@ int tgl_window_pf(HDC hdc)
     return pf;
 }
 
+void tgl_drop_window(HWND w)
+{
+    int i;
+    EnterCriticalSection(&g_cs);
+    for (i = 0; i < MAX_WINDOWS; i++)
+        if (g_win[i].hwnd == w)
+            g_win[i].hwnd = NULL;
+    tgl_forget_window(w);
+    LeaveCriticalSection(&g_cs);
+}
+
 static int set_window_pf(HDC hdc, int pf)
 {
     HWND w = WindowFromDC(hdc);
@@ -267,6 +278,7 @@ HGLRC APIENTRY DrvCreateLayerContext(HDC hdc, int layer)
         SetLastError(ERROR_INVALID_PIXEL_FORMAT);
         return NULL;
     }
+    tgl_pb_format(WindowFromDC(hdc), &pf);
     c = tgl_ctx_create(hdc, &pf);
     tgl_log("DrvCreateContext(hwnd %08lx, pf %d: %d/%d/%d/%d db %d) = %08lx",
             (DWORD)WindowFromDC(hdc), index, pf.color, pf.alpha, pf.depth,
@@ -345,6 +357,8 @@ PROC APIENTRY DrvGetProcAddress(LPCSTR name)
         buf[i + 1] = 0;
         p = (PROC)_glapi_get_proc_address(buf);
     }
+    if (name && *name == 'w')
+        p = tgl_wgl_proc(name);
     tgl_log("DrvGetProcAddress(%s) = %08lx", name ? name : "(null)", (DWORD)p);
     return p;
 }
@@ -387,6 +401,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         DisableThreadLibraryCalls(inst);
         InitializeCriticalSection(&g_cs);
         InitializeCriticalSection(&g_log_cs);
+        tgl_pb_init(inst);
         tgl_hw_init();
         tgl_surf_init();
         tgl_cfg.log = GetPrivateProfileIntA("gl", "log", 1, TGL_INI);

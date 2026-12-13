@@ -35,6 +35,9 @@
 #include "surf.h"
 #include "hwtri.h"
 #include "hwtex.h"
+#include "swrast_setup/ss_context.h"
+#include "main/macros.h"
+#include <math.h>
 
 struct tgl_fb {
     struct gl_framebuffer *fb;
@@ -58,6 +61,10 @@ struct tgl_ctx {
     struct tgl_fb *draw;
     int null_attrs;             /* tryb null: układ wierzchołka zainstalowany */
     char *ext;                  /* nasz GL_EXTENSIONS, budowany przy pierwszym pytaniu */
+    void (*start)(GLcontext *);
+    tnl_quad_func quad;
+    DWORD fast, slow;
+    DWORD restored;
     int hw_open;                /* tgl_hw_open udane albo nie: do zamknięcia przy zniszczeniu */
     int hw;                     /* układ dostępny przez HAL */
     struct hwtri *hwt;          /* trójkąty przez układ (G4) */
@@ -158,6 +165,121 @@ static void fb_unlock(void)
 static struct tgl_ctx *tgl_of(const GLcontext *ctx)
 {
     return (struct tgl_ctx *)ctx->DriverCtx;
+}
+
+/* Prostokąt 1:1 na programowym pbufferze. Po transformacji i obcinaniu
+ * przez TNL, przed podziałem na trójkąty. Inne stany obsługuje swrast. */
+static DWORD swap_rb(DWORD p)
+{
+    return (p & 0xff00ff00u) | ((p & 255) << 16) | ((p >> 16) & 255);
+}
+
+static int pb_rect(GLcontext *ctx, SWvertex **v)
+{
+    struct gl_framebuffer *fb = ctx->DrawBuffer;
+    struct gl_renderbuffer *rb = fb->_ColorDrawBuffers[0];
+    struct gl_texture_unit *u = &ctx->Texture.Unit[0];
+    struct gl_texture_object *obj = u->_Current;
+    struct gl_texture_image *img;
+    int x[4], y[4], s[4], t[4], i, left, bottom, right, top, sx, sy, dx, dy;
+    int alpha = ctx->Color.AlphaEnabled;
+    if (fb->Name || !rb || !rb->Data || rb->Format != MESA_FORMAT_RGBA8888 ||
+        ctx->RenderMode != GL_RENDER || ctx->Texture._EnabledUnits != 1 ||
+        u->_ReallyEnabled != TEXTURE_2D_BIT || !obj || u->EnvMode != GL_MODULATE ||
+        (obj->MinFilter != GL_NEAREST && obj->MinFilter != GL_LINEAR) ||
+        (obj->MagFilter != GL_NEAREST && obj->MagFilter != GL_LINEAR) ||
+        ctx->Fog.ColorSumEnabled || ctx->Query.CurrentOcclusionObject || ctx->Query.CondRenderQuery ||
+        ctx->Color.BlendEnabled || ctx->Color._LogicOpEnabled || ctx->Scissor.Enabled ||
+        ctx->Depth.Test || ctx->Stencil.Enabled || ctx->Fog.Enabled || ctx->Light.Enabled ||
+        ctx->Polygon.CullFlag || ctx->Polygon.StippleFlag || ctx->Polygon.SmoothFlag ||
+        ctx->Polygon.FrontMode != GL_FILL || ctx->Polygon.BackMode != GL_FILL ||
+        !SWSETUP_CONTEXT(ctx)->intColors || ctx->FragmentProgram._Current ||
+        (alpha && (ctx->Color.AlphaFunc != GL_GREATER || ctx->Color.AlphaRef != 0)))
+        return 0;
+    img = obj->Image[0][obj->BaseLevel];
+    if (!img || !img->Data || img->Border || img->TexFormat != MESA_FORMAT_ARGB8888 ||
+        img->_BaseFormat != GL_RGBA)
+        return 0;
+    for (i = 0; i < 4; i++) {
+        const GLfloat *p = v[i]->attrib[FRAG_ATTRIB_WPOS];
+        const GLfloat *uv = v[i]->attrib[FRAG_ATTRIB_TEX0];
+        GLfloat a = uv[0] * img->Width, b = uv[1] * img->Height;
+        if (!ctx->Color.ColorMask[0][i] || *(DWORD *)v[i]->color != 0xffffffffu ||
+            p[3] != 1 || uv[3] != 1 || !(p[0] >= 0 && p[0] <= 32768 &&
+            p[1] >= 0 && p[1] <= 32768 && a >= 0 && a <= img->Width &&
+            b >= 0 && b <= img->Height))
+            return 0;
+        x[i] = (int)(p[0]+0.5f); y[i] = (int)(p[1]+0.5f);
+        s[i] = (int)(a+0.5f); t[i] = (int)(b+0.5f);
+        if (fabsf(p[0]-x[i]) > 0.001f || fabsf(p[1]-y[i]) > 0.001f ||
+            fabsf(a-s[i]) > 0.001f || fabsf(b-t[i]) > 0.001f)
+            return 0;
+    }
+    if (!((x[0]==x[1] && x[2]==x[3] && y[0]==y[3] && y[1]==y[2]) ||
+          (y[0]==y[1] && y[2]==y[3] && x[0]==x[3] && x[1]==x[2])))
+        return 0;
+    left = MIN2(x[0],x[2]); right = MAX2(x[0],x[2]);
+    bottom = MIN2(y[0],y[2]); top = MAX2(y[0],y[2]);
+    dx = (s[2] > s[0]) == (x[2] > x[0]) ? 1 : -1;
+    dy = (t[2] > t[0]) == (y[2] > y[0]) ? 1 : -1;
+    for (i = 1; i < 4; i++)
+        if (s[i]-s[0] != dx*(x[i]-x[0]) || t[i]-t[0] != dy*(y[i]-y[0]))
+            return 0;
+    right = MIN2(right, (int)rb->Width);
+    top = MIN2(top, (int)rb->Height);
+    if (left >= right || bottom >= top)
+        return 1;
+    sx = s[0] + dx*(left-x[0]) - (dx < 0);
+    sy = t[0] + dy*(bottom-y[0]) - (dy < 0);
+    /* Po pełnej kopii odtworzenie tych samych pikseli jest zbędne. */
+    if (!obj->BaseLevel && dx == 1 && dy == 1 && sx == left && sy == bottom &&
+        hwtex_mirrored(rb, obj)) {
+        tgl_of(ctx)->restored++;
+        return 1;
+    }
+    int changed = 0;
+    for (i = bottom; i < top; i++, sy += dy) {
+        const DWORD *src = (DWORD *)img->Data + sy*img->RowStride + sx;
+        DWORD *dst = (DWORD *)rb->Data + i*rb->Width + left;
+        int j;
+        for (j = 0; j < right-left; j++) {
+            DWORD p = src[j*dx];
+            if (!alpha || (p >> 24)) {
+                DWORD q = swap_rb(p);
+                if (dst[j] != q) {
+                    dst[j] = q;
+                    changed = 1;
+                }
+            }
+        }
+    }
+    if (changed)
+        hwtex_changed(rb);
+    return 1;
+}
+
+static void pb_quad(GLcontext *ctx, GLuint a, GLuint b, GLuint c, GLuint d)
+{
+    struct tgl_ctx *tc = tgl_of(ctx);
+    SWvertex *vs = SWSETUP_CONTEXT(ctx)->verts;
+    SWvertex *v[] = {vs+a,vs+b,vs+c,vs+d};
+    if (pb_rect(ctx, v))
+        tc->fast++;
+    else {
+        tc->slow++;
+        tc->quad(ctx, a, b, c, d);
+    }
+}
+
+static void pb_start(GLcontext *ctx)
+{
+    struct tgl_ctx *tc = tgl_of(ctx);
+    TNLcontext *tnl = TNL_CONTEXT(ctx);
+    tc->start(ctx);
+    if (tnl->Driver.Render.Quad != pb_quad) {
+        tc->quad = tnl->Driver.Render.Quad;
+        tnl->Driver.Render.Quad = pb_quad;
+    }
 }
 
 static void client_size(HWND hwnd, GLuint *w, GLuint *h)
@@ -281,12 +403,14 @@ static struct tgl_fb *fb_get(HWND hwnd, const struct tgl_pf *pf, GLcontext *ctx)
         free(f);
         return NULL;
     }
-    f->vram = tgl_cfg.vram && !tgl_cfg.null && fb_add_vram(ctx, f->fb, pf);
+    f->vram = !pf->offscreen && tgl_cfg.vram && !tgl_cfg.null && fb_add_vram(ctx, f->fb, pf);
     if (!f->vram)
         _mesa_add_soft_renderbuffers(f->fb, GL_TRUE, pf->depth > 0, pf->stencil > 0,
                                      GL_FALSE, GL_FALSE, GL_FALSE);
     client_size(hwnd, &w, &h);
     _mesa_resize_framebuffer(ctx, f->fb, w, h);
+    if (pf->offscreen)
+        hwtex_track_pb(f->fb->Attachment[BUFFER_FRONT_LEFT].Renderbuffer);
     f->next = g_fbs;
     g_fbs = f;
     tgl_log("bufor okna %08lx: %ux%u", (DWORD)hwnd, w, h);
@@ -323,7 +447,7 @@ static void present(GLcontext *ctx, struct tgl_fb *f, HDC hdc, int buffer)
     size_t need = pitch * h;
     int src_px;
 
-    if (tgl_cfg.null || !rb || !hdc)
+    if (f->pf.offscreen || tgl_cfg.null || !rb || !hdc)
         return;
     if (tgl_vrb_is(rb)) {
         tgl_vrb_present(rb, f->hwnd, &f->clipper);
@@ -596,7 +720,11 @@ struct tgl_ctx *tgl_ctx_create(HDC hdc, const struct tgl_pf *pf)
         null_install(ctx);
     else
         _swsetup_Wakeup(ctx);
-    if (tgl_cfg.hw) {
+    if (pf->offscreen && !tgl_cfg.null) {
+        c->start = TNL_CONTEXT(ctx)->Driver.Render.Start;
+        TNL_CONTEXT(ctx)->Driver.Render.Start = pb_start;
+    }
+    if (tgl_cfg.hw && !pf->offscreen) {
         c->hw_open = 1;
         c->hw = tgl_hw_open();
     }
@@ -614,6 +742,9 @@ void tgl_ctx_destroy(struct tgl_ctx *c)
         hwtri_finish(ctx);
     if (cur == ctx)
         _mesa_make_current(NULL, NULL, NULL);
+    if (c->pf.offscreen)
+        tgl_log("pbuffer: prostokąty %lu, w tym bez zmian %lu, swrast %lu",
+                c->fast, c->restored, c->slow);
     hwtri_destroy(c->hwt);
     c->hwt = NULL;
     _swsetup_DestroyContext(ctx);

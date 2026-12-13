@@ -20,7 +20,13 @@ struct tgl_pf {
     int depth;      /* bity Z */
     int stencil;    /* bity szablonu */
     int db;         /* podwójne buforowanie */
+    int offscreen; /* pbuffer RGBA8 w RAM */
 };
+
+void tgl_pb_init(HINSTANCE inst);
+int tgl_pb_format(HWND w, struct tgl_pf *pf);
+PROC tgl_wgl_proc(const char *name);
+void tgl_drop_window(HWND w);
 
 struct tgl_cfg {
     int log;        /* 1 = log wywołań Drv* do TGL_LOG */

@@ -19,6 +19,7 @@
  *       i w pionie) i płaszczyzna w perspektywie; odczyt koloru glReadPixels i numer poziomu
  *       razem z poziomem według reguły OpenGL (round(log2(rho)), rho = max skal)
  *   b   z m: przesunięcie LOD +3/32 (GL_EXT_texture_lod_bias) dla porównania progów
+ *   w   zamiast testów: pbuffer RGBA8 i współdzielone tekstury (docs/11)
  *   l   zamiast testów: światło dynamiczne (sqclip, docs/09): podłoga z teksturą i 5 świateł
  *       16x16 GL_CLAMP z czarnym brzegiem, mieszanie DST_COLOR/ONE, ONE/ONE, SRC_ALPHA/ONE;
  *       zrzuty GLB210-212 i czas klatki z 25 światłami
@@ -63,6 +64,7 @@
  */
 #include "bench.h"
 #include <GL/gl.h>
+#include <GL/wglext.h>
 
 #define NTRI   2000
 #define BATCH  100
@@ -1250,9 +1252,92 @@ static int run_all(DWORD mult)
     return 0;
 }
 
+/* Tibia 7.72: tekstura większa niż pbuffer, odtworzenie i ponowna kopia.
+ * Test kanałów, alfa, zmian po obu stronach kopii oraz współdzielenia. */
+static void pb_draw(void)
+{
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex2i(0, 0);
+    glTexCoord2f(1, 0); glVertex2i(8, 0);
+    glTexCoord2f(1, 1); glVertex2i(8, 8);
+    glTexCoord2f(0, 1); glVertex2i(0, 8);
+    glEnd();
+}
+
+static int run_pb(void)
+{
+    const int attrs[] = { WGL_DRAW_TO_PBUFFER_ARB, TRUE, WGL_SUPPORT_OPENGL_ARB, TRUE,
+        WGL_DOUBLE_BUFFER_ARB, FALSE, WGL_ACCELERATION_ARB, WGL_FULL_ACCELERATION_ARB,
+        WGL_COLOR_BITS_ARB, 24, WGL_ALPHA_BITS_ARB, 8, 0 };
+    HPBUFFERARB pb = NULL;
+    HDC dc = NULL;
+    HGLRC rc = NULL;
+    int fmt, i, result = -1;
+    UINT count = 0;
+    GLuint tex;
+    DWORD data[64], pixel, green = 0xff00ff00, red = 0xff0000ff, blue = 0xffff0000;
+#define PROC_ARB(type, name) type name = (type)(void (*)(void))wglGetProcAddress("wgl" #name "ARB")
+    PROC_ARB(PFNWGLCHOOSEPIXELFORMATARBPROC, ChoosePixelFormat);
+    PROC_ARB(PFNWGLCREATEPBUFFERARBPROC, CreatePbuffer);
+    PROC_ARB(PFNWGLGETPBUFFERDCARBPROC, GetPbufferDC);
+    PROC_ARB(PFNWGLRELEASEPBUFFERDCARBPROC, ReleasePbufferDC);
+    PROC_ARB(PFNWGLDESTROYPBUFFERARBPROC, DestroyPbuffer);
+#undef PROC_ARB
+#define PB_CHECK(n, cond) do { if (!(cond)) { g_step = n; goto done; } } while (0)
+    PB_CHECK(71, ChoosePixelFormat && CreatePbuffer && GetPbufferDC && ReleasePbufferDC && DestroyPbuffer);
+    PB_CHECK(72, ChoosePixelFormat(g_dc, attrs, NULL, 1, &fmt, &count) && count == 1);
+    pb = CreatePbuffer(g_dc, fmt, 4, 4, NULL);
+    PB_CHECK(73, pb && (dc = GetPbufferDC(pb)) && (rc = wglCreateContext(dc)));
+    PB_CHECK(74, wglShareLists(g_rc, rc) && wglMakeCurrent(dc, rc));
+    glViewport(0, 0, 8, 8);
+    glOrtho(0, 8, 0, 8, -1, 1);
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_TEXTURE_2D);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0);
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    for (i = 0; i < 64; i++)
+        data[i] = red;
+    data[0] = 0;
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    pb_draw();
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 4, 4);
+    pb_draw();
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    PB_CHECK(75, data[0] == blue && data[1] == red && data[63] == red);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &green);
+    pb_draw();
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &pixel);
+    PB_CHECK(76, pixel == green);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 4, 4);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 4, 4);
+    PB_CHECK(77, glGetError() == GL_NO_ERROR && wglMakeCurrent(g_dc, g_rc));
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    PB_CHECK(78, glGetError() == GL_NO_ERROR);
+    for (i = 0; i < 64; i++)
+        PB_CHECK(79, data[i] == ((i % 8 < 4 && i / 8 < 4) ? blue : red));
+    glDeleteTextures(1, &tex);
+    out("pbuffer RGBA8 OK\r\n");
+    result = 0;
+done:
+    wglMakeCurrent(g_dc, g_rc);
+    if (rc) wglDeleteContext(rc);
+    if (dc) ReleasePbufferDC(pb, dc);
+    if (pb) DestroyPbuffer(pb);
+    return result;
+#undef PB_CHECK
+}
+
 void WinMainCRTStartup(void)
 {
     char *p = bench_args(), *a, *path = "C:\\TRIDTEST\\GLBENCH.TXT";
+    int pb = 0;
     DWORD mult = 1;
     int code = 0;
 
@@ -1260,7 +1345,9 @@ void WinMainCRTStartup(void)
         path = a;
     if ((a = next_arg(&p)))
         for (; *a; a++) {
-            if (*a == 'f')
+            if (*a == 'w')
+                pb = 1;
+            else if (*a == 'f')
                 g_full = 1;
             else if (*a == 'o')
                 g_onetex = 1;
@@ -1290,7 +1377,7 @@ void WinMainCRTStartup(void)
     out("GLBENCH, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     build_geometry();
-    if (init() < 0 || (g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : run_all(mult)) < 0) {
+    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : run_all(mult)) < 0) {
         out("BLAD w kroku %d, GetLastError %lu, glGetError %04x\r\n", g_step, GetLastError(),
             g_rc ? glGetError() : 0);
         code = g_step ? g_step : 1;

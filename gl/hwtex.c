@@ -24,6 +24,8 @@
 #include "main/formats.h"
 #include "main/texformat.h"
 #include "main/texobj.h"
+#include "main/teximage.h"
+#include "drivers/common/meta.h"
 #include "main/texstore.h"
 #include "main/mipmap.h"
 #include "main/macros.h"
@@ -476,16 +478,131 @@ static struct gl_texture_object *tex_new(GLcontext *ctx, GLuint name, GLenum tar
     return &t->base;
 }
 
+/* Ostatnia pełna kopia pbuffer -> poziom 0. Tylko dla zwykłego bufora
+ * RGBA8 Mesy o stałym rozmiarze. Po zapisie przez swrast lub udostępnieniu
+ * wskaźnika do piksela nie zakładamy już zgodności obu obrazów.
+ * Jak LRU tekstur, obsługuje jeden wątek rysujący. */
+static struct gl_renderbuffer *mirror_rb;
+static struct gl_texture_object *mirror_tex;
+
+int hwtex_mirrored(struct gl_renderbuffer *rb, struct gl_texture_object *obj)
+{
+    return rb == mirror_rb && obj == mirror_tex;
+}
+
+void hwtex_changed(struct gl_renderbuffer *rb)
+{
+    if (rb == mirror_rb)
+        mirror_tex = NULL;
+}
+
+static struct gl_renderbuffer rgba_ops;
+#define TRACK_WRITE(name, coord) \
+static void track_##name(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, \
+                         coord x, coord y, const void *data, const GLubyte *mask) \
+{ \
+    hwtex_changed(rb); \
+    rgba_ops.name(ctx, rb, n, x, y, data, mask); \
+}
+TRACK_WRITE(PutRow, GLint)
+TRACK_WRITE(PutRowRGB, GLint)
+TRACK_WRITE(PutMonoRow, GLint)
+TRACK_WRITE(PutValues, const GLint *)
+TRACK_WRITE(PutMonoValues, const GLint *)
+#undef TRACK_WRITE
+
+static void *track_pointer(GLcontext *ctx, struct gl_renderbuffer *rb, GLint x, GLint y)
+{
+    hwtex_changed(rb);
+    return rgba_ops.GetPointer(ctx, rb, x, y);
+}
+
+static void track_delete(struct gl_renderbuffer *rb)
+{
+    if (rb == mirror_rb) {
+        mirror_rb = NULL;
+        mirror_tex = NULL;
+    }
+    rgba_ops.Delete(rb);
+}
+
+void hwtex_track_pb(struct gl_renderbuffer *rb)
+{
+    if (!rb || rb->Format != MESA_FORMAT_RGBA8888 || rb->GetPointer == track_pointer)
+        return;
+    if (!rgba_ops.Delete) {
+        rgba_ops.PutRow = rb->PutRow;
+        rgba_ops.PutRowRGB = rb->PutRowRGB;
+        rgba_ops.PutMonoRow = rb->PutMonoRow;
+        rgba_ops.PutValues = rb->PutValues;
+        rgba_ops.PutMonoValues = rb->PutMonoValues;
+        rgba_ops.GetPointer = rb->GetPointer;
+        rgba_ops.Delete = rb->Delete;
+    }
+    rb->PutRow = track_PutRow;
+    rb->PutRowRGB = track_PutRowRGB;
+    rb->PutMonoRow = track_PutMonoRow;
+    rb->PutValues = track_PutValues;
+    rb->PutMonoValues = track_PutMonoValues;
+    rb->GetPointer = track_pointer;
+    rb->Delete = track_delete;
+}
+
 static void tex_delete(GLcontext *ctx, struct gl_texture_object *obj)
 {
+    if (obj == mirror_tex)
+        mirror_tex = NULL;
     tex_unload(T_(obj));
     _mesa_delete_texture_object(ctx, obj);
 }
 
 static inline void mark(struct gl_texture_object *obj, GLint level)
 {
+    if (obj == mirror_tex)
+        mirror_tex = NULL;
     if (obj && level >= 0 && level < 32)
         T_(obj)->dirty |= 1u << level;
+}
+
+/* Mesa już przycięła oba prostokąty. RAM pbuffer ma bajty RGBA,
+ * tekstura ARGB8888 ma BGRA. Pomijamy tymczasowy obraz i konwersję przez float. */
+static void pb_copy(GLcontext *ctx, GLenum target, GLint level, GLint xo, GLint yo,
+                    GLint x, GLint y, GLsizei w, GLsizei h)
+{
+    struct gl_renderbuffer *rb = ctx->ReadBuffer->_ColorReadBuffer;
+    struct gl_texture_object *obj = _mesa_get_current_tex_object(ctx, target);
+    struct gl_texture_image *img = _mesa_select_tex_image(ctx, obj, target, level);
+    int i, j;
+    int changed = 0;
+    int full;
+    if (target != GL_TEXTURE_2D || ctx->ReadBuffer->Name || !rb || !rb->Data ||
+        rb->Format != MESA_FORMAT_RGBA8888 || !img->Data || img->TexFormat != MESA_FORMAT_ARGB8888 ||
+        img->_BaseFormat != GL_RGBA || ctx->_ImageTransferState) {
+        _mesa_meta_CopyTexSubImage2D(ctx, target, level, xo, yo, x, y, w, h);
+        return;
+    }
+    full = rb->GetPointer == track_pointer && !level && !xo && !yo && !x && !y &&
+           w == (int)rb->Width && h == (int)rb->Height;
+    if (full && hwtex_mirrored(rb, obj))
+        return;
+    for (i = 0; i < h; i++) {
+        const DWORD *src = (DWORD *)rb->Data + (y+i)*rb->Width+x;
+        DWORD *dst = (DWORD *)img->Data + (yo+i)*img->RowStride+xo;
+        for (j = 0; j < w; j++) {
+            DWORD p = src[j];
+            DWORD q = (p & 0xff00ff00u) | ((p & 255) << 16) | ((p >> 16) & 255);
+            if (dst[j] != q) {
+                dst[j] = q;
+                changed = 1;
+            }
+        }
+    }
+    if (changed)
+        mark(obj, level);
+    if (full) {
+        mirror_tex = obj;
+        mirror_rb = rb;
+    }
 }
 
 static void tex_image2d(GLcontext *ctx, GLenum target, GLint level, GLint ifmt, GLint w, GLint h,
@@ -510,6 +627,8 @@ static void tex_subimage2d(GLcontext *ctx, GLenum target, GLint level, GLint x, 
 
 static void tex_gen_mipmap(GLcontext *ctx, GLenum target, struct gl_texture_object *obj)
 {
+    if (obj == mirror_tex)
+        mirror_tex = NULL;
     _mesa_generate_mipmap(ctx, target, obj);
     T_(obj)->dirty = ~0u;
 }
@@ -519,6 +638,7 @@ void hwtex_init_functions(struct dd_function_table *f)
     f->NewTextureObject = tex_new;
     f->DeleteTexture = tex_delete;
     f->ChooseTextureFormat = choose_format;
+    f->CopyTexSubImage2D = pb_copy;
     f->TexImage2D = tex_image2d;
     f->TexSubImage2D = tex_subimage2d;
     f->GenerateMipmap = tex_gen_mipmap;

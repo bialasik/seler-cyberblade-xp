@@ -40,7 +40,7 @@ CORE_C  := $(MAIN_SOURCES) $(MATH_SOURCES) $(MATH_XFORM_SOURCES) $(VBO_SOURCES) 
 CORE_S  := $(X86_SOURCES) $(X86_API)
 
 CORE_O  := $(addprefix $(B)/mesa/,$(CORE_C:.c=.o) $(CORE_S:.S=.o))
-OWN_O   := $(B)/icd.o $(B)/coverage.o $(B)/swctx.o $(B)/surf.o $(B)/hw.o $(B)/hwtri.o $(B)/hwtex.o $(B)/crt9x.o $(B)/glsl_stub.o
+OWN_O   := $(B)/icd.o $(B)/pbuffer.o $(B)/coverage.o $(B)/swctx.o $(B)/surf.o $(B)/hw.o $(B)/hwtri.o $(B)/hwtex.o $(B)/crt9x.o $(B)/glsl_stub.o
 
 PATCHED := $(MESA)/.tridgl-patched
 PATCHES := $(sort $(wildcard mesa-patches/*.patch))

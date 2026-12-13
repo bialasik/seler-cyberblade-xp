@@ -19,6 +19,11 @@ struct hwtex_info {
     GLuint lw, lh;                  /* log2 rozmiaru poziomu bazowego */
 };
 
+/* Kopia pbuffer -> tekstura, bez konwersji przy odtwarzaniu identycznego obrazu. */
+void hwtex_track_pb(struct gl_renderbuffer *rb);
+void hwtex_changed(struct gl_renderbuffer *rb);
+int hwtex_mirrored(struct gl_renderbuffer *rb, struct gl_texture_object *obj);
+
 /* Funkcje tekstur w dd_function_table (wywołać po _mesa_init_driver_functions). */
 void hwtex_init_functions(struct dd_function_table *f);
 
