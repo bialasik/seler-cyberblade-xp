@@ -29,6 +29,10 @@ zrozumieć sprzęt (interoperacyjność).
 
 ## Bezpieczeństwo
 
+- **Nie zmieniamy taktowania pamięci ani układu graficznego** (MCLK, zegar silnika,
+  timingi SDRAM) w ramach tego projektu, także na próbę. Wydajność szukamy wyłącznie
+  w sterowniku (decyzja z 13.12.2026).
+
 - Pliki z pakietu sterownika to dane niezaufane: nie uruchamiać ich
   (`install.exe`, `*.exe` z pakietu), rozpakowywać do osobnego katalogu.
 - Skrypty Pythona czytające te pliki uruchamiać z `python3 -I`, z katalogu

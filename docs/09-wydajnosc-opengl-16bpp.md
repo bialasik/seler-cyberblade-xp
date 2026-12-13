@@ -82,6 +82,8 @@ w tym fragmencie. W docelowym ICD nie ma przełącznika skip.
 
 ## Co odłożyć
 
+- Zmiana taktowania pamięci lub układu: poza projektem (decyzja z 13.12.2026,
+  zasada w CLAUDE.md, sekcja Bezpieczeństwo).
 - Przełączanie buforów zyskało 0,3 fps i zostawiało zmieniony stan CR51.
   Odroczenie SwapBuffers z wątkiem pogarszało wynik.
 - Ominięcie ponad miliona powtórzonych zapisów rejestrów tekstur nie przyspieszyło gry.
@@ -432,3 +434,125 @@ oszacowanie):
 
 Największa pozycja to świat z mapami światła. Druga tekstura kosztuje tam
 ok. 1,3 ms na warstwę ekranu.
+
+## Układ tekstur w pamięci i tekstury w AGP (13.12.2026)
+
+**Kafelki: brak.** Lock i Unlock oryginału (0xB00B405E, 0xB00B424E) nie przestawiają
+tekseli; Unlock obsługuje tylko powierzchnie kompensacji ruchu (FOURCC MVCA, TDMC).
+Aplikacja pisze teksturę wprost, więc układ czyta tekstury liniowo (pewne, z kodu).
+
+**Położenie tekstury w rejestrach (z kodu oryginału, pewne co do kodowania).**
+Obiekt tekstury ma pole flag: bit 0 = obszar „dual port” (adres od G+0x10D),
+bit 1 = AGP (adres poziomu to adres AGP widziany przez układ, z opisu powierzchni
+DirectDraw). Flagi idą do 0x2D0C bity 11–12 dla jednostki 0 i 0x2D04 bity 14–15
+dla jednostki 1 (funkcje 0xB00C1350 i 0xB00C1650). Obszar „dual port” (FB + 16 MB,
+opcje `ZDualPort`, `TDualPort`) działa tylko przy G+0x5E bit 3, który `.drv` ustawia
+z bitu 3 rejestru GRB8 (1000:084D). Na Tecrze bit jest zgaszony (G+0x5E = 0x74E0),
+więc to cecha sprzętu, której ta karta nie ma (prawdopodobne).
+
+**Pomiar tekstur w AGP na oryginalnym D3D** (`D3DBENCH a`, pełny ekran 640×480,
+logi w `work/results/g5/agp/`): HAL zgłasza 20 MB AGP na tekstury.
+
+| Test | pamięć karty | AGP |
+| --- | ---: | ---: |
+| 3 filltex, 8 ekranów 1:1, 256×256 | 20,08 ms | 19,97 ms |
+| 12 tex1, małe trójkąty z całą teksturą 256×256 bez mipmap | 10,01 ms | 8,37 ms |
+| 19 mip, to samo z mipmapami | 3,34 ms | 3,36 ms |
+
+AGP pomaga tylko przy pomniejszaniu bez mipmap (chybienia pamięci podręcznej).
+Quake 3 używa mipmap, więc tekstur w AGP w ICD nie robimy. Przepustowość
+teksturowania naszego ICD i oryginalnego D3D jest ta sama (GLBENCH lin1 19,87 ms,
+D3DBENCH filltex 20,08 ms na 8 warstw).
+
+## Przegląd kodu: optymalizacje, uproszczenia, kompilacja, asembler (13.12.2026)
+
+Punkt wyjścia: w 640×480×16 granicą jest układ (ok. 21 ms pracy na klatkę), CPU
+ok. 16,8 ms (`nokick`), klatka 20,9 ms. Szybszy kod CPU daje fps tylko tam, gdzie
+granicą jest CPU (320×240, klatki z dużą pracą CPU); w 640×480 liczy się wyłącznie
+praca układu.
+
+### Optymalizacje
+
+| Pomysł | Spodziewany zysk | Pewność |
+| --- | --- | --- |
+| Flip w pełnym ekranie zamiast kopii 640×480 silnikiem 2D (ok. 2,3 ms układu na klatkę według kosztu kopii z `DDTEST`; zmiana początku obrazu ok. 0,1 ms) | ok. 2,2 ms z 20,9, czyli ok. 52–53 fps zamiast 47,8; obraz bez zmian | prawdopodobne |
+| Przeliczanie stanu (`update`): 118 razy na klatkę po ok. 9 µs, razem ok. 1,1 ms CPU | tylko CPU, w 320×240 do ok. 6% | do zmierzenia, co kosztuje |
+| Szybka ścieżka pasków i wachlarzy (zapis wprost do listy, bez wywołania na trójkąt) | tylko CPU, kilka procent w 320×240 | prawdopodobne |
+| Clear Z (jeden pełny na klatkę, ok. 0,7 ms układu) | bez zmiany obrazu nie do usunięcia (naprzemienny zakres Z w 16 bitach traci precyzję) | — |
+
+Flip to jedyna duża pozycja bez zmiany obrazu. W oknie kopia zostaje. Ryzyka:
+powrót obrazu Windows przy Alt+Tab, DOS, zamknięciu gry i gdy okno przestaje
+zajmować cały ekran.
+
+### Uproszczenia bez zmiany działania
+
+- Kod wyłącznie diagnostyczny: pomiar narożników (`coverage=2`, `corners.h`, część
+  `coverage.c`), `nokick`, statystyka uruchomień list liczona także bez `log=1`.
+- Przełączniki rozstrzygnięte pomiarem i domyślnie włączone (`lazy`, `lclear`,
+  `lpresent`, `earlyclear`, `vreuse`, `alphazero`): usunąć albo zostawić jako
+  wyłączniki awaryjne.
+- Trzy prawie identyczne pętle czekania na układ w `gl/hw.c` (`hw_wait`,
+  `tgl_list_idle`, `xfer_wait`) do jednej funkcji; śledzenie zajętości dwóch
+  odcinków listy upraszcza się, bo przed każdym uruchomieniem i tak czekamy na
+  bezczynność.
+
+Uproszczenia nie dają fps, zmniejszają ilość kodu do utrzymania.
+
+### Kompilacja
+
+Dziś `-O2 -march=pentium2 -mtune=pentium3`, liczby zmiennoprzecinkowe na x87.
+Najgorętsze części Mesy (przekształcenia, test obcinania, kopiowanie wierzchołków)
+to asembler SSE albo kod SSE generowany przy starcie (`t_vertex_sse.c`), więc flagi
+ich nie dotyczą. Do sprawdzenia: `-march=pentium3 -mfpmath=sse` (Win98 SE zapisuje
+rejestry SSE, Mesa ich już używa), `-O3`, LTO; PGO wymagałoby zbierania profilu na
+Tecrze. Spodziewane kilka procent CPU, widoczne tylko w 320×240; wada: biblioteka
+nie zadziała na procesorze bez SSE.
+
+### Asembler
+
+Nie warto. Tam, gdzie miałby sens, Mesa go już ma. Pętla trójkąta ICD to kilkadziesiąt
+instrukcji i kopia 5–9 słów; kompilator robi to dobrze. Lepsza droga to szybka ścieżka
+w C z tabeli optymalizacji.
+
+### Kolejność
+
+1. Flip w pełnym ekranie.
+2. Flagi kompilatora: jedna kompilacja, pomiar w 320×240 i 640×480.
+3. Pomiar składników `update` i ewentualnie szybka ścieżka pasków.
+4. Uproszczenia po decyzji, co usunąć.
+
+### Sprawdzenie na Tecrze (13.12.2026, logi w `work/results/g5/flip*`, `cc-*`, `upd-320*`)
+
+| Próba | 640×480, pełny ekran | 320×240, okno |
+| --- | ---: | ---: |
+| obecny ICD (`-O2 -march=pentium2`) | 47,8 fps | 60,0 fps |
+| Flip zamiast kopii (`flip=1`) | 47,8 fps | — |
+| `-march=pentium3 -mfpmath=sse -mstackrealign` | 47,8 fps | 59,3 fps |
+| to samo z `-O3` | 47,6 fps | 58,8 fps |
+
+**Flip działa, ale nic nie daje** (1379 przełączeń bez przekroczeń limitów, czekanie
+na przyjęcie zmiany 3 µs na klatkę). Kopia 640×480 nie leżała na ścieżce krytycznej:
+układ wykonywał ją na początku następnej klatki, gdy i tak czekał na pierwsze trójkąty,
+albo silnik 2D pracuje równolegle z 3D (prawdopodobne; to tłumaczyłoby też, że Clear
+silnikiem 2D prawie nic nie kosztuje). Szacunek „2,3 ms układu” z `DDTEST` był poprawny
+dla samego 2D, ale nie przekłada się na klatkę. Kod w `git stash` („Flip w pełnym
+ekranie”); przy powrocie do niego trzeba wyłączać Flip także przy zamknięciu kontekstu
+(teraz przy końcu procesu blok HAL-a był już zamknięty i przywrócenie ekranu robiła
+dopiero zmiana trybu przez grę).
+
+**Flagi kompilatora nie pomagają**, w 320×240 są nawet nieco gorsze. Najgorętszy kod
+CPU to asembler i kod SSE Mesy, którego flagi nie dotyczą.
+
+**Przeliczanie stanu:** z 1,06 ms na klatkę ok. 0,84 ms to sprawdzanie tekstur
+(`eval_tex`: `hwtex_validate` i blok rejestrów), bufory 0,06, powody 0,06, rejestry 0,04
+(pomiar cyklami w `update`, diagnostyka wycofana). Prawdopodobnie chybienia pamięci
+podręcznej przy przeglądaniu poziomów tekstur przy każdej zmianie stanu. Pamiętanie
+wyniku sprawdzenia do zmiany tekstury dałoby do ok. 0,8 ms CPU na klatkę, czyli do ok.
+5% w 320×240; w 640×480 zysku nie należy się spodziewać.
+
+**Wniosek:** w 640×480 granicą jest praca silnika 3D. CPU czeka na układ ok. 5 ms na
+klatkę (`kickwait` 2,6 ms, `finish` 2,4 ms), a usunięcie pracy 2D (Flip) ani szybszy
+kod CPU nie zmieniają wyniku. Bez zmiany obrazu zostaje jeszcze sprawdzenie, czy układ
+wybiera poziom mipmapy tak jak OpenGL: gdyby brał poziom dokładniejszy, poprawka LOD
+przybliżyłaby obraz do specyfikacji i zmniejszyła ruch tekstur. Pozostałe sposoby
+zmniejszenia pracy 3D zmieniają obraz (próg alfa przy mieszaniu, przesunięcie LOD).

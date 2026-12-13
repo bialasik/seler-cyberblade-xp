@@ -8,6 +8,7 @@
  *   s   zrzut ostatniej klatki każdego testu do C:\TRIDTEST\D3Dn.BMP; w oknie dodatkowo po
  *       teście porównanie okna na ekranie z buforem rysowania (czy Blt na ekran wyszedł cały);
  *   v   Flip z synchronizacją pionową (domyślnie DDFLIP_NOVSYNC);
+ *   a   tekstury w pamięci AGP (DDSCAPS_NONLOCALVIDMEM), domyślnie wybór DirectDraw;
  *   1-9 mnożnik liczby klatek.
  * Gdy pełny ekran się nie uda (np. brak trybu albo okna na pierwszym planie), program
  * przechodzi w tryb okna i zapisuje to w wynikach.
@@ -56,7 +57,7 @@ typedef struct TLV {
 #define FVF_TLV (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX1)
 
 static HWND g_hwnd;
-static int g_windowed, g_shots, g_vsync;
+static int g_windowed, g_shots, g_vsync, g_agp;
 static DWORD g_w = 640, g_h = 480;
 static LPDIRECTDRAW7 g_dd;
 static LPDIRECT3D7 g_d3d;
@@ -422,11 +423,20 @@ static int init(void)
         d.dwSize = sizeof d;
         d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
         d.dwWidth = d.dwHeight = size;
-        d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY;
+        d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY
+                           | (g_agp ? DDSCAPS_NONLOCALVIDMEM : 0);
         d.ddpfPixelFormat = g_texpf;
         CHECK(31, create_surface(&d, t));
         if (fill_texture(*t, i & 1, size) < 0)
             return -1;
+        if (i == 0) {
+            DDSURFACEDESC2 g;
+            ZeroMemory(&g, sizeof g);
+            g.dwSize = sizeof g;
+            if (SUCCEEDED(IDirectDrawSurface7_GetSurfaceDesc(*t, &g)))
+                out("tekstura 256x256: %s\r\n", (g.ddsCaps.dwCaps & DDSCAPS_NONLOCALVIDMEM) ? "AGP"
+                    : (g.ddsCaps.dwCaps & DDSCAPS_LOCALVIDMEM) ? "pamiec karty" : "inna");
+        }
     }
 
     /* Tekstura 256x256 z pełnym łańcuchem mipmap (9 poziomów), jeśli HAL ją przyjmie. */
@@ -435,7 +445,8 @@ static int init(void)
     d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT | DDSD_MIPMAPCOUNT;
     d.dwWidth = d.dwHeight = TEXSZ;
     d.dwMipMapCount = 9;
-    d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_MIPMAP | DDSCAPS_COMPLEX | DDSCAPS_VIDEOMEMORY;
+    d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_MIPMAP | DDSCAPS_COMPLEX | DDSCAPS_VIDEOMEMORY
+                       | (g_agp ? DDSCAPS_NONLOCALVIDMEM : 0);
     d.ddpfPixelFormat = g_texpf;
     if (SUCCEEDED(create_surface(&d, &g_mip))) {
         LPDIRECTDRAWSURFACE7 lvl = g_mip, next;
@@ -888,6 +899,8 @@ void WinMainCRTStartup(void)
                 g_shots = 1;
             else if (*a == 'v')
                 g_vsync = 1;
+            else if (*a == 'a')
+                g_agp = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }
