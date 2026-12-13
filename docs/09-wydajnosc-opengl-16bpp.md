@@ -579,3 +579,34 @@ otwarciu list (`log=1`).
 
 **Wniosek:** wąskiego gardła w HAL-u dla OpenGL nie ma. Granica w 640×480 to praca
 silnika 3D (sekcje wyżej).
+
+## Wybór poziomu mipmapy (13.12.2026, `GLBENCH m`, logi `work/results/g5/mip/`, `lodfix*`)
+
+Test `GLBENCH m`: tekstura 256×256, każdy poziom w innym jednolitym kolorze, prostokąty
+o znanym pomniejszeniu (także różnym w poziomie i w pionie) i płaszczyzna w perspektywie;
+odczyt koloru pokazuje wybrany poziom. Porównanie z regułą OpenGL dla `*_MIPMAP_NEAREST`
+(poziom = round(log2 rho), rho = większa ze skal) i z rysowaniem programowym Mesy (`tri=0`).
+
+| | progi przejścia 0→1 i 1→2 | prostokąty różne od GL | perspektywa: wiersze zmian poziomu (od dołu) |
+| --- | --- | ---: | --- |
+| Mesa programowo | 1,414 i 2,83 (jak GL) | 0 z 25 | 0:1 69:2 119:3 154:4 179:5 197:6 209:7 218:8 |
+| układ | ok. 1,5 i 3,0 | 4 z 25 | 6:1 75:2 123:3 157:4 182:5 199:6 211:7 219:8 |
+| układ z przesunięciem LOD +3/32 | jak GL | 0 z 25 | 0:1 69:2 119:3 155:4 180:5 197:6 210:7 219:8 |
+
+Układ bierze większą ze skal (prostokąty niekwadratowe zgodne z GL poza tym samym
+przesunięciem progu), ale log2 liczy z liniowym przybliżeniem mantysy: zaniża lambda
+o 0–0,086, więc w wąskich przedziałach skal bierze dokładniejszy poziom niż GL (pewne
+co do zachowania, przyczyna prawdopodobna). Filtry NEAREST i LINEAR dają te same progi.
+
+**Poprawka w ICD (`lodfix=1`, domyślnie):** do przesunięcia LOD aplikacji dodajemy +3/32
+przy `*_MIPMAP_NEAREST` (progi jak w GL) i +2/32 przy `*_MIPMAP_LINEAR` (najmniejszy
+średni błąd wagi mieszania). Obraz zbliża się do reguły OpenGL; obrazy `GLBENCH z`
+bez zmian (sceny testowe nie trafiają w przesunięte progi).
+
+| Quake 3 `demo001`, 640×480×16 | lodfix=0 | lodfix=1 |
+| --- | ---: | ---: |
+| pełny ekran (dwa przebiegi) | 47,7 / 47,7 fps | 48,0 / 47,8 fps |
+| okno | 44,9 fps | 45,1 fps |
+
+Zysk mały (ok. 0,2 fps, na granicy rozrzutu), ale poprawka jest uzasadniona zgodnością
+z OpenGL i zostaje domyślnie włączona.

@@ -41,6 +41,7 @@ struct tgl_cfg {
     int vreuse;     /* 1 = trójkąt dzielący krawędź z poprzednim wysyła jeden nowy wierzchołek (G5) */
     int alphazero;  /* pomijanie całkowicie przezroczystych fragmentów przy mieszaniu */
     int lazy;       /* lista rośnie, dopóki układ pracuje (G5) */
+    int lodfix;     /* 1 = poprawka LOD do reguły OpenGL (układ zaniża lambda, docs/09) */
 };
 
 extern struct tgl_cfg tgl_cfg;

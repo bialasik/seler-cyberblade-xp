@@ -14,6 +14,11 @@
  *       (przed SwapBuffers ostatniej klatki), z czasem odczytu w wynikach
  *   p   zamiast testów 1-9 testy wypełniania (niżej, P1-P17): po 8 warstw na całe okno
  *   o   z p: tylko testy wypełniania z jedną teksturą
+ *   m   zamiast testów: wybór poziomu mipmapy (G5, docs/09). Tekstura 256x256, każdy poziom
+ *       w innym jednolitym kolorze; prostokąty o znanym pomniejszeniu (też różnym w poziomie
+ *       i w pionie) i płaszczyzna w perspektywie; odczyt koloru glReadPixels i numer poziomu
+ *       razem z poziomem według reguły OpenGL (round(log2(rho)), rho = max skal)
+ *   b   z m: przesunięcie LOD +3/32 (GL_EXT_texture_lod_bias) dla porównania progów
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -89,7 +94,7 @@ typedef struct VQ {                 /* wierzchołek jak tess w Quake 3 */
 static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
-static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill;
+static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill, g_mip, g_mipbias;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
@@ -917,6 +922,148 @@ static int run_test(int num, const TEST *t, DWORD frames)
     return 0;
 }
 
+/* ---------- wybór poziomu mipmapy (opcja m) ---------- */
+
+static const BYTE mip_rgb[9][3] = {
+    { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 255, 0 }, { 255, 0, 255 },
+    { 0, 255, 255 }, { 255, 255, 255 }, { 128, 128, 128 }, { 255, 128, 0 },
+};
+
+static int mip_level_of(const BYTE *c)
+{
+    int i, best = -1;
+    DWORD bd = 0xFFFFFFFFu;
+    for (i = 0; i < 9; i++) {
+        int dr = c[0] - mip_rgb[i][0], dg = c[1] - mip_rgb[i][1], db = c[2] - mip_rgb[i][2];
+        DWORD d = (DWORD)(dr * dr + dg * dg + db * db);
+        if (d < bd)
+            bd = d, best = i;
+    }
+    return bd < 3000 ? best : -1;
+}
+
+/* Poziom według GL dla *_MIPMAP_NEAREST: round(lambda), połówki w dół; 1000*rho na wejściu. */
+static int mip_expect(DWORD rho1000)
+{
+    int l = 0;
+    /* lambda > l + 0.5  <=>  rho > 2^(l + 0.5) */
+    static const DWORD th[8] = { 1414, 2828, 5657, 11314, 22627, 45255, 90510, 181019 };
+    while (l < 8 && rho1000 > th[l])
+        l++;
+    return l;
+}
+
+static void mip_texture(void)
+{
+    int level = 0, size = TEXSZ, i;
+    glGenTextures(1, &g_tex);
+    glBindTexture(GL_TEXTURE_2D, g_tex);
+    for (; size >= 1; size /= 2, level++) {
+        for (i = 0; i < size * size; i++) {
+            g_texels[i * 3] = mip_rgb[level][0];
+            g_texels[i * 3 + 1] = mip_rgb[level][1];
+            g_texels[i * 3 + 2] = mip_rgb[level][2];
+        }
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGB, size, size, 0, GL_RGB, GL_UNSIGNED_BYTE, g_texels);
+    }
+}
+
+static void mip_quad(float x, float y, float w, float h)
+{
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex2f(x, y);
+    glTexCoord2f(1, 0); glVertex2f(x + w, y);
+    glTexCoord2f(1, 1); glVertex2f(x + w, y + h);
+    glTexCoord2f(0, 1); glVertex2f(x, y + h);
+    glEnd();
+}
+
+static int run_mip(void)
+{
+    static const WORD sz[][2] = {
+        { 256, 256 }, { 213, 213 }, { 186, 186 }, { 179, 179 }, { 176, 176 }, { 170, 170 },
+        { 150, 150 }, { 128, 128 }, { 110, 110 }, { 102, 102 }, { 93, 93 }, { 88, 88 },
+        { 85, 85 }, { 73, 73 }, { 64, 64 }, { 46, 46 }, { 32, 32 },
+        { 256, 128 }, { 256, 64 }, { 128, 256 }, { 64, 256 }, { 256, 32 }, { 128, 32 },
+        { 213, 64 }, { 176, 88 },
+    };
+    static const GLenum minf[2] = { GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_NEAREST };
+    static const GLenum magf[2] = { GL_NEAREST, GL_LINEAR };
+    BYTE c[3];
+    int f, i;
+
+    mip_texture();
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    if (g_mipbias) {
+        glTexEnvf(0x8500 /* GL_TEXTURE_FILTER_CONTROL_EXT */, 0x8501 /* GL_TEXTURE_LOD_BIAS_EXT */,
+                  3.0f / 32);
+        out("mip: przesuniecie LOD +3/32\r\n");
+    }
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0, 0, 0, 1);
+    for (f = 0; f < 2; f++) {
+        int bad = 0;
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minf[f]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magf[f]);
+        out("mip: filtr %s\r\n", f ? "LINEAR_MIPMAP_NEAREST/LINEAR" : "NEAREST_MIPMAP_NEAREST/NEAREST");
+        set_2d();
+        for (i = 0; i < (int)(sizeof sz / sizeof sz[0]); i++) {
+            DWORD rx = 256000u / sz[i][0], ry = 256000u / sz[i][1], rho = rx > ry ? rx : ry;
+            int got, want = mip_expect(rho);
+            glClear(GL_COLOR_BUFFER_BIT);
+            mip_quad(100, 100, sz[i][0], sz[i][1]);
+            glFinish();
+            glReadPixels(100 + sz[i][0] / 2, (GLint)g_h - 100 - sz[i][1] / 2, 1, 1, GL_RGB,
+                         GL_UNSIGNED_BYTE, c);
+            got = mip_level_of(c);
+            if (got != want)
+                bad++;
+            out("mip:   %3ux%-3u rho %lu.%03lu poziom %d, GL %d%s (kolor %u %u %u)\r\n",
+                sz[i][0], sz[i][1], rho / 1000, rho % 1000, got, want, got != want ? " ROZNE" : "",
+                c[0], c[1], c[2]);
+            SwapBuffers(g_dc);
+            pump();
+        }
+        out("mip:   rozne od GL: %d\r\n", bad);
+        /* Płaszczyzna w perspektywie: poziom w kolumnie środkowej, wiersze zmiany poziomu. */
+        {
+            static BYTE col[480 * 3];
+            int y, last = -2;
+            glMatrixMode(GL_PROJECTION);
+            glLoadIdentity();
+            glFrustum(-1, 1, -0.75, 0.75, 1, 1000);
+            glMatrixMode(GL_MODELVIEW);
+            glLoadIdentity();
+            glClear(GL_COLOR_BUFFER_BIT);
+            glBegin(GL_QUADS);
+            glTexCoord2f(-20, 0);  glVertex3f(-40, -2, -1);
+            glTexCoord2f(20, 0);   glVertex3f(40, -2, -1);
+            glTexCoord2f(20, 200); glVertex3f(40, -2, -400);
+            glTexCoord2f(-20, 200); glVertex3f(-40, -2, -400);
+            glEnd();
+            glFinish();
+            glReadPixels((GLint)g_w / 2, 0, 1, (GLsizei)g_h, GL_RGB, GL_UNSIGNED_BYTE, col);
+            out("mip:   perspektywa, kolumna %lu, wiersze od dołu: ", g_w / 2);
+            for (y = 0; y < (int)g_h; y++) {
+                int l = mip_level_of(&col[y * 3]);
+                if (l != last) {
+                    out(" %d:%d", y, l);
+                    last = l;
+                }
+            }
+            out("\r\n");
+            if (g_shots)
+                shot(200 + f);
+            SwapBuffers(g_dc);
+            pump();
+        }
+    }
+    glDisable(GL_TEXTURE_2D);
+    return 0;
+}
+
 static int run_all(DWORD mult)
 {
     const TEST tests[] = {
@@ -1013,6 +1160,10 @@ void WinMainCRTStartup(void)
                 g_readback = 1;
             else if (*a == 'p')
                 g_fill = 1;
+            else if (*a == 'm')
+                g_mip = 1;
+            else if (*a == 'b')
+                g_mipbias = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }
@@ -1021,7 +1172,7 @@ void WinMainCRTStartup(void)
     out("GLBENCH, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     build_geometry();
-    if (init() < 0 || make_textures() < 0 || run_all(mult) < 0) {
+    if (init() < 0 || (g_mip ? run_mip() : make_textures() < 0 ? -1 : run_all(mult)) < 0) {
         out("BLAD w kroku %d, GetLastError %lu, glGetError %04x\r\n", g_step, GetLastError(),
             g_rc ? glGetError() : 0);
         code = g_step ? g_step : 1;

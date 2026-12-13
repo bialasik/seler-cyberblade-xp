@@ -373,6 +373,12 @@ static GLuint eval_unit(struct hwtri *h, int u, struct tunit *t)
         return F_TEX;
     t->nslot = t->mip ? t->ti.nlev : 1;
     bias = tu->LodBias + obj->LodBias;
+    /* Układ liczy log2 skali z liniowym przybliżeniem mantysy: zaniża lambda o 0-0,086
+     * (GLBENCH m, docs/09) i bierze dokładniejszy poziom niż OpenGL. +3/32 zrównuje progi
+     * wyboru poziomu z regułą GL (round(lambda)); przy mieszaniu dwóch poziomów +2/32
+     * daje najmniejszy średni błąd. */
+    if (tgl_cfg.lodfix && t->mip)
+        bias += t->mip == 1 ? 3.0f / 32 : 2.0f / 32;
     bias = bias < -16.0f ? -16.0f : bias > 15.9f ? 15.9f : bias;
     t->bias = (DWORD)IROUND(bias * 32.0f) & 0x3FFu;
     h->tobj[u] = obj;
