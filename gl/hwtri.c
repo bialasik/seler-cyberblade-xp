@@ -11,16 +11,22 @@
  * MODULATE, DECAL i ADD, mieszanie i test alfa. Blok rejestrów tekstur idzie w całości
  * w kolejności oryginału, gdy się zmieni.
  *
- * Czego układ jeszcze nie robi (mgła, szablon, logika, maska koloru, GL_BLEND i COMBINE,
- * tekstury rzutowe, tryby wypełnienia, wygładzanie, wzorki, oświetlenie dwustronne, nożyczki
- * mniejsze od bufora), rysuje swrast do tych samych buforów w pamięci karty: cały stan
- * przełącza się wtedy na swrast_setup. Linie i punkty przy stanie sprzętowym rysuje swrast
- * od razu (po opróżnieniu listy). Przed każdym dostępem swrast do buforów (SpanRenderStart)
- * lista idzie do układu, a CPU czeka na koniec pracy układu.
+ * Funkcje znane z ICD Tridenta 6077 (docs/07): nożyczki jako prostokąt obcinania układu,
+ * maska koloru (0x2C94), mgła z wierzchołka i kolor zwierciadlany (słowo specular), szablon
+ * przy buforze 24+8. Linie, punkty i glPolygonMode LINE/POINT rysujemy czworokątami w tej
+ * samej liście (szeroka linia i punkt GL), bez kodu prymitywu linii układu. Clear koloru
+ * z maską, Z 24 bit i szablonu to czworokąt 3D.
+ *
+ * Czego układ jeszcze nie robi (logika, GL_BLEND i COMBINE, tekstury rzutowe, wygładzanie,
+ * wzorki, oświetlenie dwustronne, szablon dwustronny), rysuje swrast do tych samych buforów
+ * w pamięci karty: cały stan przełącza się wtedy na swrast_setup. Linie z wzorkiem albo
+ * wygładzaniem i punkty z tłumieniem rysuje swrast od razu (po opróżnieniu listy). Przed
+ * każdym dostępem swrast do buforów (SpanRenderStart) lista idzie do układu, a CPU czeka na
+ * koniec pracy układu.
  *
  * Kulling i przesunięcie Z (glPolygonOffset) liczy CPU przy kopiowaniu trójkąta, cieniowanie
  * płaskie to kolor ostatniego wierzchołka wpisany we wszystkie trzy (komenda zawsze Gouraud).
- * Clear koloru i Z16 to wypełnienia przez Blt naszego HAL-a.
+ * Clear koloru i Z16 to wypełnienia silnikiem 2D w liście.
  *
  * Kod własny.
  */
@@ -46,6 +52,7 @@
 #define FMT_Z       0x8000u
 #define FMT_RHW     0x4000u
 #define FMT_COLOR   0x2000u
+#define FMT_SPEC    0x1000u                 /* kolor zwierciadlany, alfa = współczynnik mgły */
 #define FMT_TEX0    0x0C00u
 #define FMT_TEX1    0x0300u
 #define FMT_TRIS    0x0020u
@@ -62,13 +69,15 @@
 #define CMD_FAN     0x00003800u
 #define CMD_QUAD2   0x00004600u
 
-/* Rejestry stanu w kolejności wysyłania (jak oryginał: 0x2C2C przed buforem Z). */
+/* Rejestry stanu w kolejności wysyłania (jak oryginał: 0x2C2C przed buforem Z). Mgła i szablon
+ * (od S2C08) idą dopiero od pierwszego użycia w kontekście (h->opt): Quake 3 ich nie używa. */
 enum { S2C00, S2C04, S2C2C, S2C24, S2C28, S2C30, S2C34, S2C38, S2C3C, S2C50, S2C54, S2C80,
-       S2C84, S2C94, NSTATE };
+       S2C84, S2C94, NBASE, S2C08 = NBASE, S2C0C, S2C60, S2C64, S2C68, S2C6C, S2C70, NSTATE };
 static const WORD st_reg[NSTATE] = {
     0x2C00, 0x2C04, 0x2C2C, 0x2C24, 0x2C28, 0x2C30, 0x2C34, 0x2C38, 0x2C3C, 0x2C50, 0x2C54,
-    0x2C80, 0x2C84, 0x2C94,
+    0x2C80, 0x2C84, 0x2C94, 0x2C08, 0x2C0C, 0x2C60, 0x2C64, 0x2C68, 0x2C6C, 0x2C70,
 };
+#define C00_STENCIL 0x00000100u             /* 0x2C00 bit 8: test szablonu */
 
 #define NSLOT       10                      /* gniazda poziomów tekstur (pewne 0-9, docs/08) */
 #define TB_MAX      96                      /* zapisów w bloku tekstur */
@@ -76,6 +85,8 @@ static const WORD st_reg[NSTATE] = {
 #define EN_BASE     0x028401C0u             /* 0x2C04: bity 6, 7, 8 (perspektywa), 18, 23, 25 */
 #define EN_DITHER   0x00000001u
 #define EN_BLEND    0x00000002u
+#define EN_FOG      0x00000004u
+#define EN_SPEC     0x00000008u
 #define EN_TEX1     0x00000200u
 #define EN_TEX0     0x00000400u
 #define EN_ATEST    0x00008000u
@@ -104,11 +115,8 @@ static const WORD st_reg[NSTATE] = {
 #define F_ALPHA     0x00080u
 #define F_BLEND     0x00100u
 #define F_LOGIC     0x00200u
-#define F_MASK      0x00400u
 #define F_POLY      0x00800u                /* wzorek, wygładzanie, tryb inny niż wypełnienie */
 #define F_TWOSIDE   0x01000u
-#define F_SCISSOR   0x02000u
-#define F_SPEC      0x04000u
 #define F_PROG      0x08000u
 #define F_BUFMASK   (F_OFF | F_HW | F_BUF)
 
@@ -147,6 +155,13 @@ struct hwtri {
     DWORD aop0;                     /* operacja alfa jednostki 0 */
     int acut;                       /* alphacut: trójkąty z alfą wierzchołków <= progu pomijane */
     DWORD ac_dropped;
+    int opt;                        /* wysyłać rejestry mgły i szablonu (od S2C08) */
+    int spec;                       /* wierzchołek ma słowo koloru zwierciadlanego i mgły */
+    int tex0;                       /* indeks u0 w wierzchołku */
+    int scis_empty;                 /* nożyczki puste: nic nie rysować */
+    int unfilled;                   /* glPolygonMode inny niż GL_FILL */
+    int hwlines, hwpoints;          /* linie i punkty jako czworokąty w liście */
+    DWORD lines, points, qclears;
 };
 
 static inline struct hwtri *H_(GLcontext *ctx)
@@ -181,6 +196,8 @@ static void eval_buffers(struct hwtri *h)
         else
             return;
     }
+    if (fb->Width > 2047 || fb->Height > 2047)    /* pola prostokąta obcinania mają 11 bitów */
+        return;
     h->crb = c;
     h->zrb = z;
     h->W = fb->Width;
@@ -193,6 +210,22 @@ static void eval_buffers(struct hwtri *h)
     if (z) {
         h->regs[S2C24] = zoff;
         h->regs[S2C28] = (zpitch & 0x1FFF) | 0x2000u | h->zfmt << 16;
+    }
+    /* Nożyczki: prostokąt obcinania układu (0x2C80 = dół | góra << 16, 0x2C84 = prawa | lewa
+     * << 16, prawa i dół poza prostokątem; tak ustawia go ICD Tridenta 6077 dla prostokątów
+     * okna). Obejmuje też linie i punkty szersze niż 1 px. */
+    h->scis_empty = 0;
+    if (ctx->Scissor.Enabled) {
+        GLint x0 = MAX2(ctx->Scissor.X, 0);
+        GLint x1 = MIN2(ctx->Scissor.X + ctx->Scissor.Width, (GLint)h->W);
+        GLint y0 = MAX2(ctx->Scissor.Y, 0);
+        GLint y1 = MIN2(ctx->Scissor.Y + ctx->Scissor.Height, (GLint)h->H);
+        if (x0 >= x1 || y0 >= y1) {
+            h->scis_empty = 1;
+        } else {
+            h->regs[S2C80] = 0x8000u | (DWORD)(h->H - y0) | (DWORD)(h->H - y1) << 16;
+            h->regs[S2C84] = 0x20000000u | (DWORD)x1 | (DWORD)x0 << 16;
+        }
     }
 }
 
@@ -210,34 +243,25 @@ static GLuint eval_reasons(struct hwtri *h)
         r |= F_BUF;
     if (ctx->RenderMode != GL_RENDER)
         r |= F_MODE;
-    if (ctx->Fog.Enabled)
+    /* Mgła: współczynnik na wierzchołek z tnl (pixel fog wyłączone w swctx.c), w układzie
+     * jako alfa koloru zwierciadlanego (tryb 0x10). */
+    if (ctx->Fog.Enabled && !TNL_CONTEXT(ctx)->_DoVertexFog)
         r |= F_FOG;
-    if (ctx->Stencil._Enabled)
+    /* Szablon: tylko bufor 24+8, jedna strona. */
+    if (ctx->Stencil._Enabled && (!h->zrb || h->zfmt != 3 || ctx->Stencil._TestTwoSide))
         r |= F_STENCIL;
     if (ctx->Color._LogicOpEnabled)
         r |= F_LOGIC;
-    if (!ctx->Color.ColorMask[0][0] || !ctx->Color.ColorMask[0][1] || !ctx->Color.ColorMask[0][2])
-        r |= F_MASK;
-    if (ctx->Polygon.StippleFlag || ctx->Polygon.SmoothFlag || ctx->Polygon.FrontMode != GL_FILL
-        || ctx->Polygon.BackMode != GL_FILL)
+    /* Wzorek i wygładzanie wielokątów: swrast. Tryby LINE i POINT rysujemy liniami i punktami
+     * w liście, poza przesunięciem Z dla linii i punktów. */
+    if (ctx->Polygon.StippleFlag || ctx->Polygon.SmoothFlag)
+        r |= F_POLY;
+    if ((ctx->Polygon.FrontMode != GL_FILL || ctx->Polygon.BackMode != GL_FILL)
+        && (ctx->Polygon.OffsetLine || ctx->Polygon.OffsetPoint))
         r |= F_POLY;
     if (ctx->Light.Enabled && ctx->Light.Model.TwoSide)
         r |= F_TWOSIDE;
-    /* Nożyczki: trójkąty, linie i punkty 1 px tnl obcina do okienka widoku, więc nożyczki
-     * obejmujące okienko (w granicach bufora) nic nie zmieniają (Quake 3: widoki w HUD-zie). */
-    if (ctx->Scissor.Enabled && fb) {
-        const struct gl_viewport_attrib *v = &ctx->Viewport;
-        GLint x0 = MAX2(v->X, 0), y0 = MAX2(v->Y, 0);
-        GLint x1 = MIN2(v->X + v->Width, (GLint)fb->Width);
-        GLint y1 = MIN2(v->Y + v->Height, (GLint)fb->Height);
-        if (ctx->Scissor.X > x0 || ctx->Scissor.Y > y0
-            || ctx->Scissor.X + ctx->Scissor.Width < x1
-            || ctx->Scissor.Y + ctx->Scissor.Height < y1
-            || ctx->Point.Size > 1.0f || ctx->Line.Width > 1.0f)
-            r |= F_SCISSOR;
-    }
-    if (ctx->_TriangleCaps & DD_SEPARATE_SPECULAR)
-        r |= F_SPEC;
+    (void)fb;
     if (ctx->FragmentProgram._Enabled || ctx->ATIFragmentShader._Enabled || ctx->Depth.BoundsTest)
         r |= F_PROG;
     return r;
@@ -533,11 +557,35 @@ static GLuint eval_tex(struct hwtri *h)
     return 0;
 }
 
+/* Operacja szablonu GL na kod układu (docs/08). */
+static DWORD stencil_op(GLenum op)
+{
+    switch (op) {
+    case GL_ZERO:           return 1;
+    case GL_REPLACE:        return 2;
+    case GL_INCR:           return 3;
+    case GL_DECR:           return 4;
+    case GL_INVERT:         return 5;
+    case GL_INCR_WRAP_EXT:  return 6;
+    case GL_DECR_WRAP_EXT:  return 7;
+    default:                return 0;   /* GL_KEEP */
+    }
+}
+
+/* Maska zapisu koloru (0x2C94): bity jak w ARGB 8888 niezależnie od formatu celu (zmierzone
+ * na celu 565 w GLBENCH x: maska 0xF800 zapisała zielony, nie czerwony). Alfy cel 565 nie ma. */
+static DWORD color_mask(const GLubyte *m)
+{
+    return 0xFF000000u | (m[0] ? 0x00FF0000u : 0) | (m[1] ? 0x0000FF00u : 0)
+           | (m[2] ? 0x000000FFu : 0);
+}
+
 static void eval_regs(struct hwtri *h)
 {
     GLcontext *ctx = h->ctx;
-    DWORD en = EN_BASE;
+    DWORD en = EN_BASE, c00 = 0x10;
     int ztest = ctx->Depth.Test && h->zrb;
+    int stencil = ctx->Stencil._Enabled;
 
     if (tgl_cfg.dither && ctx->Color.DitherFlag)
         en |= EN_DITHER;
@@ -561,7 +609,7 @@ static void eval_regs(struct hwtri *h)
          * pominąć zapisu głębokości ani zmieniać testu alfa aplikacji.
          * Dithering może zmienić kolor nawet dla alfa=0 (GLBENCH 116/117).
          * Szablon i równania inne niż ADD wykluczają tę ścieżkę wcześniej. */
-        if (tgl_cfg.alphazero && !(en & (EN_ZWRITE | EN_ATEST | EN_DITHER))
+        if (tgl_cfg.alphazero && !(en & (EN_ZWRITE | EN_ATEST | EN_DITHER)) && !stencil
             && ctx->Color.BlendSrcRGB == GL_SRC_ALPHA
             && (ctx->Color.BlendDstRGB == GL_ONE_MINUS_SRC_ALPHA
                 || ctx->Color.BlendDstRGB == GL_ONE)) {
@@ -584,12 +632,42 @@ static void eval_regs(struct hwtri *h)
         en |= EN_TEX0;
     if (h->units == 2)
         en |= EN_TEX1;
-    h->regs[S2C00] = 0x10;
+    if (ctx->Fog.Enabled) {
+        GLubyte c[3];
+        CLAMPED_FLOAT_TO_UBYTE(c[0], ctx->Fog.Color[0]);
+        CLAMPED_FLOAT_TO_UBYTE(c[1], ctx->Fog.Color[1]);
+        CLAMPED_FLOAT_TO_UBYTE(c[2], ctx->Fog.Color[2]);
+        en |= EN_FOG;
+        h->regs[S2C08] = 0x10;              /* mgła z wierzchołka */
+        h->regs[S2C0C] = (DWORD)c[0] << 16 | (DWORD)c[1] << 8 | c[2];
+        h->opt = 1;
+    }
+    if (ctx->_TriangleCaps & DD_SEPARATE_SPECULAR)
+        en |= EN_SPEC;
+    if (stencil) {
+        GLint ref = CLAMP(ctx->Stencil.Ref[0], 0, 255);
+        c00 |= C00_STENCIL;
+        h->regs[S2C60] = ctx->Stencil.WriteMask[0] & 0xFF;
+        h->regs[S2C64] = ctx->Stencil.ValueMask[0] & 0xFF;
+        h->regs[S2C68] = (DWORD)ref;
+        h->regs[S2C6C] = h->regs[S2C24];
+        /* Bity 0-15: pitch bufora szablonu (w G1 0x400 przy buforze 256 × 4 bajty). */
+        h->regs[S2C70] = (DWORD)(ctx->Stencil.Function[0] - GL_NEVER) << 25
+                       | stencil_op(ctx->Stencil.FailFunc[0]) << 22
+                       | stencil_op(ctx->Stencil.ZFailFunc[0]) << 19
+                       | stencil_op(ctx->Stencil.ZPassFunc[0]) << 16
+                       | (h->regs[S2C28] & 0x1FFF);
+        h->opt = 1;
+    }
+    h->regs[S2C00] = c00;
     h->regs[S2C04] = en;
     h->regs[S2C2C] = 0x70000000u;
     h->regs[S2C30] = 0;
     h->regs[S2C38] = 0;
-    h->regs[S2C94] = 0xFFFFFFFFu;
+    h->regs[S2C94] = color_mask(ctx->Color.ColorMask[0]);
+    h->unfilled = ctx->Polygon.FrontMode != GL_FILL || ctx->Polygon.BackMode != GL_FILL;
+    h->hwlines = !ctx->Line.SmoothFlag && !ctx->Line.StippleFlag;
+    h->hwpoints = !ctx->Point.SmoothFlag && !ctx->Point._Attenuated && !ctx->Point.PointSprite;
 }
 
 /* x' = x - 0,5 i y' = H - y - 0,5: środki pikseli D3D w liczbach całkowitych, wiersz 0 u góry. */
@@ -615,9 +693,9 @@ static void emit_state(struct hwtri *h)
 {
     int full = tgl_list.fresh || tgl_list.owner != h;
     DWORD *p = tgl_list.p;
-    int i;
+    int i, n = h->opt ? NSTATE : NBASE;
 
-    for (i = 0; i < NSTATE; i++)
+    for (i = 0; i < n; i++)
         if (full || h->sent[i] != h->regs[i]) {
             *p++ = REG(st_reg[i]);
             *p++ = h->regs[i];
@@ -708,56 +786,251 @@ static void to_sw(struct hwtri *h, const GLfloat *v, SWvertex *d)
     d->attrib[FRAG_ATTRIB_COL0][3] = c[3] * (1.0f / 255);
     d->attrib[FRAG_ATTRIB_TEX0][3] = 1.0f;
     d->attrib[FRAG_ATTRIB_TEX1][3] = 1.0f;
+    if (h->spec) {
+        const GLubyte *s = (const GLubyte *)&v[5];
+        d->attrib[FRAG_ATTRIB_COL1][0] = s[2] * (1.0f / 255);
+        d->attrib[FRAG_ATTRIB_COL1][1] = s[1] * (1.0f / 255);
+        d->attrib[FRAG_ATTRIB_COL1][2] = s[0] * (1.0f / 255);
+        d->attrib[FRAG_ATTRIB_FOGC][0] = s[3] * (1.0f / 255);   /* współczynnik mgły */
+    }
     if (h->units >= 1) {
-        d->attrib[FRAG_ATTRIB_TEX0][0] = v[5];
-        d->attrib[FRAG_ATTRIB_TEX0][1] = v[6];
+        d->attrib[FRAG_ATTRIB_TEX0][0] = v[h->tex0];
+        d->attrib[FRAG_ATTRIB_TEX0][1] = v[h->tex0 + 1];
     }
     if (h->units == 2) {
-        d->attrib[FRAG_ATTRIB_TEX1][0] = v[7];
-        d->attrib[FRAG_ATTRIB_TEX1][1] = v[8];
+        d->attrib[FRAG_ATTRIB_TEX1][0] = v[h->tex0 + 2];
+        d->attrib[FRAG_ATTRIB_TEX1][1] = v[h->tex0 + 3];
     }
     d->pointSize = h->ctx->Point.Size;
+}
+
+/* Linia i punkt przez swrast (wzorek, wygładzanie, punkty z tłumieniem i sprite'y). */
+static void sw_line(struct hwtri *h, const GLfloat *v0, const GLfloat *v1)
+{
+    SWvertex a, b;
+
+    sw_begin(h);
+    to_sw(h, v0, &a);
+    to_sw(h, v1, &b);
+    _swrast_Line(h->ctx, &a, &b);
+    h->swprims++;
+}
+
+static void sw_point(struct hwtri *h, const GLfloat *v)
+{
+    SWvertex s;
+
+    sw_begin(h);
+    to_sw(h, v, &s);
+    _swrast_Point(h->ctx, &s);
+    h->swprims++;
+}
+
+/* Format ma od 5 do 10 słów. Przy długości zmiennej GCC generuje rep movsb także dla
+ * krótkich kopii do AGP na Pentium III, więc każda długość ma stały rozmiar kopii. */
+static inline void put_vertex(DWORD *dst, const GLfloat *v, int words)
+{
+    memcpy(dst, v, 5 * sizeof *dst);
+    switch (words) {
+    case 6:  memcpy(dst + 5, v + 5, 1 * sizeof *dst); break;
+    case 7:  memcpy(dst + 5, v + 5, 2 * sizeof *dst); break;
+    case 8:  memcpy(dst + 5, v + 5, 3 * sizeof *dst); break;
+    case 9:  memcpy(dst + 5, v + 5, 4 * sizeof *dst); break;
+    case 10: memcpy(dst + 5, v + 5, 5 * sizeof *dst); break;
+    }
+}
+
+/* ------------------------------------------------------------- linie, punkty, tryby wielokątów */
+
+/* Czworokąt (a, b, c, d): trójkąt (a, b, c) i (a, c, d) z jednym nowym wierzchołkiem. */
+static void emit_quad(struct hwtri *h, GLfloat q[4][10])
+{
+    int vw = h->vw;
+    DWORD *p = reserve(h, 2 + 4 * vw);
+
+    p[0] = h->cmd;
+    put_vertex(p + 1, q[0], vw);
+    put_vertex(p + 1 + vw, q[1], vw);
+    put_vertex(p + 1 + 2 * vw, q[2], vw);
+    p += 1 + 3 * vw;
+    p[0] = (h->cmd & ~CMD_SLOTS) | CMD_FAN;
+    put_vertex(p + 1, q[3], vw);
+    tgl_list.p = p + 1 + vw;
+    h->sv_p = NULL;
+}
+
+/*
+ * Linia jako równoległobok: odcinek przesunięty o ±szerokość/2 wzdłuż krótszej osi, czyli
+ * szeroka linia GL bez wygładzania. Przy szerokości 1 daje jeden piksel w każdej kolumnie
+ * (wierszu) dłuższej osi; od reguły GL dla linii 1 px może się różnić najwyżej pikselem
+ * końcowym. Bez czekania na układ i bez swrast (dawniej każda partia linii opróżniała listę).
+ * flat: kolor wierzchołka wiodącego przy cieniowaniu płaskim.
+ */
+static void line_emit(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const GLfloat *flat)
+{
+    GLcontext *ctx = h->ctx;
+    GLfloat q[4][10];
+    GLfloat w = (GLfloat)(int)(ctx->Line.Width + 0.5f), ox = 0, oy = 0, bx = 0, by = 0;
+    size_t n = h->vw * sizeof(GLfloat);
+    int i;
+
+    if (w < 1)
+        w = 1;
+    if (w > ctx->Const.MaxLineWidth)
+        w = ctx->Const.MaxLineWidth;
+    /* Linia dokładnie na granicy pikseli (współrzędne całkowite w oknie) trafia w krawędź
+     * czworokąta i wybór wiersza albo kolumny zależałby od szumu zaokrągleń. Przesunięcie
+     * o 1/16 piksela wzdłuż krótszej osi rozstrzyga to jak zaokrąglenie połówki w górę w GL:
+     * kolumna w prawo (jak swrast), wiersz w górę okna (w y w dół: mniejsze y). */
+    if (FABSF(v1[0] - v0[0]) >= FABSF(v1[1] - v0[1])) {
+        oy = w * 0.5f;
+        by = -1.0f / 16;
+    } else {
+        ox = w * 0.5f;
+        bx = 1.0f / 16;
+    }
+    memcpy(q[0], v0, n);
+    memcpy(q[1], v0, n);
+    memcpy(q[2], v1, n);
+    memcpy(q[3], v1, n);
+    q[0][0] = v0[0] + bx + ox; q[0][1] = v0[1] + by + oy;
+    q[1][0] = v0[0] + bx - ox; q[1][1] = v0[1] + by - oy;
+    q[2][0] = v1[0] + bx - ox; q[2][1] = v1[1] + by - oy;
+    q[3][0] = v1[0] + bx + ox; q[3][1] = v1[1] + by + oy;
+    if (flat)
+        for (i = 0; i < 4; i++)
+            memcpy(&q[i][4], &flat[4], sizeof(GLfloat));
+    emit_quad(h, q);
+    h->lines++;
+}
+
+/*
+ * Punkt jako kwadrat o boku round(rozmiar). Środek jak w GL: przy boku nieparzystym w środku
+ * piksela, przy parzystym na rogu. Współrzędne sprzętowe: x' = x - 0,5, y' = H - y - 0,5.
+ */
+static void point_emit(struct hwtri *h, const GLfloat *v)
+{
+    GLcontext *ctx = h->ctx;
+    GLfloat q[4][10];
+    GLfloat sz = (GLfloat)(int)(ctx->Point.Size + 0.5f), cx, cy, r;
+    size_t n = h->vw * sizeof(GLfloat);
+    int i;
+
+    if (sz < 1)
+        sz = 1;
+    if (sz > ctx->Const.MaxPointSize)
+        sz = ctx->Const.MaxPointSize;
+    if ((int)sz & 1) {
+        cx = FLOORF(v[0] + 0.5f);
+        cy = CEILF(v[1] + 0.5f) - 1.0f;
+    } else {
+        cx = FLOORF(v[0] + 1.0f) - 0.5f;
+        cy = CEILF(v[1]) - 0.5f;
+    }
+    r = sz * 0.5f;
+    for (i = 0; i < 4; i++)
+        memcpy(q[i], v, n);
+    q[0][0] = cx - r; q[0][1] = cy - r;
+    q[1][0] = cx + r; q[1][1] = cy - r;
+    q[2][0] = cx + r; q[2][1] = cy + r;
+    q[3][0] = cx - r; q[3][1] = cy + r;
+    emit_quad(h, q);
+    h->points++;
 }
 
 static void hw_points(GLcontext *ctx, GLuint first, GLuint last)
 {
     struct hwtri *h = H_(ctx);
     struct vertex_buffer *VB = &TNL_CONTEXT(ctx)->vb;
-    SWvertex s;
     GLuint i;
 
-    sw_begin(h);
+    if (h->scis_empty)
+        return;
+    if (h->hwpoints)
+        sw_end(h);
     for (i = first; i < last; i++) {
         GLuint e = VB->Elts ? VB->Elts[i] : i;
         if (VB->ClipMask[e])
             continue;
-        to_sw(h, vert(ctx, e), &s);
-        _swrast_Point(ctx, &s);
-        h->swprims++;
+        if (h->hwpoints)
+            point_emit(h, vert(ctx, e));
+        else
+            sw_point(h, vert(ctx, e));
     }
 }
 
 static void hw_line(GLcontext *ctx, GLuint e0, GLuint e1)
 {
     struct hwtri *h = H_(ctx);
-    SWvertex a, b;
+    const GLfloat *v1 = vert(ctx, e1);
 
-    sw_begin(h);
-    to_sw(h, vert(ctx, e0), &a);
-    to_sw(h, vert(ctx, e1), &b);
-    _swrast_Line(ctx, &a, &b);
-    h->swprims++;
+    if (h->scis_empty)
+        return;
+    if (!h->hwlines) {
+        sw_line(h, vert(ctx, e0), v1);
+        return;
+    }
+    sw_end(h);
+    line_emit(h, vert(ctx, e0), v1, ctx->Light.ShadeModel == GL_FLAT ? v1 : NULL);
 }
 
-/* Format ma 5, 7 albo 9 słów. Przy długości zmiennej GCC generuje
- * rep movsb także dla krótkich kopii do AGP na Pentium III. */
-static inline void put_vertex(DWORD *dst, const GLfloat *v, int words)
+static int culled(GLcontext *ctx, GLfloat cc)
 {
-    memcpy(dst, v, 5 * sizeof *dst);
-    if (words >= 7)
-        memcpy(dst + 5, v + 5, 2 * sizeof *dst);
-    if (words == 9)
-        memcpy(dst + 7, v + 7, 2 * sizeof *dst);
+    GLboolean front = (cc < 0) == (ctx->Polygon.FrontFace == GL_CCW);
+    GLenum m = ctx->Polygon.CullFaceMode;
+
+    return ctx->Polygon.CullFlag
+           && (m == GL_FRONT_AND_BACK || (m == GL_BACK && !front) || (m == GL_FRONT && front));
+}
+
+static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2);
+
+static void tri_filled(struct hwtri *h, GLuint e0, GLuint e1, GLuint e2)
+{
+    int u = h->unfilled;
+
+    h->unfilled = 0;
+    hw_tri(h->ctx, e0, e1, e2);
+    h->unfilled = u;
+}
+
+/* glPolygonMode LINE i POINT: krawędzie i wierzchołki z flagą krawędzi (tnl ustawia flagi
+ * dla krawędzi wewnętrznych pasków, wachlarzy i wielokątów). Wielokąt to trójkąt albo
+ * czworokąt, kolor płaski z ostatniego wierzchołka. */
+static void unfilled(struct hwtri *h, const GLuint *e, int n, GLfloat cc)
+{
+    GLcontext *ctx = h->ctx;
+    struct vertex_buffer *VB = &TNL_CONTEXT(ctx)->vb;
+    GLboolean front = (cc < 0) == (ctx->Polygon.FrontFace == GL_CCW);
+    GLenum mode = front ? ctx->Polygon.FrontMode : ctx->Polygon.BackMode;
+    const GLfloat *flat = ctx->Light.ShadeModel == GL_FLAT ? vert(ctx, e[n - 1]) : NULL;
+    int i;
+
+    if (mode == GL_FILL) {
+        if (n == 3) {
+            tri_filled(h, e[0], e[1], e[2]);
+        } else {
+            tri_filled(h, e[0], e[1], e[3]);
+            tri_filled(h, e[1], e[2], e[3]);
+        }
+        return;
+    }
+    if ((mode == GL_LINE && h->hwlines) || (mode == GL_POINT && h->hwpoints))
+        sw_end(h);
+    for (i = 0; i < n; i++) {
+        if (!VB->EdgeFlag[e[i]])
+            continue;
+        if (mode == GL_POINT) {
+            if (h->hwpoints)
+                point_emit(h, vert(ctx, e[i]));
+            else
+                sw_point(h, vert(ctx, e[i]));
+        } else if (h->hwlines) {
+            line_emit(h, vert(ctx, e[i]), vert(ctx, e[(i + 1) % n]), flat);
+        } else {
+            sw_line(h, vert(ctx, e[i]), vert(ctx, e[(i + 1) % n]));
+        }
+    }
 }
 
 /*
@@ -777,8 +1050,11 @@ static int sqclip_ok(struct hwtri *h)
     struct gl_texture_image *img;
     DWORD en = h->regs[S2C04];
 
-    if (!tgl_cfg.sqclip || h->units != 1 || !obj || !(en & EN_BLEND)
-        || (en & (EN_ZWRITE | EN_DITHER)) || ctx->Light.ShadeModel == GL_FLAT
+    /* Fragment poza kwadratem nie zmienia celu tylko bez mgły, koloru zwierciadlanego
+     * i szablonu (szablon zmienia się także dla fragmentów bez wpływu na kolor). */
+    if (!tgl_cfg.sqclip || h->units != 1 || !obj || !(en & EN_BLEND) || h->spec
+        || (h->regs[S2C00] & C00_STENCIL)
+        || (en & (EN_ZWRITE | EN_DITHER | EN_FOG | EN_SPEC)) || ctx->Light.ShadeModel == GL_FLAT
         || ctx->Polygon.OffsetFill || ctx->Color.BlendDstRGB != GL_ONE)
         return 0;
     if (ctx->Color.BlendSrcRGB != GL_ONE && ctx->Color.BlendSrcRGB != GL_DST_COLOR
@@ -906,20 +1182,24 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
     DWORD *p;
     int vw;
 
-    if (ctx->Polygon.CullFlag) {
-        GLboolean front = (cc < 0) == (ctx->Polygon.FrontFace == GL_CCW);
-        GLenum m = ctx->Polygon.CullFaceMode;
-        if (m == GL_FRONT_AND_BACK || (m == GL_BACK && !front) || (m == GL_FRONT && front)) {
-            h->culled++;
-            return;
-        }
+    if (culled(ctx, cc)) {
+        h->culled++;
+        return;
+    }
+    if (h->scis_empty)
+        return;
+    if (h->unfilled) {
+        GLuint e[3];
+        e[0] = e0; e[1] = e1; e[2] = e2;
+        unfilled(h, e, 3, cc);
+        return;
     }
     if (tgl_cfg.coverage) {
         struct gl_texture_object *obj = h->tobj[0];
         struct gl_texture_image *img = obj ? obj->Image[0][obj->BaseLevel] : NULL;
         int blend = ctx->Color.BlendEnabled & 1;
         int group = blend ? (ctx->Color.BlendDstRGB == GL_ONE ? 2 : 3) : (h->units == 2);
-        if (h->corners && FABSF(cc) >= 8192 && blend && !ctx->Color.AlphaEnabled
+        if (h->corners && !h->spec && FABSF(cc) >= 8192 && blend && !ctx->Color.AlphaEnabled
             && (h->regs[S2C04] & EN_ATEST) && !ctx->Polygon.OffsetFill)
             coverage_corners(FABSF(cc) * 0.5f, corners_estimate(h->corners, v0, v1, v2, cc));
         coverage_tri(group, obj ? obj->Name : 0,
@@ -1001,24 +1281,55 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
 
 static void hw_quad(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2, GLuint e3)
 {
+    struct hwtri *h = H_(ctx);
+
+    if (h->unfilled) {
+        const GLfloat *v0 = vert(ctx, e0), *v1 = vert(ctx, e1);
+        const GLfloat *v2 = vert(ctx, e2), *v3 = vert(ctx, e3);
+        GLfloat cc = (v2[0] - v0[0]) * (v3[1] - v1[1]) - (v2[1] - v0[1]) * (v3[0] - v1[0]);
+        GLuint e[4];
+        if (culled(ctx, cc)) {
+            h->culled++;
+            return;
+        }
+        if (h->scis_empty)
+            return;
+        e[0] = e0; e[1] = e1; e[2] = e2; e[3] = e3;
+        unfilled(h, e, 4, cc);
+        return;
+    }
     hw_tri(ctx, e0, e1, e3);
     hw_tri(ctx, e1, e2, e3);
 }
 
 static void hw_install_attrs(struct hwtri *h)
 {
-    static const struct tnl_attr_map map[] = {
-        { _TNL_ATTRIB_POS,    EMIT_4F_VIEWPORT, 0 },
-        { _TNL_ATTRIB_COLOR0, EMIT_4UB_4F_BGRA, 0 },
-        { _TNL_ATTRIB_TEX0,   EMIT_2F, 0 },
-        { _TNL_ATTRIB_TEX1,   EMIT_2F, 0 },
-    };
     GLcontext *ctx = h->ctx;
     TNLcontext *tnl = TNL_CONTEXT(ctx);
-    DWORD fmt;
-    GLuint i;
+    struct tnl_attr_map map[6];
+    DWORD fmt, en = h->regs[S2C04];
+    GLuint i, n = 0;
 
-    _tnl_install_attrs(ctx, map, 2 + h->units, h->vp, 0);
+    /* x, y, z, rhw, kolor BGRA, [zwierciadlany BGR + mgła], u0, v0, u1, v1 (docs/08) */
+    map[n].attrib = _TNL_ATTRIB_POS;    map[n].format = EMIT_4F_VIEWPORT; map[n++].offset = 0;
+    map[n].attrib = _TNL_ATTRIB_COLOR0; map[n].format = EMIT_4UB_4F_BGRA; map[n++].offset = 0;
+    h->spec = (en & (EN_FOG | EN_SPEC)) != 0;
+    if (h->spec) {
+        if (en & EN_SPEC) {
+            map[n].attrib = _TNL_ATTRIB_COLOR1; map[n].format = EMIT_3UB_3F_BGR; map[n++].offset = 0;
+        } else {
+            map[n].attrib = 0; map[n].format = EMIT_PAD; map[n++].offset = 3;
+        }
+        if (en & EN_FOG) {
+            map[n].attrib = _TNL_ATTRIB_FOG; map[n].format = EMIT_1UB_1F; map[n++].offset = 0;
+        } else {
+            map[n].attrib = 0; map[n].format = EMIT_PAD; map[n++].offset = 1;
+        }
+    }
+    for (i = 0; i < (GLuint)h->units; i++) {
+        map[n].attrib = _TNL_ATTRIB_TEX0 + i; map[n].format = EMIT_2F; map[n++].offset = 0;
+    }
+    _tnl_install_attrs(ctx, map, n, h->vp, 0);
     /* _tnl_install_attrs nie zmienia wskaźnika przekształcenia, gdy układ się nie zmienił
      * (swrast_setup ma xyzw w tym samym miejscu), więc ustawiamy go zawsze. */
     for (i = 0; i < tnl->clipspace.attr_count; i++)
@@ -1026,6 +1337,11 @@ static void hw_install_attrs(struct hwtri *h)
     fmt = FMT_BASE | FMT_Z | FMT_RHW | FMT_COLOR | FMT_TRIS;
     h->cmd = CMD_TRI;
     h->vw = 5;
+    if (h->spec) {
+        fmt |= FMT_SPEC;
+        h->vw++;
+    }
+    h->tex0 = h->vw;
     if (h->units >= 1) {
         fmt |= FMT_TEX0;
         h->vw += 2;
@@ -1132,6 +1448,8 @@ void hwtri_destroy(struct hwtri *h)
             " Clear przez układ %lu, przez swrast %lu, bloków tekstur %lu, z jednym nowym"
             " wierzchołkiem %lu", h->tris, h->culled,
             h->swprims, h->switches, h->clears, h->swclears, h->texblocks, h->reused);
+    tgl_log("hwtri: linii %lu, punktów %lu (czworokąty w liście), Clear czworokątem %lu",
+            h->lines, h->points, h->qclears);
     if (tgl_cfg.alphacut)
         tgl_log("hwtri: alphacut %d: pominiętych trójkątów %lu", tgl_cfg.alphacut, h->ac_dropped);
     if (tgl_cfg.sqclip)
@@ -1231,11 +1549,87 @@ static int hw_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD
     return tgl_vrb_fill(rb, x, y, w, h, v);
 }
 
+/*
+ * Clear czworokątem silnika 3D: bufor 24+8 (Z i szablon; wypełnienie 2D zna tylko 16 bit)
+ * i kolor z maską. Rejestry na czas Clear idą jako różnice względem wysłanych, potem
+ * emit_state odtwarza stan rysowania (h->dirty). Z zawsze przechodzi, szablon: ALWAYS
+ * i REPLACE wartością Clear z maską zapisu, kolor przez maskę 0x2C94 (0 = bez zapisu).
+ */
+static int quad_clear(struct hwtri *h, int x, int y, int w, int hh, int color, int depth,
+                      int stencil)
+{
+    GLcontext *ctx = h->ctx;
+    DWORD r[NSTATE], en = EN_BASE, c00 = 0x10, fmt, *p;
+    GLfloat q[4][10], x0 = x - 0.5f, x1 = x + w - 0.5f, y0 = y - 0.5f, y1 = y + hh - 0.5f;
+    GLfloat z = depth ? (GLfloat)ctx->Depth.Clear : 0.0f;
+    GLubyte c[4];
+    int i, n;
+
+    if (!tgl_list.ok || !h->crb || (!color && !depth && !stencil))
+        return 0;
+    memcpy(r, h->regs, sizeof r);
+    r[S2C94] = color ? color_mask(ctx->Color.ColorMask[0]) : 0;
+    if (depth) {
+        en |= EN_ZTEST | EN_ZWRITE;
+        r[S2C28] = (r[S2C28] & 0x1FFFFFFFu) | (DWORD)(GL_ALWAYS - GL_NEVER) << 29;
+    }
+    r[S2C34] = 0xE0000000u;
+    r[S2C3C] = 0x41000000u;
+    if (stencil) {
+        c00 |= C00_STENCIL;
+        r[S2C60] = ctx->Stencil.WriteMask[0] & 0xFF;
+        r[S2C64] = 0xFF;
+        r[S2C68] = ctx->Stencil.Clear & 0xFF;
+        r[S2C6C] = r[S2C24];
+        r[S2C70] = (DWORD)(GL_ALWAYS - GL_NEVER) << 25 | 2u << 22 | 2u << 19 | 2u << 16
+                 | (r[S2C28] & 0x1FFF);
+        h->opt = 1;
+    }
+    r[S2C00] = c00;
+    r[S2C04] = en;
+    p = reserve(h, 2 * NSTATE + 1 + 2 + 4 * 5);
+    n = h->opt ? NSTATE : NBASE;
+    for (i = 0; i < n; i++)
+        if (h->sent[i] != r[i]) {
+            *p++ = REG(st_reg[i]);
+            *p++ = r[i];
+            h->sent[i] = r[i];
+        }
+    fmt = FMT_BASE | FMT_Z | FMT_RHW | FMT_COLOR | FMT_TRIS;
+    if (h->sent_fmt != fmt) {
+        *p++ = fmt;
+        h->sent_fmt = fmt;
+    }
+    UNCLAMPED_FLOAT_TO_UBYTE(c[0], ctx->Color.ClearColor[0]);
+    UNCLAMPED_FLOAT_TO_UBYTE(c[1], ctx->Color.ClearColor[1]);
+    UNCLAMPED_FLOAT_TO_UBYTE(c[2], ctx->Color.ClearColor[2]);
+    UNCLAMPED_FLOAT_TO_UBYTE(c[3], ctx->Color.ClearColor[3]);
+    for (i = 0; i < 4; i++) {
+        DWORD argb = (DWORD)c[3] << 24 | (DWORD)c[0] << 16 | (DWORD)c[1] << 8 | c[2];
+        q[i][0] = (i == 0 || i == 3) ? x0 : x1;
+        q[i][1] = i < 2 ? y0 : y1;
+        q[i][2] = z;
+        q[i][3] = 1.0f;
+        memcpy(&q[i][4], &argb, sizeof argb);
+    }
+    p[0] = CMD_TRI;
+    for (i = 0; i < 3; i++)
+        memcpy(p + 1 + 5 * i, q[i], 5 * sizeof(DWORD));
+    p += 16;
+    p[0] = (CMD_TRI & ~CMD_SLOTS) | CMD_FAN;
+    memcpy(p + 1, q[3], 5 * sizeof(DWORD));
+    tgl_list.p = p + 6;
+    h->dirty = 1;
+    h->sv_p = NULL;
+    h->qclears++;
+    return 1;
+}
+
 GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
 {
     struct hwtri *h = H_(ctx);
     struct gl_framebuffer *fb = ctx->DrawBuffer;
-    int x, y, w, hh, did = 0, flushed = 0;
+    int x, y, w, hh, did = 0, flushed = 0, qc = 0, qd = 0, qs = 0;
     GLbitfield cbit;
 
     if (!h || (h->reasons & F_BUFMASK))
@@ -1247,6 +1641,26 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
     if (w <= 0 || hh <= 0)
         return mask & ~(BUFFER_BITS_COLOR | BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL);
     cbit = 1u << fb->_ColorDrawBufferIndexes[0];
+    /* Kolor z maską, Z 24 bit i szablon: czworokąt 3D (quad_clear). */
+    if ((mask & cbit) && (ctx->Color.ColorMask[0][0] || ctx->Color.ColorMask[0][1]
+                          || ctx->Color.ColorMask[0][2])
+        && !(ctx->Color.ColorMask[0][0] && ctx->Color.ColorMask[0][1]
+             && ctx->Color.ColorMask[0][2]))
+        qc = 1;
+    if ((mask & BUFFER_BIT_DEPTH) && h->zrb && h->zfmt == 3 && ctx->Depth.Mask)
+        qd = 1;
+    if ((mask & BUFFER_BIT_STENCIL) && h->zrb && h->zfmt == 3
+        && (ctx->Stencil.WriteMask[0] & 0xFF))
+        qs = 1;
+    if ((qc || qd || qs) && quad_clear(h, x, y, w, hh, qc, qd, qs)) {
+        did++;
+        if (qc)
+            mask &= ~cbit;
+        if (qd)
+            mask &= ~BUFFER_BIT_DEPTH;
+        if (qs)
+            mask &= ~BUFFER_BIT_STENCIL;
+    }
     if ((mask & cbit) && ctx->Color.ColorMask[0][0] && ctx->Color.ColorMask[0][1]
         && ctx->Color.ColorMask[0][2]) {
         GLubyte c[3];
@@ -1265,7 +1679,7 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
     }
     if (did)
         h->clears++;
-    if (tgl_cfg.earlyclear && did && !flushed && (GLuint)w == h->W && (GLuint)hh == h->H)
+    if (tgl_cfg.earlyclear && did && !flushed && !(qc || qd || qs) && (GLuint)w == h->W && (GLuint)hh == h->H)
         tgl_list_after_clear();
     if (mask & (BUFFER_BITS_COLOR | BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL))
         h->swclears++;

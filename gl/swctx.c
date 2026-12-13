@@ -714,6 +714,10 @@ struct tgl_ctx *tgl_ctx_create(HDC hdc, const struct tgl_pf *pf)
         return NULL;
     }
     TNL_CONTEXT(ctx)->Driver.RunPipeline = _tnl_run_pipeline;
+    /* Mgła zawsze na wierzchołek (współczynnik z tnl), także przy GL_NICEST i w swrast:
+     * układ ma mgłę z wierzchołka, a obie ścieżki dają wtedy ten sam obraz. */
+    _tnl_allow_pixel_fog(ctx, GL_FALSE);
+    _swrast_allow_pixel_fog(ctx, GL_FALSE);
     /* bit 5 = SSE (po sprawdzeniu, że system zapisuje rejestry XMM), 3 = MMX */
     tgl_log("cechy CPU w Mesie: %08lx", (DWORD)_mesa_x86_cpu_features);
     if (tgl_cfg.null)

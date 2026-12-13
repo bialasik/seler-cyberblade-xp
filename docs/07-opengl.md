@@ -636,6 +636,36 @@ ale każda z nich usuwa przejście na rysowanie programowe, które w innych prog
 dziesiątki razy więcej (G6, solidność). HAL 6077 różni się od 6046 tylko listą gier z profilami
 i usuniętymi ustawieniami `EnableAGPAdjust`, `ViewPortAdjust`; zestaw rejestrów ten sam.
 
+### Funkcje z ICD Tridenta w naszym ICD (13.12.2026, `gl/hwtri.c`, `GLBENCH x`)
+
+Zrobione własnym kodem, w kilku miejscach inaczej niż u Tridenta:
+
+| Funkcja | Jak u nas | Wynik na Tecrze |
+| --- | --- | --- |
+| nożyczki | prostokąt obcinania 0x2C80/0x2C84 z nożyczek przyciętych do bufora; puste nożyczki: nic nie idzie do układu | obraz 220 jak swrast (różnice tylko na krawędziach szerokich linii) |
+| `glColorMask` | 0x2C94 w układzie ARGB 8888 (inaczej niż zakładało `docs/07`: maska 565 zapisywała zły kanał) | 221: różnice najwyżej 15/255 (zaokrąglenie gradientu) |
+| linie, punkty | czworokąty w liście (szeroka linia i punkt GL), bez kodu prymitywu linii układu; dawniej swrast z opróżnieniem listy i czekaniem na układ | 20 000 linii: 28 ms na klatkę zamiast 314 ms, punkty 27 ms zamiast 270 ms |
+| `glPolygonMode` LINE/POINT | krawędzie i wierzchołki z flagami krawędzi tnl jako linie i punkty powyżej; przesunięcie Z dla linii i punktów dalej przez swrast | 223 jak swrast poza pikselami na granicach |
+| mgła GL | współczynnik na wierzchołek z tnl w alfie koloru zwierciadlanego (tryb 0x10); także w swrast mgła na wierzchołek, żeby obie ścieżki dawały ten sam obraz (GL dopuszcza to przy każdej wskazówce) | 224 jak swrast (różnice filtrowania tekstur) |
+| kolor zwierciadlany | słowo koloru zwierciadlanego, 0x2C04 bit 3 | 224 |
+| szablon | 0x2C60–0x2C70 przy buforze 24+8, jedna strona; przy włączonym szablonie bez `alphazero` i `sqclip` (fragmenty bez wpływu na kolor zmieniają szablon) | 225: różnice najwyżej 15/255 |
+| Clear Z 24 bit, szablonu, koloru z maską | czworokąt 3D (Z ALWAYS, szablon REPLACE z maską zapisu, kolor przez 0x2C94); wypełnienie 2D zna tylko 16 bit | 226 identyczny ze swrast |
+
+Rejestry mgły i szablonu idą do układu dopiero od pierwszego użycia w kontekście, więc Quake 3
+dostaje te same listy co wcześniej: 9 obrazów `GLBENCH z` identycznych ze wzorcem, `demo001`
+640×480 49,0 fps w pełnym ekranie (bez zmian) i 46,3 fps w oknie.
+
+**Linie na granicy pikseli.** Linia o współrzędnych całkowitych w oknie leży dokładnie na krawędzi
+czworokąta, a wybór kolumny albo wiersza zależałby od szumu zaokrągleń. ICD przesuwa czworokąt o
+1/16 piksela wzdłuż krótszej osi: kolumna w prawo (jak swrast), wiersz w górę okna. Swrast
+rozstrzyga wiersz zależnie od kierunku linii (reguła rombu), więc prostokąt z `GL_LINE_LOOP` na
+współrzędnych całkowitych może mieć dolną krawędź o wiersz wyżej niż w swrast. Punkty o parzystym
+rozmiarze rysujemy według specyfikacji (środek floor(x + 1/2)); swrast przesuwa je o wiersz.
+
+Zostaje przez swrast: linie z wzorkiem i wygładzane, punkty z tłumieniem i sprite'y, szablon
+dwustronny, operacje logiczne, `GL_BLEND`/COMBINE. Kod prymitywu linii układu (0x10 albo 0x40)
+i tablice mgły (tryby 0x1A, 0x1B) nie są potrzebne. Tekstury paletowe: do zrobienia.
+
 ## Ryzyka
 
 | Ryzyko | Co robimy |

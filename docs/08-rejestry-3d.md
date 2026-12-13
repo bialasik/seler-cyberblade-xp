@@ -102,9 +102,9 @@ orientację; drugą da się uzyskać zamianą kolejności wierzchołków (do spr
 | --- | --- | --- |
 | 0x2C50 | adres celu w pamięci karty (bajty) | pewne |
 | 0x2C54 | bity 0–15 = pitch celu w bajtach; 0x0C11 w bitach 16–31 przy celu 565 (bity 24–27 = ROP2, `docs/03`) | pewne dla 565 |
-| 0x2C80 | bit 15 = 1, bity 0–14 = wysokość celu | pewne (256 i 480) |
-| 0x2C84 | bit 29 = 1, bity 0–15 = szerokość celu | pewne (256 i 640) |
-| 0x2C94 | maska zapisu kolorów, 0xFFFFFFFF | pewne |
+| 0x2C80 | prostokąt obcinania w pionie: bity 0–10 = dół (wiersz za prostokątem), 16–26 = góra, bit 15 = 1; oryginał wpisuje dół = wysokość celu, góra = 0 | pewne (G1; góra z ICD Tridenta 6077, nożyczki w `GLBENCH x`) |
+| 0x2C84 | prostokąt obcinania w poziomie: bity 0–10 = prawa (kolumna za prostokątem), 16–26 = lewa, bit 29 = 1 | pewne (jw.) |
+| 0x2C94 | maska zapisu koloru w układzie bitów ARGB 8888 także przy celu 565 (0x00FF0000 = R, 0x0000FF00 = G, 0x000000FF = B; 0 = bez zapisu koloru) | pewne (`GLBENCH x`, 13.12.2026: maska 0xF800 zapisała G) |
 | 0x2C24 | adres bufora Z (bajty) | pewne |
 | 0x2C28 | bity 0–12 = pitch Z w bajtach; bit 13 = 1 zawsze; bity 16–17 = format (0 = 16 bit, 3 = 24 bit Z + 8 bit szablonu); bit 28 = bufor W; bity 29–31 = funkcja Z | pewne |
 | 0x2C2C | stała 0x70000000 wysyłana przed buforem Z | pewne |
@@ -112,7 +112,7 @@ orientację; drugą da się uzyskać zamianą kolejności wierzchołków (do spr
 | 0x2C64 | maska porównania szablonu (bity 0–7) | pewne |
 | 0x2C68 | wartość odniesienia szablonu (bity 0–7) | pewne |
 | 0x2C6C | adres bufora szablonu (ten sam co Z przy formacie 24+8) | pewne |
-| 0x2C70 | bity 25–27 = funkcja szablonu, 22–24 = operacja przy niezdanym teście, 19–21 = przy niezdanym Z, 16–18 = przy zdanym; bity 0–15 = 0x0400 (pitch szablonu?) | pewne (pola), do sprawdzenia (niski bajt) |
+| 0x2C70 | bity 25–27 = funkcja szablonu, 22–24 = operacja przy niezdanym teście, 19–21 = przy niezdanym Z, 16–18 = przy zdanym; bity 0–15 = pitch bufora szablonu w bajtach (0x400 przy buforze 256 × 4 B) | pewne (pola i pitch: szablon w `GLBENCH x` zgodny z swrast) |
 
 **Funkcja porównania** (Z, alfa, szablon): kod = D3DCMP − 1, czyli 0 nigdy, 1 mniejsze, 2 równe,
 3 mniejsze lub równe, 4 większe, 5 różne, 6 większe lub równe, 7 zawsze (pewne).
@@ -189,6 +189,11 @@ BOTHINVSRCALPHA to złożenie dwóch kodów.
 | 0x2C14 | 1 / (koniec − początek) (float) | pewne |
 | 0x2CBC | 0x00020000 przed ładowaniem tablicy | pewne |
 | 0x2CC0 | port danych tablicy: 64 słowa po 4 bajty = 256 wpisów, wpis 0 w najmłodszym bajcie pierwszego słowa | pewne |
+
+Mgła z wierzchołka działa w ICD (`GLBENCH x`, obraz 224 zgodny z swrast): alfa słowa koloru
+zwierciadlanego = współczynnik mgły GL (255 = bez mgły), kolor RGB 888 w 0x2C0C jako 0x00RRGGBB,
+0x2C04 bit 2. Ten sam bit formatu (12) niesie kolor zwierciadlany (0x2C04 bit 3), dodawany po
+teksturowaniu jak GL `SEPARATE_SPECULAR_COLOR` (pewne).
 
 Tablica przy trybie wykładniczym rośnie od 1 do 255, czyli trzyma ilość mgły (0 = brak, 255 =
 pełna). Indeks tablicy (z czy w, skala) do sprawdzenia. Quake 3 robi mgłę własnymi przebiegami

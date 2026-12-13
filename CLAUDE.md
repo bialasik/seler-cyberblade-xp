@@ -210,6 +210,10 @@ Aktualny stan i otwarte tematy w skrócie: `docs/10-przekazanie.md`.
    Obcinanie trójkątów świateł dynamicznych do kwadratu tekstury (`sqclip=1`, domyślnie):
    640×480 pełny ekran 48,0 → 49,0 fps, 1024×768 22,7 → 23,4 fps; w 1024×768 granicą jest
    wypełnianie (światła dynamiczne, dym).
+   Funkcje znane z ICD Tridenta 6077 przeniesione z swrast do układu (`docs/07`, `GLBENCH x`,
+   `tools/tecra/q3/glfx.sh`): nożyczki (0x2C80/0x2C84), maska koloru (0x2C94, bity ARGB 8888),
+   mgła na wierzchołek i kolor zwierciadlany, szablon 24+8, Clear Z24/szablonu czworokątem 3D;
+   linie i punkty jako czworokąty w liście (20 000 linii 28 ms zamiast 314 ms). Quake 3 bez zmian.
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

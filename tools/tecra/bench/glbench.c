@@ -23,6 +23,13 @@
  *   l   zamiast testów: światło dynamiczne (sqclip, docs/09): podłoga z teksturą i 5 świateł
  *       16x16 GL_CLAMP z czarnym brzegiem, mieszanie DST_COLOR/ONE, ONE/ONE, SRC_ALPHA/ONE;
  *       zrzuty GLB210-212 i czas klatki z 25 światłami
+ *   x   zamiast testów: funkcje przeniesione z swrast do układu (docs/07, „Funkcje z ICD
+ *       Tridenta”), zrzuty GLB220-226: 220 nożyczki (trójkąty i Clear), 221 maska koloru
+ *       (rysowanie i Clear), 222 linie i punkty (kierunki, szerokości, cieniowanie płaskie,
+ *       współrzędne całkowite i środki pikseli), 223 glPolygonMode LINE/POINT, 224 mgła
+ *       (liniowa, EXP, EXP2) i kolor zwierciadlany, 225 szablon (REPLACE, INCR, EQUAL, Clear
+ *       z nożyczkami; wymaga formatu z szablonem, x włącza s), 226 Clear Z 24 bit i test Z;
+ *       potem czas 20000 linii i 20000 punktów na klatkę. Porównanie: [gl] tri=0 (swrast)
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -100,7 +107,7 @@ static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
 static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill, g_mip, g_mipbias;
-static int g_dlight;
+static int g_dlight, g_feat;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
@@ -1096,6 +1103,383 @@ static int run_dlight(void)
     return 0;
 }
 
+/* ---------- funkcje z ICD Tridenta (opcja x) ---------- */
+
+static void ft_quad(float x0, float y0, float x1, float y1, DWORD c0, DWORD c1)
+{
+    glBegin(GL_QUADS);
+    glColor4ubv((const GLubyte *)&c0); glVertex2f(x0, y0);
+    glColor4ubv((const GLubyte *)&c1); glVertex2f(x1, y0);
+    glColor4ubv((const GLubyte *)&c1); glVertex2f(x1, y1);
+    glColor4ubv((const GLubyte *)&c0); glVertex2f(x0, y1);
+    glEnd();
+}
+
+static void ft_star(float cx, float cy, float r, int n, float off)
+{
+    int i;
+    glBegin(GL_LINES);
+    for (i = 0; i < n; i++) {
+        /* kąty bez trygonometrii z CRT: punkty na obwodzie kwadratu */
+        float t = (float)i / n * 8.0f, x, y;
+        if (t < 2) { x = -1 + t; y = -1; }
+        else if (t < 4) { x = 1; y = -1 + (t - 2); }
+        else if (t < 6) { x = 1 - (t - 4); y = 1; }
+        else { x = -1; y = 1 - (t - 6); }
+        glColor3ub(255, (BYTE)(i * 255 / n), 0);
+        glVertex2f(cx + off, cy + off);
+        glColor3ub(0, 128, (BYTE)(255 - i * 255 / n));
+        glVertex2f(cx + x * r + off, cy + y * r + off);
+    }
+    glEnd();
+}
+
+static void ft_frame(int num)
+{
+    glFinish();
+    SwapBuffers(g_dc);
+    pump();
+    shot(num);
+}
+
+static void ft_scissor(void)
+{
+    int i;
+    glClearColor(0.1f, 0.1f, 0.3f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(100, 80, 201, 151);
+    for (i = 0; i < 8; i++) {
+        glBegin(GL_TRIANGLES);
+        glColor3ub((BYTE)(i * 32), 200, (BYTE)(255 - i * 32)); glVertex2f(0, i * 60.0f);
+        glColor3ub(255, (BYTE)(i * 32), 0); glVertex2f(640, i * 60.0f + 30);
+        glColor3ub(0, 0, 255); glVertex2f(0, i * 60.0f + 60);
+        glEnd();
+    }
+    glScissor(400, 300, 117, 83);
+    glClearColor(0.9f, 0.6f, 0.1f, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glScissor(420, 100, 150, 120);              /* linie i punkty szersze niż 1 px */
+    glLineWidth(5);
+    ft_star(495, 220, 90, 24, 0);
+    glLineWidth(1);
+    glPointSize(9);
+    glBegin(GL_POINTS);
+    for (i = 0; i < 10; i++) {
+        glColor3ub(255, 255, 255);
+        glVertex2f(410.0f + i * 18, 210.0f + i * 2);
+    }
+    glEnd();
+    glPointSize(1);
+    glScissor(10, 10, 0, 50);                   /* puste: nic */
+    ft_quad(0, 0, 640, 480, 0xFF0000FF, 0xFF00FF00);
+    glDisable(GL_SCISSOR_TEST);
+    ft_frame(220);
+}
+
+static void ft_mask(void)
+{
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    ft_quad(0, 0, 640, 480, 0xFF204080, 0xFFC08040);
+    glColorMask(GL_TRUE, GL_FALSE, GL_FALSE, GL_TRUE);
+    ft_quad(20, 20, 200, 200, 0xFFFFFFFF, 0xFFFFFFFF);
+    glColorMask(GL_FALSE, GL_TRUE, GL_TRUE, GL_TRUE);
+    ft_quad(220, 20, 400, 200, 0xFFFFFFFF, 0xFF000000);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+    ft_quad(420, 20, 600, 200, 0xFFFFFFFF, 0xFFFFFFFF);
+    glColorMask(GL_FALSE, GL_FALSE, GL_TRUE, GL_TRUE);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(40, 40, 260, 140);
+    glClearColor(0.2f, 0.9f, 1.0f, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    ft_frame(221);
+}
+
+static void ft_lines(void)
+{
+    int i;
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    ft_star(110, 110, 100, 48, 0);              /* całkowite: krawędzie pikseli */
+    ft_star(330, 110, 100, 48, 0.5f);           /* środki pikseli */
+    glShadeModel(GL_FLAT);
+    glLineWidth(3);
+    ft_star(540, 110, 90, 24, 0);
+    glShadeModel(GL_SMOOTH);
+    glLineWidth(1);
+    glBegin(GL_LINE_LOOP);                      /* prostokąty jak w interfejsach 2D */
+    glColor3ub(255, 255, 255);
+    glVertex2f(20, 240); glVertex2f(300, 240); glVertex2f(300, 300); glVertex2f(20, 300);
+    glEnd();
+    glBegin(GL_LINE_LOOP);
+    glColor3ub(255, 255, 0);
+    glVertex2f(30.5f, 250.5f); glVertex2f(290.5f, 250.5f);
+    glVertex2f(290.5f, 290.5f); glVertex2f(30.5f, 290.5f);
+    glEnd();
+    glBegin(GL_LINE_STRIP);
+    for (i = 0; i <= 40; i++) {
+        glColor3ub((BYTE)(i * 6), 255, (BYTE)(255 - i * 6));
+        glVertex2f(20.0f + i * 7, 340.0f + (i & 1) * 25 + (i % 5) * 3);
+    }
+    glEnd();
+    for (i = 1; i <= 8; i++) {
+        int k;
+        glPointSize((float)i);
+        glBegin(GL_POINTS);
+        for (k = 0; k < 6; k++) {
+            glColor3ub((BYTE)(i * 30), (BYTE)(k * 40), 255);
+            glVertex2f(340.0f + i * 32 + (k & 1) * 0.5f, 250.0f + k * 24 + (k & 2) * 0.25f);
+        }
+        glEnd();
+    }
+    glPointSize(1);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_tex);
+    glLineWidth(2);
+    glBegin(GL_LINES);                          /* teksturowane */
+    for (i = 0; i < 20; i++) {
+        glColor3ub(255, 255, 255);
+        glTexCoord2f(0, i / 20.0f); glVertex2f(340, 420.0f + i * 2.5f);
+        glTexCoord2f(1, i / 20.0f); glVertex2f(630, 400.0f + i * 3.5f);
+    }
+    glEnd();
+    glLineWidth(1);
+    glDisable(GL_TEXTURE_2D);
+    ft_frame(222);
+}
+
+static void ft_polymode(void)
+{
+    int i;
+    glClearColor(0.05f, 0.05f, 0.05f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glFrontFace(GL_CW);                         /* y w dół: zgodnie z ruchem wskazówek = przód */
+    glPolygonMode(GL_FRONT, GL_LINE);
+    glPolygonMode(GL_BACK, GL_POINT);
+    glPointSize(3);
+    glBegin(GL_TRIANGLE_STRIP);
+    for (i = 0; i <= 10; i++) {
+        glColor3ub(255, (BYTE)(i * 25), 0);
+        glVertex2f(20.0f + i * 28, 40);
+        glColor3ub(0, (BYTE)(i * 25), 255);
+        glVertex2f(20.0f + i * 28, 120);
+    }
+    glEnd();
+    glBegin(GL_QUADS);
+    glColor3ub(255, 255, 255);
+    glVertex2f(340, 40); glVertex2f(620, 40); glVertex2f(620, 200); glVertex2f(340, 200);
+    glColor3ub(0, 255, 0);
+    glVertex2f(360, 60); glVertex2f(360, 180); glVertex2f(600, 180); glVertex2f(600, 60);
+    glEnd();
+    glBegin(GL_POLYGON);                        /* pięciokąt: krawędzie wewnętrzne ukryte */
+    glColor3ub(255, 0, 255);
+    glVertex2f(160, 160); glVertex2f(280, 230); glVertex2f(240, 380);
+    glVertex2f(80, 380); glVertex2f(40, 230);
+    glEnd();
+    glShadeModel(GL_FLAT);
+    glBegin(GL_TRIANGLE_FAN);
+    glColor3ub(255, 255, 0); glVertex2f(480, 340);
+    for (i = 0; i <= 8; i++) {
+        glColor3ub((BYTE)(i * 30), 128, (BYTE)(255 - i * 30));
+        glVertex2f(480.0f + (i < 4 ? -120 + i * 60 : 120), 240.0f + (i < 4 ? 0 : (i - 4) * 50));
+    }
+    glEnd();
+    glShadeModel(GL_SMOOTH);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glPointSize(1);
+    ft_frame(223);
+}
+
+static void ft_fog(void)
+{
+    static const GLenum mode[3] = { GL_LINEAR, GL_EXP, GL_EXP2 };
+    static const float fc[4] = { 0.6f, 0.7f, 0.8f, 1 };
+    static const float lpos[4] = { 0.5f, 1, 1, 0 }, spec[4] = { 1, 1, 1, 1 };
+    int m, i, k;
+
+    glClearColor(0.6f, 0.7f, 0.8f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    set_3d();
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_tex);
+    glEnable(GL_FOG);
+    glFogfv(GL_FOG_COLOR, fc);
+    glFogf(GL_FOG_START, 1);
+    glFogf(GL_FOG_END, 30);
+    glFogf(GL_FOG_DENSITY, 0.12f);
+    for (m = 0; m < 3; m++) {                   /* trzy pasy podłogi, każdy w innym trybie */
+        float x0 = -6 + m * 4;
+        glFogi(GL_FOG_MODE, mode[m]);
+        glBegin(GL_QUADS);
+        for (k = 0; k < 15; k++) {
+            float z0 = -1 - k * 2.0f, z1 = z0 - 2;
+            glColor3ub(255, 255, 255);
+            glTexCoord2f(0, (float)k); glVertex3f(x0, -1, z0);
+            glTexCoord2f(2, (float)k); glVertex3f(x0 + 3.8f, -1, z0);
+            glTexCoord2f(2, k + 1.0f); glVertex3f(x0 + 3.8f, -1, z1);
+            glTexCoord2f(0, k + 1.0f); glVertex3f(x0, -1, z1);
+        }
+        glEnd();
+    }
+    /* kolor zwierciadlany (GL 1.2 SEPARATE_SPECULAR_COLOR) z mgłą liniową */
+    glFogi(GL_FOG_MODE, GL_LINEAR);
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+    glLightfv(GL_LIGHT0, GL_POSITION, lpos);
+    glLightfv(GL_LIGHT0, GL_SPECULAR, spec);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, spec);
+    glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 16);
+    glLightModeli(0x81F8 /* GL_LIGHT_MODEL_COLOR_CONTROL */, 0x81FA /* SEPARATE_SPECULAR */);
+    for (k = 0; k < 12; k++) {
+        glBegin(GL_TRIANGLE_STRIP);
+        for (i = 0; i <= 12; i++) {
+            float x = -3 + i * 0.5f, y = 0.2f + k * 0.15f, z = -3 - k * 0.6f;
+            float nx = (i - 6) / 6.0f, ny = (k - 6) / 6.0f;
+            glNormal3f(nx, ny, 1);
+            glTexCoord2f(i / 6.0f, k / 6.0f);
+            glVertex3f(x, y, z);
+            glNormal3f(nx, (k - 5) / 6.0f, 1);
+            glTexCoord2f(i / 6.0f, (k + 1) / 6.0f);
+            glVertex3f(x, y + 0.15f, z - 0.6f);
+        }
+        glEnd();
+    }
+    glLightModeli(0x81F8, 0x81F9 /* SINGLE_COLOR */);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_FOG);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_DEPTH_TEST);
+    set_2d();
+    ft_frame(224);
+}
+
+static void ft_stencil(void)
+{
+    int i;
+    glClearColor(0, 0, 0, 1);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_STENCIL_TEST);
+    glStencilFunc(GL_ALWAYS, 1, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glBegin(GL_TRIANGLE_FAN);                   /* ośmiokąt: szablon = 1 */
+    glVertex2f(160, 160);
+    glVertex2f(60, 120); glVertex2f(120, 60); glVertex2f(200, 60); glVertex2f(260, 120);
+    glVertex2f(260, 200); glVertex2f(200, 260); glVertex2f(120, 260); glVertex2f(60, 200);
+    glVertex2f(60, 120);
+    glEnd();
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glStencilFunc(GL_EQUAL, 1, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    ft_quad(0, 0, 320, 300, 0xFF2080FF, 0xFFFF8020);
+    glStencilFunc(GL_ALWAYS, 0, 0xFF);          /* INCR: nakładające się prostokąty */
+    glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+    for (i = 0; i < 4; i++)
+        ft_quad(340.0f + i * 50, 40.0f + i * 30, 500.0f + i * 30, 200.0f + i * 20,
+                0xFF404040, 0xFF404040);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    for (i = 1; i <= 4; i++) {
+        glStencilFunc(GL_EQUAL, i, 0xFF);
+        ft_quad(330, 30, 640, 300, 0xFF000000 | (DWORD)(i * 60) | (DWORD)(255 - i * 60) << 8,
+                0xFF000000 | (DWORD)(i * 60) << 16);
+    }
+    /* Clear szablonu z nożyczkami, potem NOTEQUAL 0 */
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(380, 200, 120, 100);
+    glClearStencil(3);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glStencilFunc(GL_EQUAL, 3, 0xFF);
+    ft_quad(330, 160, 640, 300, 0xFFFFFFFF, 0xFF00FFFF);
+    glDisable(GL_STENCIL_TEST);
+    ft_frame(225);
+}
+
+static void ft_depth(void)
+{
+    glClearColor(0, 0, 0, 1);
+    glClearDepth(0.5);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glClearDepth(1.0);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    /* glOrtho(..., -1, 1): z okna = (1 - z) / 2 */
+    glBegin(GL_QUADS);                          /* z = -0,2, okno 0,6: odrzucony */
+    glColor3ub(255, 0, 0);
+    glVertex3f(20, 20, -0.2f); glVertex3f(300, 20, -0.2f);
+    glVertex3f(300, 460, -0.2f); glVertex3f(20, 460, -0.2f);
+    glEnd();
+    glBegin(GL_QUADS);                          /* okno 0,4: przechodzi */
+    glColor3ub(0, 255, 0);
+    glVertex3f(340, 20, 0.2f); glVertex3f(620, 20, 0.2f);
+    glVertex3f(620, 460, 0.2f); glVertex3f(340, 460, 0.2f);
+    glEnd();
+    glBegin(GL_TRIANGLES);                      /* przechodzi częściowo: z od 0,3 do 0,7 */
+    glColor3ub(255, 255, 0);
+    glVertex3f(0, 240, 0.4f); glVertex3f(640, 200, -0.4f); glVertex3f(640, 280, -0.4f);
+    glEnd();
+    glDepthFunc(GL_LEQUAL);
+    glDisable(GL_DEPTH_TEST);
+    ft_frame(226);
+}
+
+static int run_feat(void)
+{
+    LONGLONG t0;
+    DWORD tu;
+    int f, i;
+
+    set_2d();
+    ft_scissor();
+    ft_mask();
+    ft_lines();
+    ft_polymode();
+    ft_fog();
+    if (g_stencil)
+        ft_stencil();
+    ft_depth();
+    CHECK(20, glGetError() == GL_NO_ERROR);
+    glFinish();
+    t0 = now();
+    for (f = 0; f < 10; f++) {
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glBegin(GL_LINES);
+        for (i = 0; i < 20000; i++) {
+            glColor3ub((BYTE)i, (BYTE)(i >> 3), 200);
+            glVertex2f((float)(i % 600) + 20, (float)(i % 460));
+            glVertex2f((float)(i % 600) + 20 + (i & 31), (float)(i % 460) + 10);
+        }
+        glEnd();
+        SwapBuffers(g_dc);
+        pump();
+    }
+    glFinish();
+    tu = us(now() - t0);
+    out("linie: %lu us na klatke (20000 linii), %lu ns na linie\r\n", tu / 10, tu / 200);
+    t0 = now();
+    for (f = 0; f < 10; f++) {
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glBegin(GL_POINTS);
+        for (i = 0; i < 20000; i++) {
+            glColor3ub((BYTE)i, 255, (BYTE)(i >> 3));
+            glVertex2f((float)(i % 620) + 10, (float)((i * 7) % 460) + 10);
+        }
+        glEnd();
+        SwapBuffers(g_dc);
+        pump();
+    }
+    glFinish();
+    tu = us(now() - t0);
+    out("punkty: %lu us na klatke (20000 punktow), %lu ns na punkt\r\n", tu / 10, tu / 200);
+    return 0;
+}
+
 static int run_mip(void)
 {
     static const WORD sz[][2] = {
@@ -1369,6 +1753,8 @@ void WinMainCRTStartup(void)
                 g_mipbias = 1;
             else if (*a == 'l')
                 g_dlight = 1;
+            else if (*a == 'x')
+                g_feat = g_stencil = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }
@@ -1377,7 +1763,7 @@ void WinMainCRTStartup(void)
     out("GLBENCH, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     build_geometry();
-    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : run_all(mult)) < 0) {
+    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : run_all(mult)) < 0) {
         out("BLAD w kroku %d, GetLastError %lu, glGetError %04x\r\n", g_step, GetLastError(),
             g_rc ? glGetError() : 0);
         code = g_step ? g_step : 1;
