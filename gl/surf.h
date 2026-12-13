@@ -34,5 +34,30 @@ int tgl_vrb_validate(struct gl_renderbuffer *rb);
  * okna, tworzony przy pierwszym wywołaniu. 1: OK. */
 int tgl_vrb_present(struct gl_renderbuffer *rb, HWND hwnd, void **clipper);
 void tgl_clipper_free(void *clipper);
+/* G4: położenie w pamięci karty dla układu (0: układ nie może tu rysować) i wypełnienie
+ * prostokąta przez Blt (COLORFILL dla koloru, DEPTHFILL dla Z; y od góry). */
+int tgl_vrb_hw(struct gl_renderbuffer *rb, DWORD *off, DWORD *pitch);
+int tgl_vrb_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD value);
+
+/* Licznik utraty powierzchni (zmiana trybu, DOS): rośnie przy każdym odtworzeniu bufora okna;
+ * tekstury w karcie sprawdzają wtedy swoje powierzchnie i ładują się od nowa. */
+extern DWORD tgl_surf_lost_gen;
+
+/* G4b: poziom tekstury jako powierzchnia DirectDraw w pamięci karty. */
+enum { TGL_TF_565, TGL_TF_1555, TGL_TF_4444, TGL_TF_8888, TGL_TF_L8, TGL_TF_A8L8 };
+struct tgl_tsurf {
+    void *s;                        /* LPDIRECTDRAWSURFACE7 */
+    BYTE *mem;                      /* alias do zapisu procesorem */
+    LONG pitch;
+    DWORD off;                      /* przesunięcie w pamięci karty dla układu */
+    DWORD gen;                      /* pokolenie obiektu DirectDraw */
+};
+/* 0: OK, 1: brak pamięci karty, -1: inny błąd */
+int  tgl_tsurf_create(struct tgl_tsurf *t, int w, int h, int fmt);
+void tgl_tsurf_free(struct tgl_tsurf *t);
+/* 1: powierzchnia istnieje (obiekt DirectDraw, który ją utworzył, wciąż żyje) */
+int  tgl_tsurf_alive(const struct tgl_tsurf *t);
+/* 0: bez zmian, 1: była utracona i jest odtworzona (zawartość przepadła), -1: błąd */
+int  tgl_tsurf_restore(struct tgl_tsurf *t);
 
 #endif

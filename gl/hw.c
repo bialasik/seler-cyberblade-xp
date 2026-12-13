@@ -178,6 +178,213 @@ void tgl_hw_leave(void)
     hw.w16.leave(hw.w16.lock);
 }
 
+/* ------------------------------------------------------------ listy (G4) */
+
+/*
+ * Listy ICD idą w wolne bufory AGP oryginału (maska list_free z bloku HAL-a). Dzielimy je
+ * na dwa odcinki: w jednym CPU pisze następną listę, gdy układ wykonuje listę z drugiego.
+ * Każda lista zaczyna się na początku odcinka. Przed uruchomieniem listy czekamy na koniec
+ * poprzedniej (oryginał też zawsze czeka na bezczynność, pytanie 1 w docs/06 otwarte), więc
+ * odcinek, do którego wracamy, jest już wolny. Uruchomienie jak w LISTTEST (docs/05):
+ * 0x236C, 0x234C (długość), 0x2350 (adres AGP), 0x2354, 0x2368 (tryb startu z bloku).
+ */
+#define LIST_NOP   0xFF800000u
+#define LIST_SEGS  2
+#define LIST_SLACK 64u                      /* słów zapasu za tgl_list.end */
+
+struct tgl_list tgl_list;
+DWORD tgl_idle_count;
+
+static struct {
+    int n;
+    DWORD *lin[LIST_SEGS];
+    DWORD agp[LIST_SEGS];
+    DWORD words;                    /* pojemność odcinka w słowach */
+    DWORD gen;
+    int cur;
+    int busy[LIST_SEGS];            /* uruchomiony, koniec niepotwierdzony */
+    DWORD kicks, timeouts;
+} ls;
+
+static inline void wc_flush(void)
+{
+    /* Bufor AGP jest zapisywany z łączeniem zapisów: operacja z LOCK opróżnia bufory WC. */
+    __asm__ __volatile__("lock; addl $0, (%%esp)" ::: "memory");
+}
+
+static int engine_idle(void)
+{
+    return !(tgl_hw_rd(TRIDICD_R_LIST) & TRIDICD_LIST_BUSY)
+        && !(tgl_hw_rd(TRIDICD_R_STATUS) & TRIDICD_ST_QUEUED)
+        && (tgl_hw_rd(TRIDICD_R_ENGINE) & TRIDICD_ENG_IDLE) == TRIDICD_ENG_IDLE;
+}
+
+/* Bez blokady: same odczyty stanu. Trzy odczyty „bezczynny” z rzędu, jak w LISTTEST. */
+int tgl_list_idle(DWORD ms)
+{
+    unsigned long long t0, limit;
+    int ok = 0;
+
+    if (!hw.mmio)
+        return 0;
+    t0 = rdtsc();
+    limit = hw.cyc_ms * ms;
+    while (ok < 3) {
+        ok = engine_idle() ? ok + 1 : 0;
+        if (ok < 3 && rdtsc() - t0 > limit) {
+            ls.timeouts++;
+            if (hw.sh)
+                __atomic_add_fetch(&hw.sh->timeouts, 1, __ATOMIC_RELAXED);
+            tgl_log("hw: lista nie skończyła się w %lu ms: 2120 %08lx 2370 %08lx 2800 %08lx",
+                    ms, tgl_hw_rd(TRIDICD_R_STATUS), tgl_hw_rd(TRIDICD_R_LIST),
+                    tgl_hw_rd(TRIDICD_R_ENGINE));
+            return -1;
+        }
+    }
+    for (ok = 0; ok < LIST_SEGS; ok++)
+        ls.busy[ok] = 0;
+    tgl_idle_count++;
+    return 0;
+}
+
+static void seg_begin(void)
+{
+    DWORD cap = ls.words - LIST_SLACK, lim = (DWORD)tgl_cfg.listkb * 256u;
+
+    if (ls.busy[ls.cur])
+        tgl_list_idle(1000);
+    tgl_list.base = tgl_list.p = ls.lin[ls.cur];
+    tgl_list.end = tgl_list.base + (lim < cap ? lim : cap);
+    tgl_list.fresh = 1;
+    tgl_list.owner = NULL;
+}
+
+int tgl_list_open(void)
+{
+    TRIDICD *s = hw.sh;
+    DWORD i, k = 0, idx[TRIDICD_LISTS];
+
+    if (tgl_list.ok)
+        return 1;
+    if (!s || !(s->flags & TRIDICD_F_LISTS) || (i = (DWORD)tgl_hw_enter()) != TGL_HW_OK) {
+        static int logged;
+        if (logged++ < 4)
+            tgl_log("hw: listy niedostępne: blok %s, flagi %lx, wejście %ld, 2120 %08lx 2800 %08lx"
+                    " G+56 %08lx", s ? "jest" : "brak", s ? (DWORD)s->flags : 0,
+                    s && (s->flags & TRIDICD_F_LISTS) ? (long)i : -99L,
+                    hw.mmio ? tgl_hw_rd(TRIDICD_R_STATUS) : 0, hw.mmio ? tgl_hw_rd(TRIDICD_R_ENGINE) : 0,
+                    hw.g ? *(volatile DWORD *)(hw.g + TRIDICD_G_FLAGS56) : 0);
+        return 0;
+    }
+    ls.gen = s->list_gen;
+    for (i = 0; i < s->list_n && i < TRIDICD_LISTS; i++)
+        if (s->list_free >> i & 1)
+            idx[k++] = i;
+    if (k >= 2) {
+        ls.n = 2;
+        ls.words = s->list_size / 4;
+        for (i = 0; i < 2; i++) {
+            ls.lin[i] = (DWORD *)s->list_lin[idx[i]];
+            ls.agp[i] = s->list_agp[idx[i]];
+        }
+    } else if (k == 1) {
+        ls.n = 2;
+        ls.words = s->list_size / 8 & ~1023u;
+        ls.lin[0] = (DWORD *)s->list_lin[idx[0]];
+        ls.agp[0] = s->list_agp[idx[0]];
+        ls.lin[1] = ls.lin[0] + ls.words;
+        ls.agp[1] = ls.agp[0] + ls.words * 4;
+    } else {
+        ls.n = 0;
+    }
+    tgl_hw_leave();
+    if (!ls.n || ls.words < 4096) {
+        tgl_log("hw: brak wolnych buforów list (maska %02lx)", (DWORD)s->list_free);
+        return 0;
+    }
+    ls.cur = 0;
+    ls.busy[0] = ls.busy[1] = 0;
+    tgl_list.ok = 1;
+    seg_begin();
+    tgl_log("hw: listy ICD: 2 odcinki po %lu KB (AGP %08lx, %08lx), pokolenie %lu, uruchomienie co %d KB",
+            ls.words >> 8, ls.agp[0], ls.agp[1], ls.gen, tgl_cfg.listkb);
+    return 1;
+}
+
+void tgl_list_close(void)
+{
+    if (!tgl_list.ok)
+        return;
+    tgl_list_flush();
+    tgl_list_idle(1000);
+    tgl_log("hw: listy ICD: uruchomień %lu, przekroczonych limitów %lu", ls.kicks, ls.timeouts);
+    ZeroMemory(&tgl_list, sizeof tgl_list);
+}
+
+int tgl_list_flush(void)
+{
+    TRIDICD *s = hw.sh;
+    DWORD n, *base;
+    int r;
+
+    if (!tgl_list.ok)
+        return TGL_HW_NONE;
+    base = tgl_list.base;
+    n = (DWORD)(tgl_list.p - base);
+    if (!n)
+        return TGL_HW_OK;
+    while (n & 3)
+        base[n++] = LIST_NOP;
+    wc_flush();
+    /* Poprzednia lista: czekamy bez blokady, potem pod blokadą już tylko uruchomienie. */
+    if (tgl_list_idle(1000)) {
+        r = TGL_HW_TIMEOUT;
+        goto drop;
+    }
+    r = tgl_hw_enter();
+    if (r != TGL_HW_OK)
+        goto drop;
+    if (s->list_gen != ls.gen) {
+        tgl_hw_leave();
+        tgl_log("hw: HAL zabrał bufory list (kontekst D3D)");
+        tgl_list.ok = 0;
+        return TGL_HW_D3D;
+    }
+    tgl_hw_wr(0x236C, 0x10000000u);
+    tgl_hw_wr(0x234C, ((n * 4 >> 3) - 1) << 13);
+    tgl_hw_wr(0x2350, ls.agp[ls.cur]);
+    tgl_hw_wr(0x2354, 0);
+    tgl_hw_wr(0x2368, s->list_start);
+    tgl_hw_leave();
+    ls.kicks++;
+    ls.busy[ls.cur] = 1;
+    ls.cur = (ls.cur + 1) % ls.n;
+    seg_begin();
+    return TGL_HW_OK;
+drop:
+    /* Lista przepada (układ niedostępny): zaczynamy ją od nowa w tym samym odcinku. */
+    tgl_list.p = base;
+    tgl_list.fresh = 1;
+    tgl_list.owner = NULL;
+    return r;
+}
+
+int tgl_list_room(DWORD words)
+{
+    if (tgl_list.p + words <= tgl_list.end)
+        return TGL_HW_OK;
+    return tgl_list_flush();
+}
+
+int tgl_hw_fb(DWORD *base, DWORD *size)
+{
+    if (!hw.sh || !hw.sh->fb)
+        return 0;
+    *base = hw.sh->fb;
+    *size = hw.sh->fb_size;
+    return 1;
+}
+
 /* ------------------------------------------------------------ test G2 */
 
 static const char *hw_err(int r)
@@ -278,6 +485,7 @@ void tgl_hw_close(void)
         }
         if (hw.sh) {
             __atomic_sub_fetch(&hw.sh->icd_contexts, 1, __ATOMIC_RELAXED);
+            tgl_list_close();
             tgl_log("hw: zamknięcie: przejęć przez ICD %lu, ustąpień HAL-a %lu, limitów %lu, owner %lu,"
                     " konteksty D3D %ld", (DWORD)hw.sh->icd_takes, (DWORD)hw.sh->hal_yields,
                     (DWORD)hw.sh->timeouts, (DWORD)hw.sh->owner, (long)hw.sh->d3d_contexts);

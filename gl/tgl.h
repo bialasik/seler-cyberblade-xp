@@ -27,6 +27,11 @@ struct tgl_cfg {
     int null;       /* 1 = bez rasteryzacji, bez Clear i bez wyświetlania */
     int hw;         /* 1 = dostęp do układu przez HAL (G2: na razie tylko test przy otwarciu) */
     int vram;       /* 1 = bufory okien jako powierzchnie DirectDraw w pamięci karty (G3) */
+    int tri;        /* 1 = trójkąty rysuje układ przez listy komend (G4) */
+    int dither;     /* 1 = dithering w układzie, gdy GL_DITHER (domyślnie włączony w GL) */
+    int listkb;     /* po ilu KB lista idzie do układu, zanim się zapełni */
+    int tex;        /* 1 = tekstury w pamięci karty i teksturowanie w układzie (G4b) */
+    int tex32;      /* 1 = tekstury bez rozmiaru (GL_RGB, GL_RGBA) w 32 bitach, 0 = w 16 */
 };
 
 extern struct tgl_cfg tgl_cfg;
@@ -68,5 +73,26 @@ int   tgl_hw_enter(void);                   /* TGL_HW_OK: Win16Mutex wzięty, si
 void  tgl_hw_leave(void);
 DWORD tgl_hw_rd(DWORD reg);
 void  tgl_hw_wr(DWORD reg, DWORD v);
+int   tgl_hw_fb(DWORD *base, DWORD *size);  /* adres liniowy i rozmiar pamięci karty */
+
+/* hw.c: listy komend ICD w buforach AGP oryginału (G4, docs/07). Lista jest jedna na proces:
+ * tgl_list.p to miejsce następnego słowa, tgl_list.end granica (z zapasem). Kto zaczyna
+ * pisać do świeżej listy (tgl_list.fresh), wysyła najpierw pełny stan. */
+struct tgl_list {
+    DWORD *p, *end;
+    DWORD *base;
+    int fresh;                  /* lista pusta od ostatniego uruchomienia: stan od nowa */
+    void *owner;                /* kontekst, którego stan jest w tej liście */
+    int ok;                     /* bufory przydzielone */
+};
+extern struct tgl_list tgl_list;
+/* Rośnie przy każdym potwierdzonym końcu pracy układu (tgl_list_idle): tekstura użyta przy
+ * tej samej wartości może być jeszcze czytana przez układ. */
+extern DWORD tgl_idle_count;
+int   tgl_list_open(void);                  /* 1: są bufory list */
+void  tgl_list_close(void);
+int   tgl_list_flush(void);                 /* uruchamia zapisaną część; TGL_HW_* */
+int   tgl_list_idle(DWORD ms);              /* czeka na koniec list, 2D i kolejki; 0 = bezczynny */
+int   tgl_list_room(DWORD words);           /* miejsce na words słów, w razie potrzeby flush */
 
 #endif

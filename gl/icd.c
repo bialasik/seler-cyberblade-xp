@@ -393,10 +393,18 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.null = GetPrivateProfileIntA("gl", "null", 0, TGL_INI);
         tgl_cfg.hw = GetPrivateProfileIntA("gl", "hw", 1, TGL_INI);
         tgl_cfg.vram = GetPrivateProfileIntA("gl", "vram", 1, TGL_INI);
+        tgl_cfg.tri = GetPrivateProfileIntA("gl", "tri", 1, TGL_INI);
+        tgl_cfg.dither = GetPrivateProfileIntA("gl", "dither", 1, TGL_INI);
+        tgl_cfg.listkb = GetPrivateProfileIntA("gl", "listkb", 128, TGL_INI);
+        if (tgl_cfg.listkb < 4)
+            tgl_cfg.listkb = 4;
+        tgl_cfg.tex = GetPrivateProfileIntA("gl", "tex", 1, TGL_INI);
+        tgl_cfg.tex32 = GetPrivateProfileIntA("gl", "tex32", 0, TGL_INI);
         if (!GetModuleFileNameA(NULL, exe, sizeof(exe)))
             exe[0] = 0;
-        tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d vram=%d",
-                exe, tgl_cfg.null, tgl_cfg.hw, tgl_cfg.vram);
+        tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d vram=%d"
+                " tri=%d dither=%d listkb=%d tex=%d tex32=%d", exe, tgl_cfg.null, tgl_cfg.hw,
+                tgl_cfg.vram, tgl_cfg.tri, tgl_cfg.dither, tgl_cfg.listkb, tgl_cfg.tex, tgl_cfg.tex32);
     } else if (reason == DLL_PROCESS_DETACH) {
         tgl_log("koniec procesu");
         tgl_run_atexit();

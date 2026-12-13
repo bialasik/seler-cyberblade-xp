@@ -15,6 +15,7 @@
  */
 #include "tgl.h"
 #include <ddraw.h>
+#include <ddrawi.h>
 #include <d3d.h>
 
 #include "main/glheader.h"
@@ -24,6 +25,9 @@
 #include "surf.h"
 
 typedef HRESULT (WINAPI *PFN_DDCREATEEX)(GUID *, void **, REFIID, IUnknown *);
+
+DWORD tgl_surf_lost_gen;
+static DWORD dd_gen = 1;            /* rośnie po zwolnieniu obiektu DirectDraw */
 
 static struct {
     CRITICAL_SECTION cs;
@@ -130,6 +134,8 @@ void tgl_dd_release(void)
         g.primary = NULL;
         g.dd = NULL;
         g.have_z[0] = g.have_z[1] = 0;
+        dd_gen++;                   /* powierzchnie tekstur zginęły razem z obiektem */
+        tgl_surf_lost_gen++;
     }
     LeaveCriticalSection(&g.cs);
 }
@@ -157,6 +163,8 @@ struct tgl_vrb {
     LONG pitch;
     int cpp;
     int sysmem;                     /* powierzchnia w pamięci systemowej */
+    int hwok;                       /* hwoff sprawdzony: układ może tu rysować (G4) */
+    DWORD hwoff;                    /* przesunięcie w pamięci karty w bajtach */
 };
 
 static inline struct tgl_vrb *vrb(struct gl_renderbuffer *rb)
@@ -507,6 +515,8 @@ static HRESULT surf_create(struct tgl_vrb *v, GLuint w, GLuint h, int sysmem)
     return r;
 }
 
+static void hw_locate(struct tgl_vrb *v);
+
 static GLboolean vrb_storage(GLcontext *ctx, struct gl_renderbuffer *rb, GLenum ifmt,
                              GLuint w, GLuint h)
 {
@@ -535,9 +545,100 @@ static GLboolean vrb_storage(GLcontext *ctx, struct gl_renderbuffer *rb, GLenum 
     }
     rb->Width = w;
     rb->Height = h;
-    tgl_log("surf: bufor %d %ux%u: %08lx, pitch %ld%s", v->kind, w, h, (DWORD)v->mem,
-            (long)v->pitch, v->sysmem ? " (pamięć systemowa)" : "");
+    hw_locate(v);
+    tgl_log("surf: bufor %d %ux%u: %08lx, pitch %ld%s, w karcie %s%06lx", v->kind, w, h,
+            (DWORD)v->mem, (long)v->pitch, v->sysmem ? " (pamięć systemowa)" : "",
+            v->hwok ? "+" : "?", v->hwoff);
     return GL_TRUE;
+}
+
+/* Położenie powierzchni w pamięci karty dla układu (G4). Adres z Lock to alias DirectDraw,
+ * więc bierzemy fpVidMem z opisu powierzchni (ten sam, który dostaje HAL) minus początek
+ * pamięci karty z bloku HAL-a, i sprawdzamy go jednym słowem zapisanym przez alias. */
+static int vid_offset(LPDIRECTDRAWSURFACE7 surf, BYTE *mem, DWORD *off, const char *what)
+{
+    DWORD fb, size, vm, save, magic;
+    volatile DWORD *a, *b;
+    int same;
+
+    if (!surf || !mem || !tgl_hw_fb(&fb, &size))
+        return 0;
+    vm = (DWORD)((LPDDRAWI_DDRAWSURFACE_INT)surf)->lpLcl->lpGbl->fpVidMem;
+    if (vm < fb || vm - fb >= size || ((vm - fb) & 15) || IsBadReadPtr((void *)vm, 4)) {
+        tgl_log("surf: %s: fpVidMem %08lx poza pamięcią karty %08lx+%lx", what, vm, fb, size);
+        return 0;
+    }
+    a = (volatile DWORD *)mem;
+    b = (volatile DWORD *)vm;
+    magic = 0x5A17C3E1u ^ vm;
+    save = *a;
+    *a = magic;
+    __asm__ __volatile__("lock; addl $0, (%%esp)" ::: "memory");
+    same = *b == magic;
+    *a = save;
+    if (!same) {
+        tgl_log("surf: %s: fpVidMem %08lx nie pokrywa się z aliasem %08lx", what, vm, (DWORD)mem);
+        return 0;
+    }
+    *off = vm - fb;
+    return 1;
+}
+
+static void hw_locate(struct tgl_vrb *v)
+{
+    char what[16];
+
+    v->hwok = 0;
+    if (v->sysmem)
+        return;
+    wsprintfA(what, "bufor %d", v->kind);
+    v->hwok = vid_offset(v->surf, v->mem, &v->hwoff, what);
+}
+
+int tgl_vrb_hw(struct gl_renderbuffer *rb, DWORD *off, DWORD *pitch)
+{
+    struct tgl_vrb *v;
+
+    if (!tgl_vrb_is(rb))
+        return 0;
+    v = vrb(rb);
+    if (!v->hwok || !v->surf)
+        return 0;
+    *off = v->hwoff;
+    *pitch = (DWORD)v->pitch;
+    return 1;
+}
+
+/* Wypełnienie prostokąta (współrzędne od góry) przez Blt naszego HAL-a: kolor (COLORFILL)
+ * albo Z (DEPTHFILL). Zwraca 1, gdy Blt przyjęty; koniec pracy układu sprawdza wołający. */
+int tgl_vrb_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD value)
+{
+    struct tgl_vrb *v = vrb(rb);
+    DDBLTFX fx;
+    RECT r;
+    HRESULT hr;
+    DWORD flags;
+
+    if (!tgl_vrb_is(rb) || !v->surf || w <= 0 || h <= 0)
+        return 0;
+    ZeroMemory(&fx, sizeof fx);
+    fx.dwSize = sizeof fx;
+    if (v->kind == TGL_VRB_Z16 || v->kind == TGL_VRB_Z24S8) {
+        flags = DDBLT_DEPTHFILL;
+        fx.dwFillDepth = value;
+    } else {
+        flags = DDBLT_COLORFILL;
+        fx.dwFillColor = value;
+    }
+    SetRect(&r, x, y, x + w, y + h);
+    hr = IDirectDrawSurface7_Blt(v->surf, &r, NULL, NULL, flags | DDBLT_WAIT, &fx);
+    if (hr != DD_OK) {
+        static int logged;
+        if (logged++ < 8)
+            tgl_log("surf: wypełnienie bufora %d = %08lx", v->kind, (DWORD)hr);
+        return 0;
+    }
+    return 1;
 }
 
 static void vrb_delete(struct gl_renderbuffer *rb)
@@ -647,9 +748,11 @@ int tgl_vrb_validate(struct gl_renderbuffer *rb)
     if (IDirectDrawSurface7_IsLost(v->surf) != DDERR_SURFACELOST)
         return 0;
     tgl_log("surf: bufor %d utracony, odtwarzam", v->kind);
+    tgl_surf_lost_gen++;
     v->mem = NULL;
     if (IDirectDrawSurface7_Restore(v->surf) != DD_OK || !surf_addr(v))
         return -1;
+    hw_locate(v);
     return 0;
 }
 
@@ -701,4 +804,126 @@ void tgl_clipper_free(void *clipper)
         return;
     IDirectDrawClipper_Release((LPDIRECTDRAWCLIPPER)clipper);
     tgl_dd_release();
+}
+
+/* ------------------------------------------------------- tekstury (G4b) */
+
+#define TS(t) ((LPDIRECTDRAWSURFACE7)(t)->s)
+
+static void tex_pf(DDPIXELFORMAT *pf, int fmt)
+{
+    ZeroMemory(pf, sizeof *pf);
+    pf->dwSize = sizeof *pf;
+    switch (fmt) {
+    case TGL_TF_565:
+        pf->dwFlags = DDPF_RGB;
+        pf->dwRGBBitCount = 16;
+        pf->dwRBitMask = 0xF800; pf->dwGBitMask = 0x07E0; pf->dwBBitMask = 0x001F;
+        break;
+    case TGL_TF_1555:
+        pf->dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS;
+        pf->dwRGBBitCount = 16;
+        pf->dwRBitMask = 0x7C00; pf->dwGBitMask = 0x03E0; pf->dwBBitMask = 0x001F;
+        pf->dwRGBAlphaBitMask = 0x8000;
+        break;
+    case TGL_TF_4444:
+        pf->dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS;
+        pf->dwRGBBitCount = 16;
+        pf->dwRBitMask = 0x0F00; pf->dwGBitMask = 0x00F0; pf->dwBBitMask = 0x000F;
+        pf->dwRGBAlphaBitMask = 0xF000;
+        break;
+    case TGL_TF_8888:
+        pf->dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS;
+        pf->dwRGBBitCount = 32;
+        pf->dwRBitMask = 0xFF0000; pf->dwGBitMask = 0xFF00; pf->dwBBitMask = 0xFF;
+        pf->dwRGBAlphaBitMask = 0xFF000000u;
+        break;
+    case TGL_TF_L8:
+        pf->dwFlags = DDPF_LUMINANCE;
+        pf->dwLuminanceBitCount = 8;
+        pf->dwLuminanceBitMask = 0xFF;
+        break;
+    case TGL_TF_A8L8:
+        pf->dwFlags = DDPF_LUMINANCE | DDPF_ALPHAPIXELS;
+        pf->dwLuminanceBitCount = 16;
+        pf->dwLuminanceBitMask = 0xFF;
+        pf->dwLuminanceAlphaBitMask = 0xFF00;
+        break;
+    }
+}
+
+static int tsurf_addr(struct tgl_tsurf *t)
+{
+    DDSURFACEDESC2 d;
+    HRESULT r;
+
+    ZeroMemory(&d, sizeof d);
+    d.dwSize = sizeof d;
+    r = IDirectDrawSurface7_Lock(TS(t), NULL, &d, DDLOCK_WAIT | DDLOCK_NOSYSLOCK, NULL);
+    if (r != DD_OK) {
+        tgl_log("surf: tekstura: Lock = %08lx", (DWORD)r);
+        return 0;
+    }
+    t->mem = d.lpSurface;
+    t->pitch = d.lPitch;
+    IDirectDrawSurface7_Unlock(TS(t), NULL);
+    return t->mem && vid_offset(TS(t), t->mem, &t->off, "tekstura");
+}
+
+int tgl_tsurf_create(struct tgl_tsurf *t, int w, int h, int fmt)
+{
+    DDSURFACEDESC2 d;
+    HRESULT r;
+
+    ZeroMemory(t, sizeof *t);
+    if (!g.dd)
+        return -1;
+    ZeroMemory(&d, sizeof d);
+    d.dwSize = sizeof d;
+    d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
+    d.dwWidth = w;
+    d.dwHeight = h;
+    d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
+    tex_pf(&d.ddpfPixelFormat, fmt);
+    r = IDirectDraw7_CreateSurface(g.dd, &d, (LPDIRECTDRAWSURFACE7 *)&t->s, NULL);
+    if (r != DD_OK) {
+        t->s = NULL;
+        if (r == DDERR_OUTOFVIDEOMEMORY)
+            return 1;
+        {
+            static int logged;
+            if (logged++ < 8)
+                tgl_log("surf: tekstura %dx%d format %d = %08lx", w, h, fmt, (DWORD)r);
+        }
+        return -1;
+    }
+    t->gen = dd_gen;
+    if (!tsurf_addr(t)) {
+        tgl_tsurf_free(t);
+        return -1;
+    }
+    return 0;
+}
+
+int tgl_tsurf_alive(const struct tgl_tsurf *t)
+{
+    return t->s && t->gen == dd_gen;
+}
+
+void tgl_tsurf_free(struct tgl_tsurf *t)
+{
+    if (tgl_tsurf_alive(t))
+        IDirectDrawSurface7_Release(TS(t));
+    ZeroMemory(t, sizeof *t);
+}
+
+int tgl_tsurf_restore(struct tgl_tsurf *t)
+{
+    if (!tgl_tsurf_alive(t))
+        return -1;
+    if (IDirectDrawSurface7_IsLost(TS(t)) != DDERR_SURFACELOST)
+        return 0;
+    if (IDirectDrawSurface7_Restore(TS(t)) != DD_OK || !tsurf_addr(t))
+        return -1;
+    return 1;
 }

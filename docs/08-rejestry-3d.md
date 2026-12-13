@@ -208,7 +208,7 @@ jednostki 0.
 | --- | --- | --- |
 | 0x2D38 | bity 28–31 = pierwsze gniazdo jednostki 0, bity 24–27 = pierwsze gniazdo jednostki 1; bity 15/14 = ramka U/V jednostki 1 | pewne |
 | 0x2D30 | jednostka 0: bity 28–31 = ostatnie gniazdo (8 przy 9 poziomach, 0 bez mipmap), 24–25 = filtr mipmap (0 brak, 1 najbliższy, 2 liniowy), bit 27 = filtr anizotropowy, bity 16 i 19 = filtr pomniejszania liniowy, bity 10 i 13 = filtr powiększania liniowy, bity 0–9 = przesunięcie LOD (ułamek stałoprzecinkowy z 5 bitami po przecinku: +1.0 = 0x020, −1.0 = 0x3E0) | pewne (kodowanie), prawdopodobne (znaczenie bitów 28–31 i 0–9) |
-| 0x2D34 | jednostka 1, układ jak 0x2D30 (0x90092520 dla jednej tekstury 128×128 w gnieździe 9) | pewne |
+| 0x2D34 | jednostka 1, układ jak 0x2D30 (0x90092520 dla jednej tekstury 128×128 w gnieździe 9); bity 5–8 = pierwsze gniazdo jednostki 1 (to samo co bity 24–27 rejestru 0x2D38); w G4 Quake 3 z mapami światła na jednostce 1 rysuje się poprawnie | pewne |
 | 0x2DC8 | log2: bity 28–31 szerokość jednostki 0, 24–27 szerokość jednostki 1, 20–23 wysokość jednostki 0, 16–19 wysokość jednostki 1; młodszy bajt 0xFF | pewne |
 | 0x2DD4, 0x2DD8 | skala współrzędnych jednostki 0 i 1: bity 16–31 = 4096/szerokość, 0–15 = 4096/wysokość (wyjątek: rozmiar 1 daje 0x400 i 0x4) | pewne (2–2048), do sprawdzenia dla 1 |
 | 0x2D28 | kolor ramki (ARGB) | pewne |

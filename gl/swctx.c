@@ -33,6 +33,8 @@
 #include "tnl/t_vertex.h"
 #include "vbo/vbo.h"
 #include "surf.h"
+#include "hwtri.h"
+#include "hwtex.h"
 
 struct tgl_fb {
     struct gl_framebuffer *fb;
@@ -57,7 +59,8 @@ struct tgl_ctx {
     int null_attrs;             /* tryb null: układ wierzchołka zainstalowany */
     char *ext;                  /* nasz GL_EXTENSIONS, budowany przy pierwszym pytaniu */
     int hw_open;                /* tgl_hw_open udane albo nie: do zamknięcia przy zniszczeniu */
-    int hw;                     /* układ dostępny przez HAL (G2: tylko test) */
+    int hw;                     /* układ dostępny przez HAL */
+    struct hwtri *hwt;          /* trójkąty przez układ (G4) */
 };
 
 /*
@@ -393,12 +396,27 @@ static const GLubyte *drv_get_string(GLcontext *ctx, GLenum name)
     }
 }
 
+struct hwtri *tgl_ctx_hwtri(GLcontext *ctx)
+{
+    return tgl_of(ctx)->hwt;
+}
+
 static void drv_update_state(GLcontext *ctx, GLuint new_state)
 {
     _swrast_InvalidateState(ctx, new_state);
     _swsetup_InvalidateState(ctx, new_state);
     _vbo_InvalidateState(ctx, new_state);
     _tnl_InvalidateState(ctx, new_state);
+    if (tgl_of(ctx)->hwt)
+        hwtri_update(ctx);
+}
+
+static void drv_clear(GLcontext *ctx, GLbitfield mask)
+{
+    if (tgl_of(ctx)->hwt)
+        mask = hwtri_clear(ctx, mask);
+    if (mask)
+        _swrast_Clear(ctx, mask);
 }
 
 static void drv_get_buffer_size(GLframebuffer *fb, GLuint *w, GLuint *h)
@@ -427,12 +445,21 @@ static void drv_flush(GLcontext *ctx)
 {
     struct tgl_ctx *c = tgl_of(ctx);
 
+    if (c->hwt)
+        hwtri_flush(ctx);
     if (!c->draw || !c->draw->fb || ctx->DrawBuffer != c->draw->fb)
         return;
     if (!c->pf.db || ctx->DrawBuffer->_ColorDrawBufferIndexes[0] == BUFFER_FRONT_LEFT) {
         _swrast_flush(ctx);
         present(ctx, c->draw, c->hdc, BUFFER_FRONT_LEFT);
     }
+}
+
+static void drv_finish(GLcontext *ctx)
+{
+    drv_flush(ctx);
+    if (tgl_of(ctx)->hwt)
+        hwtri_finish(ctx);
 }
 
 static void drv_clear_null(GLcontext *ctx, GLbitfield mask)
@@ -519,9 +546,10 @@ struct tgl_ctx *tgl_ctx_create(HDC hdc, const struct tgl_pf *pf)
     f.GetBufferSize = drv_get_buffer_size;
     f.Viewport = drv_viewport;
     f.Flush = drv_flush;
-    f.Finish = drv_flush;
-    if (tgl_cfg.null)
-        f.Clear = drv_clear_null;
+    f.Finish = drv_finish;
+    f.Clear = tgl_cfg.null ? drv_clear_null : drv_clear;
+    if (tgl_cfg.hw && tgl_cfg.vram && tgl_cfg.tri && tgl_cfg.tex && !tgl_cfg.null)
+        hwtex_init_functions(&f);
 
     ctx = &c->gl;
     if (!_mesa_initialize_context(ctx, vis, NULL, &f, c)) {
@@ -569,6 +597,8 @@ struct tgl_ctx *tgl_ctx_create(HDC hdc, const struct tgl_pf *pf)
         c->hw_open = 1;
         c->hw = tgl_hw_open();
     }
+    if (c->hw && tgl_cfg.vram && !tgl_cfg.null)
+        c->hwt = hwtri_create(ctx);
     return c;
 }
 
@@ -577,8 +607,12 @@ void tgl_ctx_destroy(struct tgl_ctx *c)
     GLcontext *ctx = &c->gl;
     GET_CURRENT_CONTEXT(cur);
 
+    if (c->hwt)
+        hwtri_finish(ctx);
     if (cur == ctx)
         _mesa_make_current(NULL, NULL, NULL);
+    hwtri_destroy(c->hwt);
+    c->hwt = NULL;
     _swsetup_DestroyContext(ctx);
     _tnl_DestroyContext(ctx);
     _vbo_DestroyContext(ctx);
@@ -617,6 +651,8 @@ int tgl_ctx_make_current(struct tgl_ctx *c, HDC hdc)
     if (ok) {
         c->hdc = hdc;
         c->draw = f;
+        if (c->hwt)
+            hwtri_update(&c->gl);
     }
     return ok;
 }
@@ -650,11 +686,14 @@ int tgl_swap(HDC hdc)
     if (!f->pf.db)
         return 1;
     if (ctx && ctx->DrawBuffer == f->fb) {
-        _mesa_notifySwapBuffers(ctx);   /* opróżnia wierzchołki i swrast */
+        _mesa_notifySwapBuffers(ctx);   /* opróżnia wierzchołki, swrast i listę układu */
         _swrast_flush(ctx);
         present(ctx, f, hdc, BUFFER_BACK_LEFT);
         fb_check_size(ctx, f);
         fb_validate(f);
+        hwtex_frame();
+        if (tgl_of(ctx)->hwt)
+            hwtri_update(ctx);
     } else if (ctx) {
         present(ctx, f, hdc, BUFFER_BACK_LEFT);
     }

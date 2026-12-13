@@ -301,6 +301,102 @@ samego Z z zachowaniem szablonu czyta pamięć karty.
   pamięci karty z G+0x20 (0xCCD92000). Przesunięcie powierzchni w pamięci karty, potrzebne układowi,
   trzeba liczyć względem aliasu powierzchni głównej albo z opisu powierzchni w DirectDraw.
 
+## G4: rysowanie przez układ (13.12.2026)
+
+Pliki: `gl/hwtri.c` (trójkąty i stan układu), `gl/hwtex.c` (tekstury w pamięci karty), lista
+komend w `gl/hw.c`, wypełnienia i powierzchnie tekstur w `gl/surf.c`. Ustawienia w `TRIDGL.INI`:
+`tri=1` (domyślne; 0 = rysuje swrast jak w G3), `tex=1` (domyślne; 0 = teksturowane trójkąty
+rysuje swrast), `tex32=0` (tekstury bez rozmiaru w 16 bitach; 1 = w 32 bitach), `dither=1`,
+`listkb=128` (co ile KB lista idzie do układu).
+
+**Jak to działa** (pewne, sprawdzone obrazami):
+
+- **Wierzchołki.** Potok tnl Mesy liczy wierzchołki od razu w formacie układu (`docs/08`):
+  x, y w pikselach celu z y od góry i środkiem piksela w liczbach całkowitych (x − 0,5,
+  H − y − 0,5), z w [0, 1], 1/w, kolor ARGB, potem u, v jednostek 0 i 1. Trójkąt to słowo komendy
+  i trzy wierzchołki kopiowane do listy. Culling i `glPolygonOffset` liczy CPU, cieniowanie płaskie
+  to kolor ostatniego wierzchołka wpisany we wszystkie trzy.
+- **Listy.** ICD pisze listy w wolnych buforach AGP oryginału (blok `TridHalIcd`), dwa odcinki
+  na zmianę, uruchomienie co 128 KB, przy `glFlush`, SwapBuffers i przed każdym dostępem swrast
+  do buforów. Lista zaczyna się pełnym stanem, potem idą tylko zmiany.
+- **Stan.** Z (16 bit i 24+8), funkcja Z, zapis Z, dithering, mieszanie (współczynniki
+  dla celu 565, równanie dodawania), test alfa, dwie jednostki tekstur z trybami `glTexEnv`
+  REPLACE, MODULATE, DECAL i ADD według formatu bazowego (tabela GL 1.3), filtry i mipmapy,
+  zawijanie, lustro i obcięcie. Blok rejestrów tekstur idzie w kolejności oryginału z zapisu G1:
+  jedna jednostka, potem druga z bitem 7 rejestru 0x2D00.
+- **Tekstury.** Każdy poziom to powierzchnia DirectDraw `DDSCAPS_TEXTURE` w pamięci karty,
+  przydzielana przy pierwszym rysowaniu. Mesa trzyma kopię w formacie o układzie bajtów formatu
+  układu (565, 1555, 4444, 8888, L8, A8L8; GL_ALPHA i GL_INTENSITY jako A8L8), więc ładowanie to
+  kopia wierszy. Gdy brak miejsca, wypadają tekstury najdawniej użyte. Przed zapisem do poziomu,
+  który układ mógł jeszcze czytać, ICD czeka na koniec pracy układu. Utrata powierzchni (zmiana
+  trybu, DOS) wymusza ponowne załadowanie.
+- **Clear** koloru i Z16 to wypełnienia przez Blt naszego HAL-a.
+- **Do swrast** (po opróżnieniu listy i czekaniu na układ) idą: mgła, szablon, operacje
+  logiczne, maska koloru, `GL_BLEND` i `GL_COMBINE`, tekstury rzutowe, inne cele niż 565
+  w pamięci karty, tryby wypełnienia inne niż pełny, wygładzanie, wzorki, linie i punkty oraz
+  nożyczki węższe niż okienko widoku. Nożyczki obejmujące okienko widoku nic nie zmieniają, bo
+  tnl obcina do okienka (Quake 3 rysuje tak głowy postaci w HUD-zie).
+
+**Wyniki `GLBENCH`** (okno 640×480, 16 bpp, Z16, 3 klatki na test, µs na klatkę):
+
+| Test | G3 (swrast w pamięci karty) | G4a (bez tekstur) | G4b, tekstury 16 bit | G4b, tekstury 32 bit |
+| --- | --- | --- | --- | --- |
+| clear | 13 350 | 4 058 | | 3 763 |
+| imm | 113 312 | 9 534 | | 10 198 |
+| arrays | 111 365 | 8 706 | | 8 837 |
+| elts | 117 764 | 8 513 | | 8 331 |
+| tiny | 20 693 | 6 487 | | 6 651 |
+| culled | 15 305 | 5 618 | | 5 558 |
+| tex | 421 994 | (swrast) | 8 660 | 8 468 |
+| q3 | 1 185 509 | (swrast) | 13 624 | 17 053 |
+| q3pass | 1 645 579 | (swrast) | 18 015 | 20 129 |
+
+**Poprawność obrazów `GLBENCH`** (porównanie z G3):
+
+- Testy 1, 4, 6 identyczne co do piksela.
+- W testach 2, 3, 5 i 7 różnią się tylko piksele, których środek leży dokładnie na krawędzi
+  trójkąta: układ przypisuje je inaczej niż swrast (w teście 2: 10 137 pikseli, wszystkie po
+  stronie układu). GL dopuszcza obie reguły, wspólne krawędzie (elts) nie mają szczelin (pewne).
+- q3 i q3pass różnią się najwyżej o 16/255 (tekstury 16 bit, filtrowanie układu).
+- Wybór poziomu mipmapy przez układ zgadza się z GL: przesunięcie LOD o +0,5 (eksperyment)
+  nie zmieniło testu tex, a w q3 dało o 50% pikseli więcej różnych o ponad 16 (pewne).
+
+**Quake 3 Arena Demo 1.11** (`timedemo demo001`, okno 640×480, 16 bpp, tekstury 16 bit):
+
+| Wersja | fps |
+| --- | --- |
+| G0 tryb null (granica CPU: gra i rdzeń bez rysowania) | 77,7 |
+| G3 (swrast w pamięci karty) | ok. 0,5 |
+| G4b, nożyczki do swrast | 16,9 |
+| G4b, nożyczki obejmujące okienko widoku na układzie | **32,1** |
+
+W całym demie 3,9 mln trójkątów (1,8 mln odrzuconych przez culling), 5 471 Clear przez układ,
+121 721 bloków rejestrów tekstur (ok. 90 na klatkę), tekstury 6,5 MB w karcie bez usuwania, żadnego
+przekroczenia limitu czekania. Zrzuty `cl_avidemo` (6 z 68 klatek porównane z G0): ta sama treść,
+w tym naklejki krwi (przesunięcie Z i mieszanie), napisy HUD-u, głowy postaci, wybuchy
+(mieszanie addytywne), broń z odbiciem otoczenia i mapy światła; różnica ponad 48/255 w 0,03–0,15%
+pikseli (krawędzie), ponad 16/255 w 0,6–9,6% (tekstury 16 bit).
+
+**Bufory list znikają przy ponownym `DriverInit` (pewne, do naprawy).** Gdy proces zwolni ostatni
+obiekt DirectDraw w systemie, następny start programu DirectDraw lub OpenGL wywołuje `DriverInit`
+od nowa i oryginał przydziela bufory list jeszcze raz (IOCTL 0x8002, mini-VDD najpierw zwalnia
+poprzedni obszar). Liczba buforów zmienia się w cyklu: 4 wolne dwa, 3 z jednym wolnym, 3 bez
+wolnego pierścienia (HAL nie publikuje list), potem znowu 4 (logi z G3 i G4). Przy braku list ICD
+rysuje programowo, co trzecie uruchomienie programu OpenGL po restarcie może więc być
+kilkadziesiąt razy wolniejsze. To samo dzieje się bez tekstur ICD (`tex=0`). Przyczyna
+prawdopodobnie leży w aperturze AGP: przydział raz mieści 12 MB, raz 9 MB. Plan naprawy: HAL
+przechwytuje IOCTL 0x8002 oryginału i wydziela z przydziału własny obszar list ICD, niezależny od
+pierścienia oryginału (przy okazji pozwoli to na OpenGL obok kontekstu D3D). Do tego czasu testy
+wydajności robimy po restarcie Tecry (dwa pierwsze przebiegi mają listy).
+
+**Poprawione przy okazji:** zmiana stanu w środku listy szła do układu dopiero na początku
+następnej listy (G4a). Teraz każda zmiana stanu zaznacza go do wysłania przed najbliższym
+trójkątem.
+
+**Dalej (G5):** 32 fps w Quake 3 przy granicy CPU 78 fps. Trzeba zmierzyć, ile czasu klatki
+zajmują czekania (uruchomienie listy czeka na koniec poprzedniej, Clear i SwapBuffers przez HAL
+czekają na listy ICD), praca układu i koszt zmian stanu w Mesie, a potem naprawić bufory list.
+
 ## Ryzyka
 
 | Ryzyko | Co robimy |
@@ -308,6 +404,7 @@ samego Z z zachowaniem szablonu czyta pamięć karty.
 | Niepełny opis silnika 3D | G1 zrobione dla stanów Quake 3 (`docs/08`); otwarte punkty sprawdzamy obrazami w G4, czego nie umiemy, robi Mesa programowo |
 | ICD rysuje poza callbackami DirectDraw, równolegle z GDI | zbadane (G2): GDI i callbacki silnika działają pod Win16Mutex, ICD bierze tę samą blokadę na czas dostępu do układu; protokół `owner` z HAL-em działa (`hal/tridicd.h`) |
 | ICD a pierścień list oryginału | bufory tylko przy pustym pierścieniu i poza bieżącym i następnym; przy ContextCreate HAL zabiera je ICD (maska 0) i najpierw czeka na listy ICD |
+| Bufory list oryginału zmieniają się przy każdym `DriverInit` (G4: co trzecie uruchomienie bez list) | własny obszar list ICD wydzielony w HAL-u z przydziału AGP (do zrobienia) |
 | CRT MinGW-w64 a Windows 98 | sprawdzać importy względem bibliotek z Tecry (`tools/pe9x.py`) |
 | SSE na Windows 98 | Mesa sprawdza obsługę SSE przez system w czasie działania; kod kompilowany bez SSE, asembler SSE tylko po wykryciu; test niezamaskowanych wyjątków pominięty łatką (G0) |
 | Koszt rdzenia Mesy na CPU | bramka G0; szybkie ścieżki w sterowniku |
