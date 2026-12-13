@@ -80,7 +80,7 @@ Publiczne dane o CyberBlade XP są skąpe. Najpełniejszy opis rdzenia 0x9910 to
 | Fill rate | brak danych | 333 Mpix/s (iXBT) | 332 Mpix/s, 1328 Mtex/s |
 | API | DX6 (vgamuseum); Toshiba: Direct3D i OpenGL | brak OpenGL w VI 2001 (Tom's) | sprzętowy interfejs DX7, OpenGL ICD 1.0/1.2 |
 | RAMDAC | brak danych; `tridentfb` przyjmuje 350 MHz | 300 MHz (Tom's) | 230 MHz |
-| T&L | niepotwierdzone (forum VOGONS) | brak danych | „adaptacyjny podział T&L z CPU” |
+| T&L | niepotwierdzone (forum VOGONS); sterowniki 6046 i 6077 go nie programują (`docs/03`) | brak danych | „adaptacyjny podział T&L z CPU” |
 | Wideo | MPEG-2/DVD, konwersja YUV, skalowanie | MC (Tom's) | MC/IDCT, DXVA, YUV planar |
 
 Broszura T64 obiecuje też Z/W 16/24/32-bit, 8-bitowy stencil, filtrowanie trójliniowe i anizotropowe, kompresję tekstur oraz cube mapping. To marketing jednego członka rodziny, nie pomiar CyberBlade XP.

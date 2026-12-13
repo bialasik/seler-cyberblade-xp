@@ -81,6 +81,27 @@ Sterownik to klasyczny HAL DirectX 7 bez sprzętowego T&L: całą geometrię lic
 | Filtrowanie | punkt, liniowe, mipmapy trójliniowe, anizotropowe | `dwTextureFilterCaps` = 0x1F03073F |
 | Głębia renderowania i Z | 16 i 32 bit | `dwDeviceRenderBitDepth` = `dwDeviceZBufferBitDepth` = 0x500 |
 
+**Czy układ ma T&L, którego sterownik nie używa? (13.12.2026, pliki z `work/tecra/bak6077/`)**
+Żaden znany sterownik go nie programuje:
+- HAL Toshiby 6046 zeruje `D3DHAL_D3DEXTENDEDCAPS` i nie ustawia świateł ani przetwarzania
+  wierzchołków (pewne, z kodu).
+- Nowszy HAL Tridenta 6077 ma tę strukturę jako stałą: `dwVertexProcessingCaps` = 0,
+  `wMaxVertexBlendMatrices` = 0, za to `dwMaxActiveLights` = 0xFFFFFFFF i 6 płaszczyzn obcinania
+  użytkownika. Bez `dwVertexProcessingCaps` runtime DX7 nie wybiera urządzenia T&L, więc
+  te wartości prawdopodobnie tylko powielają liczby z przetwarzania programowego (prawdopodobne).
+- Oba HAL-e zapisują pakietami ten sam zestaw 66 rejestrów (2D, początek obrazu, 3D
+  0x2C00–0x2DD8, 0x2F10, 0x2F60). Nie ma rejestrów na macierze, światła ani wierzchołki
+  nieprzekształcone; port wierzchołka i formaty z G1 przyjmują tylko x, y, z, 1/w po
+  przekształceniu (pewne co do sterowników).
+- ICD OpenGL Tridenta `TRIDICDF.DLL` (6077) ma ścieżkę geometrii na CPU („Generic/MMX”,
+  zmienna `__GL_FORCE_MMX`), bez śladu geometrii w układzie.
+- Broszura Blade T64 mówi o „adaptacyjnym podziale T&L z CPU”, czyli o geometrii liczonej przez
+  procesor, przy 1,8 mln bramek (`docs/01`); to za mało na osobny układ geometrii (prawdopodobne).
+
+Nieużywanego T&L w krzemie nie da się wykluczyć bez dokumentacji, ale nic na nie nie wskazuje.
+Dla OpenGL nie miałoby to znaczenia: w Quake 3 granicą jest wypełnianie pikseli przez układ,
+a CPU ma zapas (1024×768: 58 fps z samą pracą CPU wobec 23 fps z układem, `docs/09`).
+
 Formaty tekstur (18; dla niektórych gier sterownik celowo zgłasza mniej):
 
 - RGB: X1R5G5B5, A1R5G5B5, A4R4G4B4, R5G6B5, X8R8G8B8, A8R8G8B8.
