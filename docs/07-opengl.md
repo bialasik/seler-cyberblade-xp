@@ -147,11 +147,28 @@ Klatka: Clear koloru i Z, scena, SwapBuffers; 2000 trójkątów, czas do `glFini
 - Format pikseli wybrany przez grę: 1 (16 bpp, Z 16, bez szablonu; demo ma `r_stencilbits 0`).
 - G0 zamknięte. Dalej G1: opis rejestrów silnika 3D potrzebnych Quake 3.
 
+## Wyniki G1 (13.12.2026)
+
+Przemiatanie stanów D3D7 (`STATESWP.EXE`, 385 eksperymentów) z zapisem list oryginału i
+`tools/tecra/g1map.py`. Opis rejestrów: `docs/08-rejestry-3d.md`.
+
+- Znane kodowanie (pewne, z zapisu list) wszystkiego, czego Quake 3 używa: format wierzchołka i
+  komenda trójkąta, cel rysowania i bufor Z (adres, pitch, format, funkcja, zapis), test alfa,
+  współczynniki mieszania, culling, Z-bias (naklejki), tekstury (13 formatów z DXT, rozmiary
+  1–2048 także prostokątne, gniazda poziomów mipmap, adresowanie, filtry, przesunięcie LOD) i
+  kombinery dwóch jednostek (tabele operacji i argumentów; odpowiedniki GL_REPLACE, GL_MODULATE,
+  GL_DECAL, GL_ADD). Do tego szablon i mgła.
+- Układ ma dwie jednostki tekstur ze wspólną pulą co najmniej 10 gniazd na poziomy mipmap.
+- Do sprawdzenia obrazami w G4: wierzchołek koloru przy cieniowaniu płaskim, punkty i linie, alfa
+  celu i cel 32 bit, dwa banki 0x2D00, klucz koloru, indeks tablicy mgły, liczba gniazd.
+- G1 zamknięte w zakresie Quake 3. Dalej G2 (wspólny pierścień list) i G3 (rysowanie do
+  powierzchni DirectDraw).
+
 ## Ryzyka
 
 | Ryzyko | Co robimy |
 | --- | --- |
-| Niepełny opis silnika 3D | G1 systematycznie, czarna skrzynka na zapisie list; czego nie umiemy, robi Mesa programowo |
+| Niepełny opis silnika 3D | G1 zrobione dla stanów Quake 3 (`docs/08`); otwarte punkty sprawdzamy obrazami w G4, czego nie umiemy, robi Mesa programowo |
 | ICD rysuje poza callbackami DirectDraw, równolegle z GDI | G2: kolejność przez wspólny pierścień i blokadę Win16Mutex przy uruchamianiu list; zbadać przed G4 |
 | CRT MinGW-w64 a Windows 98 | sprawdzać importy względem bibliotek z Tecry (`tools/pe9x.py`) |
 | SSE na Windows 98 | Mesa sprawdza obsługę SSE przez system w czasie działania; kod kompilowany bez SSE, asembler SSE tylko po wykryciu; test niezamaskowanych wyjątków pominięty łatką (G0) |

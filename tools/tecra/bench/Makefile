@@ -26,7 +26,8 @@ LDFLAGS := -nostdlib -s \
 LIBS    := -lddraw -ldxguid -lopengl32 -lgdi32 -luser32 -lkernel32 -lgcc
 
 EXES    := build/ddtest.exe build/d3dbench.exe build/engtest.exe build/fliptest.exe \
-           build/gdistres.exe build/capdump.exe build/listtest.exe build/glbench.exe
+           build/gdistres.exe build/capdump.exe build/listtest.exe build/glbench.exe \
+           build/stateswp.exe
 
 all: $(EXES) check
 

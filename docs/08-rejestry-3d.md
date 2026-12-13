@@ -1,0 +1,340 @@
+# Rejestry silnika 3D CyberBlade XP (etap G1)
+
+Opis rejestrów stanu silnika 3D potrzebnych do rysowania w ICD OpenGL (`docs/07`, etap G4). Źródło:
+przemiatanie stanów Direct3D 7 programem `STATESWP.EXE` z zapisem list komend oryginalnego HAL-a
+(13.12.2026, 385 eksperymentów, wszystkie bez błędu). Kod oryginału posłużył tylko do ustalenia
+formatu pakietu wielorejestrowego. Wszystko niżej opisuje zachowanie sprzętu własnymi słowami.
+
+**Pewność.** „Pewne” znaczy: tak koduje ten stan oryginał, co widać wprost w zapisie list. Czy układ
+rozumie pole tak, jak sugeruje nazwa stanu D3D, sprawdzą dopiero obrazy z naszego ICD w etapie G4.
+Gdzie wniosek wykracza poza sam zapis, jest oznaczony jako prawdopodobny albo do sprawdzenia.
+
+## Metoda
+
+- `tools/tecra/bench/stateswp.c` tworzy w oknie urządzenie D3D7 HAL z celem 256×256 (565), buforem
+  Z 16 bit i teksturą 256×256 565 z 9 poziomami mipmap. Każdy eksperyment dostaje własny znacznik
+  (1000 + numer): ustawienie jednego stanu, trójkąt, przywrócenie wartości wyjściowej, trójkąt, Lock.
+- Zapis list (`[hal] capture=4`, `CAPDUMP.EXE`) daje słowa, które oryginał wysłał dla każdego
+  znacznika. `tools/tecra/g1map.py` śledzi wartości rejestrów przez cały zapis i dla każdego
+  eksperymentu pokazuje zapisy przed pierwszym trójkątem (kodowanie wartości) i przed drugim (powrót).
+- Grupy: stany renderowania (Z, alfa, mieszanie, culling, mgła, szablon, Z-bias), stany jednostek
+  0 i 1 (operacje i argumenty kombinera, adresowanie, filtry, mipmapy), wszystkie formaty tekstur
+  zgłaszane przez HAL, rozmiary od 1×1 do 2048×2048.
+- Uruchomienie: `tecractl.py hal-new --capture 4`, restart, `CAPDUMP - r`, `STATESWP`,
+  `CAPDUMP C:\TRIDTEST\CAPG1.BIN`, potem `g1map.py CAPG1.BIN STATESWP.TXT` (`--by-reg`,
+  `--mark N`).
+
+W oknie oryginał po każdym opróżnieniu wysyła od nowa cały stan (ok. 50 rejestrów), więc każdy
+znacznik zaczyna się pełnym kompletem. Zmienione wartości widać jako różnice względem poprzednich.
+
+## Pakiet zapisu kilku rejestrów (0x7F9x, 0x7FAx)
+
+| Bity | Znaczenie |
+| --- | --- |
+| 31–22 | 0x1FE (`0x7F8…`), jak w zapisie jednego rejestru |
+| 21–20 | liczba rejestrów − 1 (1 albo 2; 0 to zwykły `0x7F88`, 3 to seria `0x7FB0`) |
+| 19–10 | indeks pierwszego rejestru: (rejestr − 0x2000)/4 |
+| 9–5 | przy trzech rejestrach: młodsze 5 bitów indeksu środkowego; przy dwóch powtórzone starsze bity |
+| 4–0 | młodsze 5 bitów indeksu ostatniego |
+
+Wszystkie rejestry pakietu leżą w jednym bloku 32 rejestrów (wspólne bity 9–5 indeksu). Słowa danych
+idą w kolejności rejestrów. Przykłady: `0x7F9C1305` = 0x2C10, 0x2C14; `0x7F9C270A` = 0x2C24, 0x2C28;
+`0x7FAC31AE` = 0x2C30, 0x2C34, 0x2C38; `0x7F9C8321` = 0x2C80, 0x2C84 (prawdopodobne: zgodne
+z polami cienia, z których oryginał bierze dane, i z wartościami w zapisie). Dekoder: `capdec.py`
+(`multi_regs`, `writes`).
+
+## Wierzchołek i komenda trójkąta
+
+**Format wierzchołka (0x2818, słowo `0xFF80_0000 | v` z v parzystym), pewne:**
+
+| Bity v | Znaczenie |
+| --- | --- |
+| 15 | z (float) |
+| 14 | rhw (float) |
+| 13 | kolor rozproszony (ARGB 8888, jedno słowo) |
+| 12 | kolor zwierciadlany (ARGB 8888, alfa = współczynnik mgły); oryginał włącza go dla specular i dla mgły |
+| 11–10 | u0, v0 (dwa floaty) |
+| 9–8 | u1, v1 (dwa floaty, druga jednostka) |
+| 7–0 | rodzaj prymitywu: 0x20 trójkąty, 0x10 linie (siatka), 0x00 punkty |
+| 22, 17–16 | stałe 1, 1, 1 we wszystkich przebiegach (0x43 w bitach 16–22) |
+
+Wierzchołek to x, y (floaty w pikselach celu), potem słowa w kolejności z, rhw, kolor, specular, u0,
+v0, u1, v1, tylko dla zapalonych bitów. Oryginał przepisuje wartości D3D bez przeliczania (te same
+floaty i ten sam ARGB). Przykład: trójkąt z kolorem i jedną teksturą to 1 + 3 × 7 słów.
+
+**Komenda trójkąta (0x281C, słowo `0xFF80_0000 | v` z v nieparzystym):**
+
+| Bity v | Znaczenie | Pewność |
+| --- | --- | --- |
+| 0 | komenda rysowania | pewne |
+| 4 | druga jednostka tekstur włączona | pewne |
+| 7 / 5 | cieniowanie Gourauda (0x80) / płaskie (0x20) | pewne (kodowanie), do sprawdzenia, który wierzchołek daje kolor |
+| 15 / 14 | trzy nowe wierzchołki / jeden nowy (`docs/03`) | pewne |
+| 16 | culling w układzie (razem z 0x2C04 bit 27) | pewne (kodowanie) |
+| 22, 21, 19 | stałe 1 | pewne |
+
+**Culling.** D3D CULL_CCW (domyślny) oryginał robi w układzie: zapala 0x2C04 bit 27 i bit 16
+komendy. CULL_CW robi na CPU (trójkąt nie trafia do listy). Najpewniej układ odrzuca tylko jedną
+orientację; drugą da się uzyskać zamianą kolejności wierzchołków (do sprawdzenia).
+
+**Punkty i siatka.** Oryginał wysyła wtedy komendę bez bitu 15 i inne słowa (12 na trójkąt,
+`docs/03`); nierozłożone, Quake 3 tego nie używa.
+
+## Cel rysowania, bufor Z, szablon
+
+| Rejestr | Zawartość | Pewność |
+| --- | --- | --- |
+| 0x2C50 | adres celu w pamięci karty (bajty) | pewne |
+| 0x2C54 | bity 0–15 = pitch celu w bajtach; 0x0C11 w bitach 16–31 przy celu 565 (bity 24–27 = ROP2, `docs/03`) | pewne dla 565 |
+| 0x2C80 | bit 15 = 1, bity 0–14 = wysokość celu | pewne (256 i 480) |
+| 0x2C84 | bit 29 = 1, bity 0–15 = szerokość celu | pewne (256 i 640) |
+| 0x2C94 | maska zapisu kolorów, 0xFFFFFFFF | pewne |
+| 0x2C24 | adres bufora Z (bajty) | pewne |
+| 0x2C28 | bity 0–12 = pitch Z w bajtach; bit 13 = 1 zawsze; bity 16–17 = format (0 = 16 bit, 3 = 24 bit Z + 8 bit szablonu); bit 28 = bufor W; bity 29–31 = funkcja Z | pewne |
+| 0x2C2C | stała 0x70000000 wysyłana przed buforem Z | pewne |
+| 0x2C60 | maska zapisu szablonu (bity 0–7) | pewne |
+| 0x2C64 | maska porównania szablonu (bity 0–7) | pewne |
+| 0x2C68 | wartość odniesienia szablonu (bity 0–7) | pewne |
+| 0x2C6C | adres bufora szablonu (ten sam co Z przy formacie 24+8) | pewne |
+| 0x2C70 | bity 25–27 = funkcja szablonu, 22–24 = operacja przy niezdanym teście, 19–21 = przy niezdanym Z, 16–18 = przy zdanym; bity 0–15 = 0x0400 (pitch szablonu?) | pewne (pola), do sprawdzenia (niski bajt) |
+
+**Funkcja porównania** (Z, alfa, szablon): kod = D3DCMP − 1, czyli 0 nigdy, 1 mniejsze, 2 równe,
+3 mniejsze lub równe, 4 większe, 5 różne, 6 większe lub równe, 7 zawsze (pewne).
+
+**Operacja szablonu**: kod = D3DSTENCILOP − 1: 0 zostaw, 1 zeruj, 2 zastąp, 3 zwiększ z nasyceniem,
+4 zmniejsz z nasyceniem, 5 odwróć, 6 zwiększ z zawinięciem, 7 zmniejsz z zawinięciem (pewne).
+
+**Bufor W** (`ZENABLE` = USEW): oryginał zapala bit 28 i odwraca funkcję (mniejsze lub równe staje
+się większe lub równe), czyli układ porównuje wtedy 1/w (prawdopodobne).
+
+**Formaty Z zgłaszane przez HAL**: 16 bit, 32 bit (24 Z + 8 szablonu), 32 bit bez szablonu.
+Kodowanie formatu 32 bit bez szablonu w 0x2C28 nie było mierzone.
+
+## Włączniki 0x2C00 i 0x2C04
+
+| Bit | 0x2C00 | Pewność |
+| --- | --- | --- |
+| 4 | zawsze 1 | pewne |
+| 8 | test szablonu | pewne |
+| 9 | tekstura skompresowana (DXT) w jednostce 0 | pewne (kodowanie) |
+| 12 | Z-bias | pewne |
+
+| Bit | 0x2C04 | Pewność |
+| --- | --- | --- |
+| 0 | dithering | pewne |
+| 1 | mieszanie alfa | pewne |
+| 2 | mgła | pewne |
+| 3 | kolor zwierciadlany | pewne |
+| 8 | perspektywa (zawsze 1; oryginał ignoruje `TEXTUREPERSPECTIVE`) | pewne |
+| 9 | teksturowanie w jednostce 1 | pewne |
+| 10 | teksturowanie w jednostce 0 | pewne |
+| 15 | test alfa | pewne |
+| 19 | zapis Z | pewne |
+| 20 | test Z | pewne |
+| 22 | kolejka zapisów w pamięci karty (`docs/03`, `docs/06`) | pewne |
+| 27 | culling w układzie | pewne (kodowanie) |
+| 6, 7, 18, 23, 25 | zawsze 1 w stanie D3D, znaczenie nieznane | — |
+
+Bit 5 (klucz koloru tekstury) nie zapalił się, bo tekstura testowa nie miała klucza.
+
+## Test alfa i mieszanie
+
+**0x2C34**: bity 29–31 = funkcja testu alfa, bity 16–23 = wartość odniesienia (pewne).
+**0x2C30, 0x2C38**: zero we wszystkich przebiegach.
+
+**0x2C3C, współczynniki mieszania** (pewne dla celu 565): bity 16–31 = współczynnik źródła,
+bity 0–15 = współczynnik celu, ten sam kod w obu połówkach.
+
+| Współczynnik | Kod |
+| --- | --- |
+| zero | 0x0000 |
+| jeden | 0x4100 |
+| kolor źródła | 0x0420 |
+| 1 − kolor źródła | 0x4520 |
+| alfa źródła | 0x0820 |
+| 1 − alfa źródła | 0x4920 |
+| kolor celu | 0x1040 |
+| 1 − kolor celu | 0x5140 |
+| alfa źródła z nasyceniem (jako źródło) | 0x0100 |
+
+Wzór: bity 5 i 6 wybierają piksel (0x20 źródło, 0x40 cel), bity 10, 11, 12 wybierają składową
+(kolor źródła, alfa źródła, kolor celu), a „1 −” dokłada 0x4100 (prawdopodobne). Cel 565 nie ma
+alfy, więc oryginał zamienia alfę celu na jedynkę (0x4100), a 1 − alfa celu na zero. Kodu alfy celu
+nie widać; do sprawdzenia przy celu 32 bit (przypuszczalnie 0x2040). D3D BOTHSRCALPHA i
+BOTHINVSRCALPHA to złożenie dwóch kodów.
+
+## Mgła
+
+| Rejestr | Zawartość | Pewność |
+| --- | --- | --- |
+| 0x2C08 | tryb: 0x10 = mgła z wierzchołka (alfa koloru zwierciadlanego), 0x1A = tablica liniowa, 0x1B = tablica wykładnicza (EXP i EXP2) | pewne |
+| 0x2C0C | kolor mgły (RGB 888) | pewne |
+| 0x2C10 | początek mgły (float) | pewne |
+| 0x2C14 | 1 / (koniec − początek) (float) | pewne |
+| 0x2CBC | 0x00020000 przed ładowaniem tablicy | pewne |
+| 0x2CC0 | port danych tablicy: 64 słowa po 4 bajty = 256 wpisów, wpis 0 w najmłodszym bajcie pierwszego słowa | pewne |
+
+Tablica przy trybie wykładniczym rośnie od 1 do 255, czyli trzyma ilość mgły (0 = brak, 255 =
+pełna). Indeks tablicy (z czy w, skala) do sprawdzenia. Quake 3 robi mgłę własnymi przebiegami
+z teksturą, więc w G4 wystarczy mgła z wierzchołka i liniowa.
+
+## Z-bias
+
+0x2C00 bit 12 włącza przesunięcie, 0x2C1C = −bias jako float (−1.0, −8.0, −16.0 dla `ZBIAS` 1, 8, 16),
+0x2C20 = −(bias · 1024) − 1 jako liczba całkowita (0xFFFFFBFF dla 1). Pewne kodowanie, do sprawdzenia,
+który rejestr działa przy buforze 16 bit. `glPolygonOffset` (Quake 3: naklejki) przeliczy się na
+te dwa pola w G4.
+
+## Tekstury
+
+**Gniazda poziomów.** Układ ma wspólną pulę co najmniej 10 gniazd (0–9) na poziomy mipmap obu
+jednostek. Każde gniazdo ma adres, pitch, szerokość i wysokość:
+
+| Rejestry | Zawartość gniazd | Pewność |
+| --- | --- | --- |
+| 0x2D50 + 4·n | adres poziomu w gnieździe n (bajty) | pewne |
+| 0x2D80–0x2D94 | pitch: dwa gniazda na rejestr, bity 16–28 gniazdo parzyste, 0–12 nieparzyste; bity 29 i 13 zapalone we wszystkich gniazdach, gdy działa tylko jednostka 0, a zgaszone w ostatnim gnieździe jednostki 0 i w gnieździe jednostki 1, gdy działają obie (znaczenie do sprawdzenia) | pewne (pitch) |
+| 0x2D98–0x2DA8 | szerokość: dwa gniazda na rejestr, w każdej połówce bity 12–15 = log2, bity 0–11 = szerokość w tekselach | pewne |
+| 0x2DB0–0x2DC0 | wysokość, kodowanie jak szerokość | pewne |
+
+Pitch to szerokość razy bajty na teksel, najmniej 16 bajtów. Dla DXT1 pitch = szerokość/2, dla
+DXT2–5 = szerokość (4 i 8 bitów na teksel).
+
+Jednostka 0 zajmuje gniazda od 0 (256×256 z mipmapami: 0–8). Jednostka 1 zaczyna od gniazda 9
+w tych przebiegach. Gdy jednostka 1 jest wyłączona, oryginał wpisuje w gniazdo 9 dalsze wartości
+jednostki 0.
+
+| Rejestr | Zawartość | Pewność |
+| --- | --- | --- |
+| 0x2D38 | bity 28–31 = pierwsze gniazdo jednostki 0, bity 24–27 = pierwsze gniazdo jednostki 1; bity 15/14 = ramka U/V jednostki 1 | pewne |
+| 0x2D30 | jednostka 0: bity 28–31 = ostatnie gniazdo (8 przy 9 poziomach, 0 bez mipmap), 24–25 = filtr mipmap (0 brak, 1 najbliższy, 2 liniowy), bit 27 = filtr anizotropowy, bity 16 i 19 = filtr pomniejszania liniowy, bity 10 i 13 = filtr powiększania liniowy, bity 0–9 = przesunięcie LOD (ułamek stałoprzecinkowy z 5 bitami po przecinku: +1.0 = 0x020, −1.0 = 0x3E0) | pewne (kodowanie), prawdopodobne (znaczenie bitów 28–31 i 0–9) |
+| 0x2D34 | jednostka 1, układ jak 0x2D30 (0x90092520 dla jednej tekstury 128×128 w gnieździe 9) | pewne |
+| 0x2DC8 | log2: bity 28–31 szerokość jednostki 0, 24–27 szerokość jednostki 1, 20–23 wysokość jednostki 0, 16–19 wysokość jednostki 1; młodszy bajt 0xFF | pewne |
+| 0x2DD4, 0x2DD8 | skala współrzędnych jednostki 0 i 1: bity 16–31 = 4096/szerokość, 0–15 = 4096/wysokość (wyjątek: rozmiar 1 daje 0x400 i 0x4) | pewne (2–2048), do sprawdzenia dla 1 |
+| 0x2D28 | kolor ramki (ARGB) | pewne |
+| 0x2D08 | TEXTUREFACTOR (ARGB) | pewne |
+
+Przy `MAXMIPLEVEL` = 2 oryginał przesuwa pierwsze gniazdo (0x2D38) na 2. Gdy tekstura ma jeden
+poziom, oryginał nie wysyła przesunięcia LOD ani filtra mipmap.
+
+**0x2D00, jednostka 0 (pewne):**
+
+| Bity | Zawartość |
+| --- | --- |
+| 1–0 | adresowanie U: 1 zawijanie, 2 lustro, 3 obcięcie |
+| 4–3 | adresowanie V, kody jak U |
+| 2 | ustawiany przy DOTPRODUCT3 dla alfy; oryginał go potem nie gasi |
+| 7 | 0 = zapis dotyczy jednostki 0, 1 = jednostki 1 (prawdopodobne, niżej) |
+| 15–10 | format tekstury (tabela niżej) |
+| 29–18 | operacja alfa jednostki 0 (kod 12-bitowy, tabela niżej) |
+
+Ramka (BORDER) to kod obcięcia plus bit w 0x2D10 (jednostka 0: bit 15 dla U, bit 14 dla V) albo
+0x2D38 (jednostka 1). Przy włączonej jednostce 1 oryginał wysyła 0x2D00 dwa razy: z bitem 7
+zgaszonym i ustawieniami jednostki 0, potem z bitem 7 zapalonym i adresowaniem jednostki 1.
+Najpewniej rejestr ma dwa banki wybierane bitem 7 (do sprawdzenia na obrazie).
+
+**Formaty tekstur** (bity 10–15 rejestru 0x2D00 dla jednostki 0; dla jednostki 1 ten sam kod
+w bitach 2–7 rejestru 0x2D0C), pewne:
+
+| Kod | Format |
+| --- | --- |
+| 0x02 | paleta 4 bit |
+| 0x03 | paleta 8 bit |
+| 0x08 | L8 |
+| 0x0A | A8L8 |
+| 0x18 | DXT1 (z 0x2C00 bit 9) |
+| 0x19 | DXT2, DXT3 |
+| 0x1A | DXT4, DXT5 |
+| 0x20 | X1R5G5B5 |
+| 0x21 | R5G6B5 |
+| 0x22 | A1R5G5B5 |
+| 0x23 | A4R4G4B4 |
+| 0x24 | X8R8G8B8 |
+| 0x25 | A8R8G8B8 |
+
+Formaty bump (DuDv) HAL zgłasza, ale oryginał wysyła dla nich kody zwykłych formatów 16 i 32 bit.
+Rozmiary od 1×1 do 2048×2048, także prostokątne (np. 256×8, 2048×1), przechodzą.
+
+## Kombinery
+
+Dwie jednostki. Kolor: 0x2D04 (jednostka 0) i 0x2D14 (jednostka 1), bity 16–31 = operacja,
+bity 0–15 = argumenty koloru i alfy. Alfa: operacja jednostki 0 w 0x2D00 bity 18–29, jednostki 1
+w 0x2D10 bity 16–27. Wszystko pewne (kodowanie).
+
+**Argumenty koloru.** Jednostka 0 ma pola 2-bitowe, jednostka 1 3-bitowe:
+
+| Pole | Jednostka 0 (0x2D04) | Jednostka 1 (0x2D14) |
+| --- | --- | --- |
+| argument 1: źródło | bity 12–13 | bity 13–15 |
+| argument 1: dopełnienie / alfa w kolorze | bit 10 / bit 11 | bit 11 / bit 12 |
+| argument 2: źródło | bity 8–9 | bity 8–10 |
+| argument 2: dopełnienie / alfa w kolorze | bit 6 / bit 7 | bit 6 / bit 7 |
+
+Kody źródeł koloru: 0 specular, 1 diffuse, 2 tekstura tej jednostki, 3 TEXTUREFACTOR, 4 wynik
+poprzedniej jednostki (tylko jednostka 1). W jednostce 0 „wynik poprzedniej” to diffuse (kod 1).
+Specular z „alfą w kolorze” oryginał koduje jak sam specular.
+
+**Argumenty alfy** (te same pola w obu jednostkach): argument 1 bity 4–5, dopełnienie bit 3;
+argument 2 bity 1–2, dopełnienie bit 0. Kody: 0 diffuse, 1 wynik poprzedniej jednostki, 2 tekstura,
+3 TEXTUREFACTOR. Specular oryginał koduje jak 1.
+
+**Operacje koloru** (16 bitów, takie same w obu jednostkach) i **alfy** (12 bitów):
+
+| Operacja D3D | Kolor | Alfa |
+| --- | --- | --- |
+| DISABLE | 0x2C04 bit 10/9 = 0 | 0xC00 |
+| SELECTARG1 | 0x0400 | 0x400 |
+| SELECTARG2 | 0x0C00 | 0x800 |
+| MODULATE | 0x0010 | 0x008 |
+| MODULATE2X | 0x0011 | 0x009 |
+| MODULATE4X | 0x0012 | 0x00A |
+| ADD | 0x0504 | 0x804 |
+| ADDSIGNED | 0x0544 | 0x844 |
+| ADDSIGNED2X | 0x0545 | 0x845 |
+| SUBTRACT | 0x0084 | 0x084 |
+| ADDSMOOTH | 0x0C14 | 0x80C |
+| BLENDDIFFUSEALPHA | 0x0CA0 | 0x8A0 |
+| BLENDTEXTUREALPHA | 0x0CA8 | 0x890 |
+| BLENDFACTORALPHA | 0x0CA4 | 0x898 |
+| BLENDTEXTUREALPHAPM | 0x052C | 0x514 |
+| BLENDCURRENTALPHA | 0x0CB0 | 0x89C |
+| PREMODULATE | 0x001C | jak SELECTARG1 |
+| MODULATEALPHA_ADDCOLOR | 0x0508 | 0x000 |
+| MODULATECOLOR_ADDALPHA | 0x0810 | 0x000 |
+| MODULATEINVALPHA_ADDCOLOR | 0x050C | 0x000 |
+| MODULATEINVCOLOR_ADDALPHA | 0x0B10 | 0x000 |
+| BUMPENVMAP, BUMPENVMAPLUMINANCE | 0x0000 | 0x000 |
+| DOTPRODUCT3 | 0xC05A | 0x000 i bit 2 rejestru 0x2D00 (jednostka 0) albo bit 0 rejestru 0x2D10 (jednostka 1) |
+
+W obu polach najmłodsze dwa bity to skala wyniku (1×, 2×, 4×), a dodanie −0,5 (ADDSIGNED) to
+bit 6 (prawdopodobne). Pełnego wzoru pól nie rozkładam, bo ICD potrzebuje tylko tej tabeli.
+
+**Odpowiedniki trybów `glTexEnv`** (do G4): GL_REPLACE = SELECTARG1(tekstura) dla koloru i alfy;
+GL_MODULATE = MODULATE(tekstura, poprzedni); GL_DECAL = BLENDTEXTUREALPHA dla koloru i SELECTARG2
+dla alfy; GL_ADD = ADD dla koloru i MODULATE dla alfy. GL_BLEND nie ma odpowiednika w jednej
+jednostce. `GL_ARB_texture_env_combine` mapuje się na tę samą tabelę, poza INTERPOLATE
+z dowolnym argumentem.
+
+## Rejestry jednostki 1 i inne
+
+| Rejestr | Zawartość | Pewność |
+| --- | --- | --- |
+| 0x2D0C | bity 2–7 = format tekstury jednostki 1; 0x30000000 w bitach 28–31 | pewne |
+| 0x2D10 | bity 16–27 = operacja alfa jednostki 1; bity 14/15 = ramka V/U jednostki 0; bity 30–31 = 1; 0x400 w bitach 0–15 | pewne |
+| 0x2D74 | adres poziomu w gnieździe 9 (tu: tekstura jednostki 1) | pewne |
+| 0x2D94 | gniazda 10 i 11 (pitch 0, zapalone bity 29 i 13) | prawdopodobne |
+
+## Czego przemiatanie nie rozstrzygnęło
+
+- Który wierzchołek daje kolor przy cieniowaniu płaskim (bit 5 komendy).
+- Słowa punktów i linii.
+- Alfa celu w mieszaniu (cel 32 bit) i kodowanie celu 32 bit w 0x2C54.
+- Format Z 32 bit bez szablonu.
+- Czy 0x2D00 ma dwa banki wybierane bitem 7.
+- Klucz koloru tekstury (0x2C04 bit 5) i jego rejestry.
+- `TEXCOORDINDEX`: nagłówki bez zmian, więc oryginał przestawia słowa wierzchołka.
+- Indeks tablicy mgły.
+- Ile gniazd ma pula poziomów i czy jest trzecia jednostka (tekstura 2048×2048 z mipmapami ma
+  12 poziomów).
+
+Te punkty sprawdzi etap G4 obrazami z naszego ICD, a część drugim przemiataniem (pulpit 32 bit).

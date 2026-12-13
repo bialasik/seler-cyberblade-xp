@@ -154,7 +154,7 @@ Układ rejestrów od 0x2300 zgadza się z opisem bus mastera w karcie katalogowe
 | --- | --- |
 | 0x2800 | stan silników. Bit 31 = 1: silnik 2D bezczynny, gaśnie na czas operacji 2D razem z bitem 9 (pewne, `ENGTEST`); bit 0 = bezczynność 3D albo listy (przy operacji 2D się nie zmienia). `.drv` uznaje cały układ za bezczynny przy 0x2800 & 0xC1FF77FF = 0x80AA02FF; w bezczynności 0x84AA8AFF |
 | 0x2804 | `.drv` wpisuje przy ustawianiu trybu stałą 0x19980824 (znaczenie nieznane) |
-| 0x2818 | format wierzchołka (bit 0x1000 = specular, 0x4000 = perspektywa, 0x8000 = Z) |
+| 0x2818 | format wierzchołka: bity 8–15 = składowe (0x8000 z, 0x4000 rhw, 0x2000 kolor, 0x1000 specular, 0x0C00 tekstura 0, 0x0300 tekstura 1), młodszy bajt = rodzaj prymitywu (`docs/08`) |
 | 0x281C | komenda prymitywu; wzór 0x1FFF00 w bitach 8–20 oznacza zawieszenie |
 | 0x2820–0x2864 | port danych wierzchołków (do 18 słów) |
 
@@ -164,10 +164,10 @@ Układ rejestrów od 0x2300 zgadza się z opisem bus mastera w karcie katalogowe
 | --- | --- |
 | 0x2C00 | bit 8 = stencil, bit 12 = Z bias |
 | 0x2C04 | włączniki: bit 0 dithering, 1 alpha blend, 2 mgła, 3 specular, 5 klucz koloru, 8 perspektywa, 11 wzór linii, 12 stipple, 15 alpha test, 19 zapis Z, 20 test Z, 22 kolejka zapisów w pamięci karty (wiersz 0x2F00–0x2F08), 27 culling?. Stan D3D zapisuje cały rejestr, więc gasi też bit 22 |
-| 0x2C08–0x2C14 | tryb mgły, kolor mgły, początek i koniec mgły |
+| 0x2C08–0x2C14 | tryb mgły, kolor mgły, początek mgły, 1/(koniec − początek) (`docs/08`) |
 | 0x2C1C, 0x2C20 | Z bias |
 | 0x2C24, 0x2C28 | bufor Z: adres i pitch |
-| 0x2C30 | funkcje mieszania (?) |
+| 0x2C30, 0x2C38 | zero w stanie D3D; współczynniki mieszania są w 0x2C3C (`docs/08`) |
 | 0x2C34 | bity 16–23 = wartość odniesienia alfa, bity 29–31 = funkcja testu alfa |
 | 0x2C50, 0x2C54 | cel renderowania: adres, pitch; bity 24–27 rejestru 0x2C54 = ROP2 |
 | 0x2C60–0x2C70 | stencil: maska zapisu, maska, wartość odniesienia, operacje i funkcja (bity 25–27) |
@@ -175,7 +175,7 @@ Układ rejestrów od 0x2300 zgadza się z opisem bus mastera w karcie katalogowe
 | 0x2C8C | wzór linii |
 | 0x2C94 | maska zapisu kolorów (plane mask) |
 | 0x2CBC, 0x2CC0 | wybór tablicy (0x20000 = tablica mgły) i port danych tablicy, 64 słowa |
-| 0x2D00–0x2DD8 | jednostki teksturujące i kombinery: do odczytania (funkcja 0xB00C0CC0) |
+| 0x2D00–0x2DD8 | jednostki teksturujące, gniazda poziomów mipmap i kombinery: opis w `docs/08` (etap G1) |
 | 0x2D28 | kolor ramki tekstury |
 
 **Rejestry ukryte**
@@ -197,7 +197,7 @@ Lista komend to ciąg słów 32-bitowych w buforze AGP (albo w pamięci lokalnej
 | Słowo | Znaczenie | Pewność |
 | --- | --- | --- |
 | `0x7F88 iii M` | zapis rejestru: `iii` = (rejestr − 0x2000)/4, `M` = maska bajtów (0xF = całe słowo); następne słowo to wartość | wysoka |
-| `0x7F9x …`, `0x7FAx …` | zapis kilku rejestrów jednym nagłówkiem, (bity 20–21) + 1 słów danych; np. bufor Z (offset i pitch), cel rysowania, prostokąt obcinania | średnia |
+| `0x7F9x …`, `0x7FAx …` | zapis 2 albo 3 rejestrów jednym nagłówkiem, (bity 20–21) + 1 słów danych: bity 10–19 = indeks pierwszego rejestru, bity 0–4 (i 5–9 przy trzech) = młodsze bity indeksu kolejnych w tym samym bloku 32 rejestrów (`docs/08`); np. bufor Z (adres i pitch), cel rysowania, prostokąt obcinania | wysoka |
 | `0x7FB0 \| n << 10 \| iii` | seria: n kolejnych słów od rejestru 0x2000 + 4·iii (np. adres tekstury 0x2D50) | wysoka |
 | `0xFF80 0000` | NOP, wypełnienie do 16 bajtów na końcu bufora | wysoka |
 | `0xFF80 0000 \| v`, v z bitem 0 | komenda trójkąta (jak zapis 0x281C), po niej dane wierzchołków; bit 0x8000 = trzy nowe wierzchołki, bit 0x4000 = jeden nowy (pasek, wachlarz, drugi trójkąt czworokąta) | wysoka |
@@ -205,7 +205,7 @@ Lista komend to ciąg słów 32-bitowych w buforze AGP (albo w pamięci lokalnej
 | `0x7FD0 …` do `0x7FD5 …` | pobieranie wierzchołków przez układ: nagłówek z formatem, dwie połówki adresu bufora wierzchołków, dwa słowa opisu układu składowych (po 4 bity na składową), parametr dodatkowy | średnia |
 | `0x7FD04210` | terminator pakietu pobierania wierzchołków | średnia |
 
-**Format wierzchołka** (z zapisu list, prawdopodobne): wierzchołek ma słowa x i y, a potem po jednym słowie na każdy zapalony bit 8–15 formatu: 0x8000 z, 0x4000 rhw, 0x2000 kolor, 0x0C00 współrzędne tekstury (u, v). Trójkąt bez tekstury z z, rhw i kolorem to 1 + 3 × 5 = 16 słów, z teksturą 22 słowa.
+**Format wierzchołka** (z zapisu list, pewne po G1, `docs/08`): wierzchołek ma słowa x i y, a potem po jednym słowie na każdy zapalony bit 8–15 formatu: 0x8000 z, 0x4000 rhw, 0x2000 kolor, 0x1000 specular, 0x0C00 współrzędne tekstury 0 (u, v), 0x0300 tekstury 1. Trójkąt bez tekstury z z, rhw i kolorem to 1 + 3 × 5 = 16 słów, z teksturą 22 słowa.
 
 **Jak oryginał koduje typowe operacje** (z zapisu list, pewne dla `D3DBENCH`):
 
@@ -552,8 +552,8 @@ Punkty 1–4 dotyczą tylko HAL-a Direct3D i DirectDraw. Dobra wiadomość jest 
 
 | Obszar | Gdzie w oryginale | Po co |
 | --- | --- | --- |
-| Rejestry tekstur i kombinerów 0x2D00–0x2DD8 | funkcja 0xB00C0CC0 i obsługa texture stage states (0xB00C5A30) | bez nich nie ma teksturowania |
-| Bity formatu wierzchołka i układ składowych | pole kontekstu +0x4E8, tablica półbajtów +0x41C…+0x420, funkcje zapisu wierzchołków z tablicy 0xB010E3BC | format danych dla układu |
+| ~~Rejestry tekstur i kombinerów 0x2D00–0x2DD8~~ | opisane czarną skrzynką w etapie G1 (`docs/08`) | |
+| ~~Bity formatu wierzchołka (ścieżka B)~~ | opisane w G1 (`docs/08`); zostaje układ składowych ścieżki C (pole kontekstu +0x4E8, tablica półbajtów +0x41C…+0x420) | format danych dla układu |
 | Bity 21–22 słów `0xFF8…` i kody 0x4600/0x7000/0x3800 | emitery ścieżek B i C | pełny opis komend prymitywów |
 | Przełączanie bufora ekranu | funkcja 0xB00B4BCE, rejestr ukryty 0x2F10 | flip bez czekania |
 | Sterownik GART `vgartd.vxd`: jak obsługuje `_GARTReserve`/`_GARTCommit` i ile wynosi apertura (IOCTL 0x8002 w `tvdd9910.vxd` jest już opisany) | `vgartd.vxd` | własne bufory komend i wierzchołków |

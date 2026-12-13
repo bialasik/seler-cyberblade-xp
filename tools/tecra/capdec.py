@@ -11,7 +11,10 @@ Pakiety (docs/03, tabela pakietów list; pewność opisana tam):
                          bit 0x8000 = trzy nowe wierzchołki, 0x4000 = jeden), bez bitu 0 format
                          (0x2818, liczba słów wierzchołka; młodszy bajt to rodzaj prymitywu)
   0x7F88_iiiM            zapis rejestru 0x2000 + 4*iii, maska bajtów M, jedno słowo
-  0x7F9x / 0x7FAx        zapis kilku rejestrów, (bity 20-21) + 1 słów
+  0x7F9x / 0x7FAx        zapis 2 albo 3 rejestrów ((bity 20-21) + 1 słów danych): bity 10-19 to
+                         indeks pierwszego rejestru, bity 0-4 młodsze 5 bitów indeksu ostatniego,
+                         przy trzech rejestrach bity 5-9 młodsze bity środkowego; starsze bity
+                         jak u pierwszego (prawdopodobne: zgodne z polami cienia oryginału)
   0x7FB0 | n<<10 | iii   zapis seryjny n słów od rejestru 0x2000 + 4*iii
 Słowa wierzchołka: x i y, potem po jednym słowie na każdy zapalony bit 8-15 formatu
 (0x8000 z, 0x4000 rhw, 0x2000 kolor, 0x0C00 współrzędne tekstury; prawdopodobne,
@@ -85,6 +88,33 @@ def packets(ws, state):
     return out
 
 
+def multi_regs(h):
+    """Rejestry pakietu 0x7F9x/0x7FAx w kolejności słów danych."""
+    cnt = ((h >> 20) & 3) + 1
+    first = (h >> 10) & 0x3FF
+    page = first & ~0x1F
+    idx = [first]
+    if cnt >= 3:
+        idx.append(page | ((h >> 5) & 0x1F))
+    if cnt >= 2:
+        idx.append(page | (h & 0x1F))
+    return [0x2000 + 4 * i for i in idx]
+
+
+def writes(kind, h, d):
+    """Zapisy rejestrów pakietu: lista (rejestr, wartość, maska bajtów)."""
+    if kind == "reg":
+        m = h & 0xF
+        bm = sum(0xFF << (8 * b) for b in range(4) if m & (1 << b))
+        return [(0x2000 + 4 * ((h >> 4) & 0xFFF), d[0], bm)] if d else []
+    if kind == "burst":
+        r = 0x2000 + 4 * (h & 0x3FF)
+        return [(r + 4 * j, v, 0xFFFFFFFF) for j, v in enumerate(d)]
+    if kind == "multi":
+        return [(r, v, 0xFFFFFFFF) for r, v in zip(multi_regs(h), d)]
+    return []
+
+
 def fl(w):
     return struct.unpack("<f", struct.pack("<I", w))[0]
 
@@ -130,7 +160,7 @@ def main():
             elif kind == "burst":
                 s["regs"]["seria " + note] += 1
             elif kind == "multi":
-                s["regs"]["multi %08x" % h] += 1
+                s["regs"]["multi " + " ".join("0x%04X" % r for r in multi_regs(h))] += 1
             elif kind == "?":
                 s["unknown"] += 1
     for m, s in per.items():

@@ -45,9 +45,10 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/05-testy-na-tecrze.md` | stanowisko testowe: agent na Tecrze w sieci lokalnej, `tecractl.py` na Macu, tryby HAL-a, zawieszenia, pomiary |
 | `docs/06-tryb-new.md` | projekt trybu `new`: co zostaje w oryginale, jeden właściciel silnika, etapy N0–N3, testy i kryteria |
 | `docs/07-opengl.md` | OpenGL: własny ICD `tridgl.dll` na rdzeniu Mesy 7.8.2 z układem programowanym wprost, etapy G0–G6, cel Quake 3; budowanie, instalacja na Tecrze, wyniki G0 |
+| `docs/08-rejestry-3d.md` | rejestry silnika 3D z przemiatania stanów D3D (G1): wierzchołek, komenda trójkąta, Z, szablon, mieszanie, mgła, tekstury i gniazda mipmap, kombinery |
 | `gl/` | `tridgl.dll` (ICD OpenGL): `icd.c` (eksporty `Drv*`, formaty pikseli), `swctx.c` (kontekst Mesy, na razie rysowanie programowe i tryb null), `crt9x.c`, `glsl_stub.c`, `mesa-patches/`, `gen_matypes.py`; `make` w tym katalogu (źródła Mesy z `scripts/fetch-mesa.sh`) |
 | `hal/` | nowy `trid9910.dll`: pośrednik ładujący oryginał, tryby `orig`, `measure` i `new` (`newhal.c`, etapy N0–N1 z `docs/06`), `make` w tym katalogu |
-| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`, `GDISTRES.EXE`, `LISTTEST.EXE`, `CAPDUMP.EXE`, `GLBENCH.EXE`), `tecractl.py` (sterowanie z Maca), `capdec.py` (dekoder zapisu list komend), `fakeagent.py` (atrapa do testów), `tridev.h` i `tridcap.h` (liczniki, pierścień zdarzeń i zapis list HAL-a) |
+| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`, `GDISTRES.EXE`, `LISTTEST.EXE`, `CAPDUMP.EXE`, `GLBENCH.EXE`, `STATESWP.EXE`), `tecractl.py` (sterowanie z Maca), `capdec.py` (dekoder zapisu list komend), `g1map.py` (mapa stan D3D → rejestry z przemiatania), `fakeagent.py` (atrapa do testów), `tridev.h` i `tridcap.h` (liczniki, pierścień zdarzeń i zapis list HAL-a) |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
 | `tools/le2flat.py` | spłaszcza VxD (format LE) z relokacjami do importu w Ghidrze |
@@ -108,8 +109,9 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
 
 ## Następne kroki
 
-1. Rozpisać rejestry tekstur/kombinerów 0x2D00–0x2DD8 (funkcja 0xB00C0CC0) i
-   bity formatu wierzchołka (kontekst +0x4E8, tablica +0x41C…+0x420).
+1. Rejestry tekstur/kombinerów 0x2D00–0x2DD8 i format wierzchołka opisane czarną skrzynką
+   w etapie G1 (`docs/08`); zostaje układ składowych ścieżki C (kontekst +0x4E8, tablica
+   +0x41C…+0x420).
 2. Przełączanie bufora ekranu bez D3D opisane i zrobione (`docs/06`: 0x216C = początek
    obrazu, 0x2120 bit 2 = zmiana przyjęta, CR51 bit 2 = NOVSYNC, ok. 94 µs); zostaje ukryty
    0x2F10 (Flip z kontekstem D3D). Z VxD zostaje `vgartd.vxd` (apertura, GART).
@@ -150,7 +152,10 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    łatki (Win98 SE nie obsługuje niezamaskowanych wyjątków SIMD). Quake 3 Arena Demo 1.11
    (`C:\Q3ADEMO`) działa przez nasz ICD: zrzuty poprawne, `timedemo demo001` w trybie null
    77,7 fps (granica CPU); wymagało krótkiej listy rozszerzeń (gra obcina napis do 1024
-   znaków). G0 zamknięte, dalej G1: opis rejestrów silnika 3D.
+   znaków). G0 zamknięte. G1 (13.12.2026): przemiatanie stanów D3D (`STATESWP`, `g1map.py`)
+   dało kodowanie wszystkich stanów Quake 3 (`docs/08`), w tym 13 formatów tekstur z DXT, gniazda
+   mipmap i kombinery dwóch jednostek; otwarte punkty sprawdzi G4 obrazami. Dalej G2 (wspólny
+   pierścień list) i G3 (rysowanie do powierzchni DirectDraw).
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).
