@@ -652,3 +652,31 @@ Kolor nowych wierzchołków liczony liniowo w ekranie daje mniej różnic niż z
 W `demo001` obcięto 55 241 trójkątów (31 090 dodatkowych w wachlarzach), 1 782 pominięto
 w całości. Zysk w grze jest mniejszy niż w teście, bo światła to tylko część pracy układu
 w klatce; reszta wybuchów to dym i cząstki, których geometria pokrywa się z teksturą.
+
+## Dym i krew: próg alfa (13.12.2026, opcja zmieniająca obraz, logi `work/results/g5/x1024-ac*`, `x1024-tc*`)
+
+`alphacut=N` (domyślnie 0): przy mieszaniu SRC_ALPHA/ONE_MINUS_SRC_ALPHA albo SRC_ALPHA/ONE
+na ścieżce `alphazero` (bez zapisu Z, bez testu alfa aplikacji, bez ditheringu):
+- test alfa w układzie odrzuca też fragmenty z alfą ≤ N/255;
+- przy jednej jednostce tekstur z alfą „kolor razy tekstura” albo samym kolorem (i bez
+  tekstury) CPU pomija cały trójkąt, gdy alfa wszystkich trzech wierzchołków ≤ N.
+
+Pominięty fragment zmieniłby cel najwyżej o N/255 różnicy kolorów. Dym i krew w Quake 3
+zanikają przez alfę wierzchołków, więc drugi warunek łapie końcówki ich życia.
+
+| Quake 3 `demo001`, 1024×768×16, pełny ekran | fps | pominiętych trójkątów |
+| --- | ---: | ---: |
+| `alphacut=0` | 23,4 | — |
+| tylko test alfa w układzie, N = 8 / 16 / 32 | 23,5 / 23,6 / 23,7 | — |
+| test alfa i pomijanie trójkątów, N = 8 | 23,7 | 3 117 |
+| N = 16 | 23,9 | 5 254 |
+| N = 32 | 24,4 | 11 404 |
+
+Sam próg w układzie prawie nic nie daje: fragment odrzucony testem alfa kosztuje układ
+ok. 70% fragmentu rysowanego (GLBENCH p: 8 warstw odrzuconych 9,6 ms wobec 13,1 ms
+rysowanych, pewne). Zysk daje dopiero pomijanie całych trójkątów, ale i tak najwyżej
+ok. 4% przy N = 32. Dym i krew kosztują głównie w pełni widoczne cząstki. Zmiany obrazu
+przy N = 16 i 32 nie były jeszcze oglądane.
+
+Decyzja (13.12.2026): `alphacut` zostaje jako opcja, domyślnie wyłączona (`alphacut=0`);
+opis dla użytkownika w `docs/07`, sekcja „Opcje zmieniające obraz”.

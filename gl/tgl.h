@@ -40,6 +40,8 @@ struct tgl_cfg {
     int lpresent;   /* 1 = SwapBuffers w oknie: kopia na ekran w liście ICD (G5), 0 = Blt HAL-a */
     int vreuse;     /* 1 = trójkąt dzielący krawędź z poprzednim wysyła jeden nowy wierzchołek (G5) */
     int alphazero;  /* pomijanie całkowicie przezroczystych fragmentów przy mieszaniu */
+    int alphacut;   /* z alphazero: pomijanie też fragmentów z alfa <= alphacut/255 (zmienia
+                     * obraz, domyślnie 0) */
     int lazy;       /* lista rośnie, dopóki układ pracuje (G5) */
     int lodfix;     /* 1 = poprawka LOD do reguły OpenGL (układ zaniża lambda, docs/09) */
     int sqclip;     /* 1 = obcinanie trójkątów do kwadratu tekstury z czarnym brzegiem przy

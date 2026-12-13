@@ -144,6 +144,9 @@ struct hwtri {
     GLuint sv_limit;                /* indeksy >= VB->Count to wierzchołki z obcinania */
     int sqclip;                     /* stan pozwala obciąć trójkąt do kwadratu tekstury */
     DWORD sq_clipped, sq_dropped, sq_extra;
+    DWORD aop0;                     /* operacja alfa jednostki 0 */
+    int acut;                       /* alphacut: trójkąty z alfą wierzchołków <= progu pomijane */
+    DWORD ac_dropped;
 };
 
 static inline struct hwtri *H_(GLcontext *ctx)
@@ -521,6 +524,7 @@ static GLuint eval_tex(struct hwtri *h)
         }
     }
     h->units = (en & 2) ? 2 : 1;
+    h->aop0 = t[0].aop;
     if (tgl_cfg.coverage == 2 && h->units == 1 && !t[0].bias
         && (t[0].aop == A_MOD || t[0].aop == A_SEL1)
         && h->tobj[0]->MinLod <= 0 && h->tobj[0]->MaxLod >= 0)
@@ -551,6 +555,7 @@ static void eval_regs(struct hwtri *h)
         h->regs[S2C34] = (DWORD)(ctx->Color.AlphaFunc - GL_NEVER) << 29 | (DWORD)ref << 16;
     }
     h->regs[S2C3C] = 0x41000000u;           /* jeden, zero */
+    h->acut = 0;
     if (ctx->Color.BlendEnabled & 1) {
         /* G5: przy alfa=0 oba równania zachowują kolor celu. Nie wolno
          * pominąć zapisu głębokości ani zmieniać testu alfa aplikacji.
@@ -561,7 +566,15 @@ static void eval_regs(struct hwtri *h)
             && (ctx->Color.BlendDstRGB == GL_ONE_MINUS_SRC_ALPHA
                 || ctx->Color.BlendDstRGB == GL_ONE)) {
             en |= EN_ATEST;
-            h->regs[S2C34] = (DWORD)(GL_GREATER - GL_NEVER) << 29;
+            /* alphacut (opcja zmieniająca obraz, domyślnie 0): pomija też fragmenty
+             * z alfa <= alphacut/255, czyli zmieniające cel najwyżej o tyle poziomów. */
+            h->regs[S2C34] = (DWORD)(GL_GREATER - GL_NEVER) << 29
+                           | (DWORD)(tgl_cfg.alphacut & 0xFF) << 16;
+            /* Alfa fragmentu <= alfa wierzchołka, gdy alfa to kolor razy tekstura albo sam
+             * kolor: trójkąt z alfą wszystkich wierzchołków <= progu można pominąć w całości
+             * (układ płaci za fragment odrzucony testem alfa prawie tyle co za rysowany). */
+            h->acut = tgl_cfg.alphacut > 0 && h->units <= 1
+                      && (h->units == 0 || h->aop0 == A_MOD || h->aop0 == A_SEL2);
         }
         en |= EN_BLEND;
         h->regs[S2C3C] = (DWORD)blend_factor(ctx->Color.BlendSrcRGB, 1) << 16
@@ -917,6 +930,12 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
                        | ((const GLubyte *)&v2[4])[3]));
     }
     sw_end(h);
+    if (h->acut && ((const GLubyte *)&v0[4])[3] <= tgl_cfg.alphacut
+        && ((const GLubyte *)&v1[4])[3] <= tgl_cfg.alphacut
+        && ((const GLubyte *)&v2[4])[3] <= tgl_cfg.alphacut) {
+        h->ac_dropped++;
+        return;
+    }
     if (h->sqclip && sq_tri(h, v0, v1, v2))
         return;
     vw = h->vw;
@@ -1113,6 +1132,8 @@ void hwtri_destroy(struct hwtri *h)
             " Clear przez układ %lu, przez swrast %lu, bloków tekstur %lu, z jednym nowym"
             " wierzchołkiem %lu", h->tris, h->culled,
             h->swprims, h->switches, h->clears, h->swclears, h->texblocks, h->reused);
+    if (tgl_cfg.alphacut)
+        tgl_log("hwtri: alphacut %d: pominiętych trójkątów %lu", tgl_cfg.alphacut, h->ac_dropped);
     if (tgl_cfg.sqclip)
         tgl_log("hwtri: sqclip: obciętych %lu, pominiętych %lu, dodatkowych trójkątów %lu",
                 h->sq_clipped, h->sq_dropped, h->sq_extra);
