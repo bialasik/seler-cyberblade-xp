@@ -43,7 +43,7 @@ struct ttex {
     DWORD dirty;                    /* bity poziomów Mesy (numer bezwzględny) do załadowania */
     DWORD lost_gen;
     int used;                       /* trafiła do listy od ostatniego końca pracy układu */
-    DWORD used_idle;
+    DWORD used_epoch;               /* numer listy, w której była ostatnio */
     DWORD frame;
     struct corners corners;
 };
@@ -172,7 +172,7 @@ static void lru_front(struct ttex *t)
 /* Układ mógł jeszcze nie skończyć list, w których jest ta tekstura. */
 static int maybe_busy(const struct ttex *t)
 {
-    return t->used && t->used_idle == tgl_idle_count;
+    return t->used && (LONG)(t->used_epoch - tgl_done_epoch) >= 0;
 }
 
 static void engine_sync(void)
@@ -400,7 +400,7 @@ void hwtex_used(struct gl_texture_object *obj)
     struct ttex *t = T_(obj);
 
     t->used = 1;
-    t->used_idle = tgl_idle_count;
+    t->used_epoch = tgl_list_epoch;
 }
 
 void hwtex_frame(void)

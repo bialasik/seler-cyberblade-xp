@@ -11,3 +11,4 @@ hal/build/
 gl/build/
 tools/tecra/agent/build/
 tools/tecra/bench/build/
+.DS_Store

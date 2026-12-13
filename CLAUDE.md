@@ -194,6 +194,10 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    grupy. Pełny Clear wysyłany wcześniej do bezczynnego układu (`earlyclear=1`,
    domyślnie) daje 44,6–44,7 fps wobec 44,0–44,1 w oknie 640×480×16 z `dither=0`.
    Na Tecrze po testach przywrócono DLL oraz INI sprzed prób.
+   Dalej (`docs/09`): próg list 1 KB i emisja stanu przy pierwszym trójkącie (pełny ekran 47,8 fps,
+   okno 45,0); dithering domyślnie wyłączony (`dither=0`), więc `alphazero` działa w Quake 3;
+   naprawione śledzenie tekstur w układzie (numer listy zamiast licznika bezczynności); próby
+   `cacheattrs` i `kickdraw` bez zysku, w `git stash`.
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

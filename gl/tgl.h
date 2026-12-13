@@ -31,7 +31,7 @@ struct tgl_cfg {
     int hw;         /* 1 = dostęp do układu przez HAL (G2: na razie tylko test przy otwarciu) */
     int vram;       /* 1 = bufory okien jako powierzchnie DirectDraw w pamięci karty (G3) */
     int tri;        /* 1 = trójkąty rysuje układ przez listy komend (G4) */
-    int dither;     /* 1 = dithering w układzie, gdy GL_DITHER (domyślnie włączony w GL) */
+    int dither;     /* 1 = dithering w układzie, gdy GL_DITHER; domyślnie 0 (G5: szybciej z alphazero) */
     int listkb;     /* co ile KB sprawdzamy, czy uruchomić listę */
     int tex;        /* 1 = tekstury w pamięci karty i teksturowanie w układzie (G4b) */
     int tex32;      /* 1 = tekstury bez rozmiaru (GL_RGB, GL_RGBA) w 32 bitach, 0 = w 16 */
@@ -99,7 +99,10 @@ struct tgl_list {
 extern struct tgl_list tgl_list;
 /* Rośnie przy każdym potwierdzonym końcu pracy układu (tgl_list_idle): tekstura użyta przy
  * tej samej wartości może być jeszcze czytana przez układ. */
-extern DWORD tgl_idle_count;
+/* Epoki list: tgl_list_epoch to numer listy, która jest teraz zapisywana (rośnie przy każdym
+ * uruchomieniu), tgl_done_epoch: wszystkie listy o numerze mniejszym układ już skończył.
+ * Nie są zerowane przy zamknięciu list. */
+extern DWORD tgl_list_epoch, tgl_done_epoch;
 int   tgl_list_open(void);                  /* 1: są bufory list */
 void  tgl_list_close(void);
 void  tgl_list_after_clear(void);

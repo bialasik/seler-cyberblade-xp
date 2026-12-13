@@ -325,3 +325,54 @@ z poprzednim wzorcem. Porównanie obrazów obejmowało sceny GLBENCH.
 Przy wyniku 47,8 fps w pełnym ekranie do 50 fps brakuje ok. 0,9 ms na klatkę.
 Domyślny próg wynosi teraz 1 KB. Można przywrócić 4 KB wpisem `listkb=4`.
 Po pomiarach przywrócono na Tecrze zastaną DLL i INI.
+
+## Wycofane próby po progu 1 KB, śledzenie tekstur, dithering domyślnie wyłączony
+
+Dwie próby zmierzone na pełnym ekranie 640×480 z `dither=0` (logi w
+`work/results/g5/tnl/`), obie wycofane. Kod leży w `git stash` jako „G5:
+eksperymenty cacheattrs i kickdraw”.
+
+| Wariant | fps | przeliczanie stanu, µs/klatkę |
+| --- | ---: | ---: |
+| bez prób | 47,8 | 1177 |
+| `cacheattrs`: zachowanie emitera wierzchołków Mesy przy tym samym układzie wejścia | 47,8 | 1129 |
+| `kickdraw`: uruchomienie listy po partii trójkątów z mieszaniem pokrywającej ¼ ekranu | 47,9 | 1059 |
+| obie naraz | demo nie ruszyło (639 klatek, gra zamknięta po menu, przyczyna do sprawdzenia) | — |
+
+- `cacheattrs` oszczędza ok. 50 µs CPU na klatkę. W 640×480 ogranicza układ:
+  procesor i tak czeka przy `glFinish` ok. 2,4 ms na klatkę (pewne, z profilu).
+- `kickdraw` powtarza to, co robią rosnące listy z progiem 1 KB: co 1 KB ICD
+  sprawdza, czy układ jest wolny, i wtedy uruchamia listę. Przyspiesza start
+  najwyżej o 1 KB danych, 0,1 fps mieści się w rozrzucie (prawdopodobne).
+
+**Błąd w śledzeniu tekstur (pewne, z kodu; od G4).** `list_flush` czeka na
+bezczynność układu przed uruchomieniem listy, a to czekanie zwiększało licznik
+bezczynności. Tekstury z właśnie uruchamianej listy miały zapisany stary licznik
+i uchodziły za wolne, choć układ dopiero miał je czytać. Usunięcie albo
+wyrzucenie takiej tekstury mogło podmienić ją w trakcie rysowania. W `demo001`
+nie wystąpiło (0 wyrzuceń), groziło przy zmianie mapy lub braku pamięci karty.
+Teraz tekstura dostaje numer listy (`tgl_list_epoch`, rośnie przy każdym
+uruchomieniu), a za wolną uchodzi, gdy układ skończył wszystkie uruchomione
+wcześniej listy (`tgl_done_epoch`, ustawiane po bezczynności). Nowy warunek
+uznaje teksturę za zajętą wszędzie tam, gdzie stary, i dodatkowo w tym przypadku.
+
+**Dithering domyślnie wyłączony (`dither=0`).** Quake 3 nie wyłącza
+`GL_DITHER`, a `alphazero` działa tylko bez ditheringu sprzętowego. Pomiary G5
+były i tak robione bez niego. Włącza go `dither=1` w `TRIDGL.INI`.
+
+### Wyniki na Tecrze (13.12.2026, logi w `work/results/g5/epoch*` i `ew-*`, `ef*`)
+
+Domyślna konfiguracja bez ditheringu, kontrola to `listkb=4` i `earlyclear=0`
+(stan sprzed fb3696f i 9ec1f6e).
+
+| 640×480×16 | domyślnie | kontrola |
+| --- | ---: | ---: |
+| okno, przebieg 1 | 44,9 fps | 44,0 fps |
+| okno, przebieg 2 | 45,1 fps | 44,1 fps |
+| pełny ekran | 47,8 fps | 46,8 fps |
+
+Wczesny Clear i próg 1 KB dają ok. 1 fps (2%). Naprawa śledzenia tekstur nie
+zmienia wyniku (47,8 fps na pełnym ekranie jak przed nią). Dziewięć obrazów
+GLBENCH z zgadza się co do piksela ze wzorcem `work/results/g4b/vr1`. Bez
+przekroczeń limitu oczekiwania na listy. Na Tecrze zostaje nowy `TRIDGL.DLL`,
+`TRIDGL.INI` przywrócony.

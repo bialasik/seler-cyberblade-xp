@@ -193,7 +193,7 @@ void tgl_hw_leave(void)
 #define LIST_SLACK 64u                      /* słów zapasu za tgl_list.end */
 
 struct tgl_list tgl_list;
-DWORD tgl_idle_count;
+DWORD tgl_list_epoch, tgl_done_epoch;
 struct tgl_prof tgl_prof;
 
 static struct {
@@ -244,7 +244,9 @@ int tgl_list_idle(DWORD ms)
     }
     for (ok = 0; ok < LIST_SEGS; ok++)
         ls.busy[ok] = 0;
-    tgl_idle_count++;
+    /* Skończone są listy już uruchomione, nie ta, którą właśnie zapisujemy: list_flush
+     * czeka tu przed jej uruchomieniem, a jej tekstury są już oznaczone. */
+    tgl_done_epoch = tgl_list_epoch;
     return 0;
 }
 
@@ -444,6 +446,7 @@ static int list_flush(void)
     tgl_hw_wr(0x2368, s->list_start);
     tgl_hw_leave();
     ls.kicks++;
+    tgl_list_epoch++;
     ls.busy[ls.cur] = 1;
     ls.cur = (ls.cur + 1) % ls.n;
     seg_begin();
