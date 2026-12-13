@@ -376,3 +376,59 @@ zmienia wyniku (47,8 fps na pełnym ekranie jak przed nią). Dziewięć obrazów
 GLBENCH z zgadza się co do piksela ze wzorcem `work/results/g4b/vr1`. Bez
 przekroczeń limitu oczekiwania na listy. Na Tecrze zostaje nowy `TRIDGL.DLL`,
 `TRIDGL.INI` przywrócony.
+
+## Gdzie jest granica: CPU czy układ (13.12.2026)
+
+Logi w `work/results/g5/nokick*`, `nk-*`, `fin*-*`, `work/results/g5/dxt/`. Pełny ekran
+640×480×16, `dither=0`.
+
+| Przebieg | fps | ms/klatkę |
+| --- | ---: | ---: |
+| zwykły | 47,8–47,9 | 20,9 |
+| `nokick=1`: cała praca CPU (gra, Mesa, ICD), listy bez wysyłania do układu | 59,6 | 16,8 |
+| `glFinish` bez czekania na układ (próba `finish=0`, wycofana) | 47,9–48,0 | 20,9 |
+
+- CPU z naszym ICD pozwala na ok. 60 fps (pewne). Tryb null z G0 (tylko gra i
+  Mesa, okno) dawał 77,7 fps, więc ścieżka sprzętowa ICD kosztuje ok. 4 ms CPU
+  na klatkę.
+- Quake 3 woła `glFinish` przed każdym SwapBuffers. Bez czekania w `glFinish`
+  czekanie przeniosło się do kopii na ekran (2,3 ms) i do wysyłania list
+  (+2,2 ms), fps bez zmian. Układ pracuje więc ok. 21 ms na klatkę prawie bez
+  przerwy i to on wyznacza tempo (pewne). Obrazy GLBENCH z `finish=0` bez różnic.
+- `nokick=1` zostaje jako diagnostyka (obraz pusty).
+
+**DXT1 w karcie (wycofane, kod w `git stash`).** ICD kodował tekstury 565
+z mipmapami do DXT1 (własny koder: prostopadłościan barw, 35–38 dB na
+gradientach). Na tym układzie teksturowanie DXT1 jest dwa razy wolniejsze:
+
+| GLBENCH p, ms/klatkę (8 warstw) | 565 | DXT1 |
+| --- | ---: | ---: |
+| lin1 | 19,9 | 39,7 |
+| tri1 | 28,9 | 49,0 |
+| add | 26,9 | 40,9 |
+| lin4mip | 14,9 | 14,8 |
+
+Z teksturą DXT1 w jednostce 0 przy dwóch jednostkach układ się zawiesił
+(lista pobrana, 0x2800 = 0x85488200, potrzebny twardy restart). Ustawienie
+dla tej kombinacji nieznane (oryginał w G1 mierzony tylko z jedną jednostką).
+
+**Pamięć podręczna tekstur (z GLBENCH p).** `lin4mip` rysuje poziom 64×64 mniej
+więcej 1:1, `lin1` poziom 256×256 1:1. Ta sama liczba tekseli na piksel
+kosztuje 1,41 ms na warstwę przy 64×64 i 2,03 ms przy 256×256, czyli duże
+tekstury płacą ok. 30% za chybienia (prawdopodobne). Filtr dwuliniowy jest
+darmowy (`near1` = `lin1`).
+
+**Przybliżony budżet układu w klatce** (pole z `coverage=1`, cover1, średnio
+na klatkę; koszt na piksel z GLBENCH p; bez odrzuceń przez Z, więc górne
+oszacowanie):
+
+| Grupa | tys. px | ns/px | ms |
+| --- | ---: | ---: | ---: |
+| świat, dwie tekstury, zapis Z | 542 | 14,5 | ok. 7,9 |
+| mieszanie z celem innym niż ONE (dym, wybuchy) | 343 | ok. 10 | ok. 3,4 |
+| mieszanie z celem ONE (w tym światła dynamiczne 16×16, DST_COLOR/ONE) | 201 | 12,6 | ok. 2,5 |
+| jedna tekstura bez mieszania | 79 | ok. 8 | ok. 0,6 |
+| ok. 2900 trójkątów, ustawienie ok. 0,4 µs | — | — | ok. 1,2 |
+
+Największa pozycja to świat z mapami światła. Druga tekstura kosztuje tam
+ok. 1,3 ms na warstwę ekranu.

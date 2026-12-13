@@ -226,7 +226,7 @@ int tgl_list_idle(DWORD ms)
     unsigned long long t0, limit;
     int ok = 0;
 
-    if (!hw.mmio)
+    if (!hw.mmio || tgl_cfg.nokick)
         return 0;
     t0 = rdtsc();
     limit = hw.cyc_ms * ms;
@@ -404,6 +404,16 @@ static int list_flush(void)
     n = (DWORD)(tgl_list.p - base);
     if (!n)
         return TGL_HW_OK;
+    if (tgl_cfg.nokick) {
+        /* Diagnostyka: cała praca CPU bez układu (obraz czarny). */
+        tgl_prof.kick_idle++;
+        tgl_list.p = base;
+        tgl_list.end = base + (DWORD)tgl_cfg.listkb * 256u;
+        tgl_list.fresh = 1;
+        tgl_list.owner = NULL;
+        tgl_list_epoch++;
+        return TGL_HW_OK;
+    }
     while (n & 3)
         base[n++] = LIST_NOP;
     wc_flush();

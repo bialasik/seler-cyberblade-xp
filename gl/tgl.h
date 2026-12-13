@@ -25,6 +25,7 @@ struct tgl_pf {
 struct tgl_cfg {
     int log;        /* 1 = log wywołań Drv* do TGL_LOG */
     int earlyclear; /* pełny Clear do wolnego układu przed pierwszym trójkątem */
+    int nokick;     /* diagnostyka: listy bez wysyłania do układu (koszt CPU, obraz czarny) */
     int coverage;   /* 1 = pole i oczekiwanie, 2 = dodatkowo narożniki UV */
     int frametimes; /* 1 = czasy między SwapBuffers do logu po zakończeniu pomiaru */
     int null;       /* 1 = bez rasteryzacji, bez Clear i bez wyświetlania */

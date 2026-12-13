@@ -13,6 +13,7 @@
  *   r   po każdym teście odczyt tylnego bufora przez glReadPixels do C:\TRIDTEST\GLRn.BMP
  *       (przed SwapBuffers ostatniej klatki), z czasem odczytu w wynikach
  *   p   zamiast testów 1-9 testy wypełniania (niżej, P1-P17): po 8 warstw na całe okno
+ *   o   z p: tylko testy wypełniania z jedną teksturą
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -699,6 +700,7 @@ typedef struct FILLCFG {
 } FILLCFG;
 
 static FILLCFG g_fc;
+static int g_onetex;                /* opcja o: w p tylko testy z jedną teksturą */
 
 static int f_fill(void)
 {
@@ -967,6 +969,8 @@ static int run_all(DWORD mult)
             t.per_frame = fills[i].layers ? LAYERS * g_w * g_h : g_w * g_h;
             t.pixels = 1;
             g_fc = fills[i].c;
+            if (g_onetex && fills[i].c.tex != 1)
+                continue;
             if (run_test(100 + i + 1, &t, g_short ? 3 : 30 * mult) < 0)
                 return -1;
         }
@@ -995,6 +999,8 @@ void WinMainCRTStartup(void)
         for (; *a; a++) {
             if (*a == 'f')
                 g_full = 1;
+            else if (*a == 'o')
+                g_onetex = 1;
             else if (*a == 'g')
                 g_generic = 1;
             else if (*a == 's')
