@@ -556,3 +556,26 @@ kod CPU nie zmieniają wyniku. Bez zmiany obrazu zostaje jeszcze sprawdzenie, cz
 wybiera poziom mipmapy tak jak OpenGL: gdyby brał poziom dokładniejszy, poprawka LOD
 przybliżyłaby obraz do specyfikacji i zmniejszyła ruch tekstur. Pozostałe sposoby
 zmniejszenia pracy 3D zmieniają obraz (próg alfa przy mieszaniu, przesunięcie LOD).
+
+## HAL na ścieżce klatki OpenGL (13.12.2026, logi `work/results/g5/hal-q3*`, `wcspeed*`, `nowcread*`)
+
+**Wywołania HAL-a w trakcie Quake 3** (`tecractl stats` po `demo001` w pełnym ekranie):
+tylko tworzenie i niszczenie powierzchni tekstur oraz Lock/Unlock przy wczytywaniu
+(po ok. 2140 razy, razem ok. 17 ms na cały przebieg). Żadnego callbacku na klatkę.
+Licznik przejęć silnika przez ICD urósł o 188 w całym przebiegu, prawie wyłącznie przy
+wczytywaniu. HAL nie stoi na ścieżce klatki OpenGL (pewne).
+
+**Wejście ICD do silnika:** para enter/leave kosztuje teraz ok. 0,65 µs (w G2 0,13 µs),
+bo przy każdym wejściu ICD czyta 0x2C04 (kolejka zapisów, G3). Przy 7 wejściach na
+klatkę to ok. 5 µs, bez znaczenia.
+
+**Pamięć buforów list AGP** (przydział mini-VDD przez HAL): zapis procesora 64 KB w
+111 µs (588 MB/s; zwykła pamięć 44 µs), odczyt 16 KB w 980 µs (ok. 16 MB/s). Odwzorowanie
+ma więc łączenie zapisów (pewne z pomiaru), co jest dobre dla budowy list, ale z listy nie
+wolno czytać. Pętla trójkąta czytała z niej przy cieniowaniu płaskim i przesunięciu Z;
+teraz liczy z wierzchołków źródłowych (obrazy `GLBENCH` identyczne, Quake 3 47,8 fps
+bez zmian, bo te przypadki są rzadkie). Pomiar prędkości zapisu idzie do logu przy
+otwarciu list (`log=1`).
+
+**Wniosek:** wąskiego gardła w HAL-u dla OpenGL nie ma. Granica w 640×480 to praca
+silnika 3D (sekcje wyżej).

@@ -802,9 +802,12 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
     put_vertex(p + 1, v0, vw);
     put_vertex(p + 1 + vw, v1, vw);
     put_vertex(p + 1 + 2 * vw, v2, vw);
+    /* Lista leży w pamięci AGP z łączeniem zapisów: odczyt z niej kosztuje ok. 0,25 µs na
+     * słowo, więc poprawki liczymy z wierzchołków źródłowych. */
     if (ctx->Light.ShadeModel == GL_FLAT)
-        p[5] = p[5 + vw] = p[5 + 2 * vw];
+        p[5] = p[5 + vw] = ((const DWORD *)v2)[4];
     if (ctx->Polygon.OffsetFill) {
+        const GLfloat *vs[3] = { v0, v1, v2 };
         GLfloat off = ctx->Polygon.OffsetUnits * h->mrd, z;
         int i;
         if (cc != 0) {
@@ -813,9 +816,9 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
             off += MAX2(FABSF(a), FABSF(b)) * ctx->Polygon.OffsetFactor;
         }
         for (i = 0; i < 3; i++) {
-            GLfloat *pz = (GLfloat *)&p[3 + vw * i];
-            z = *pz + off;
-            *pz = z < 0 ? 0 : z > 1 ? 1 : z;
+            z = vs[i][2] + off;
+            z = z < 0 ? 0 : z > 1 ? 1 : z;
+            p[3 + vw * i] = *(const DWORD *)&z;
         }
     }
     tgl_list.p = p + 1 + 3 * vw;

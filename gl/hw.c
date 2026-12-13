@@ -291,6 +291,44 @@ static void seg_begin(void)
     tgl_list.serial++;
 }
 
+/* Diagnostyka: prędkość zapisu procesora do bufora list AGP (drugi odcinek, jeszcze nie
+ * uruchomiony) i do zwykłej pamięci, słowami jak przy budowie listy. Pokazuje typ pamięci
+ * odwzorowania (łączenie zapisów albo bez pamięci podręcznej). */
+static void list_speed(void)
+{
+    enum { N = 16384 };                     /* 64 KB */
+    static DWORD ram[N];
+    volatile DWORD *dst[2];
+    unsigned long long t[2];
+    int k, i, rep;
+
+    dst[0] = (volatile DWORD *)ls.lin[1];
+    dst[1] = ram;
+    for (k = 0; k < 2; k++) {
+        unsigned long long best = ~0ull;
+        for (rep = 0; rep < 3; rep++) {
+            unsigned long long t0 = rdtsc();
+            for (i = 0; i < N; i++)
+                dst[k][i] = LIST_NOP;
+            wc_flush();
+            t0 = rdtsc() - t0;
+            if (t0 < best)
+                best = t0;
+        }
+        t[k] = best;
+    }
+    {
+        unsigned long long t0 = rdtsc();
+        volatile DWORD sum = 0;
+        for (i = 0; i < 4096; i++)
+            sum += dst[0][i];
+        t0 = rdtsc() - t0;
+        tgl_log("hw: zapis 64 KB: lista AGP %lu us (%lu MB/s), pamięć %lu us; odczyt 16 KB listy %lu us",
+                (DWORD)(t[0] * 1000 / hw.cyc_ms), (DWORD)(65536ull * hw.cyc_ms / 1000 / (t[0] ? t[0] : 1)),
+                (DWORD)(t[1] * 1000 / hw.cyc_ms), (DWORD)(t0 * 1000 / hw.cyc_ms));
+    }
+}
+
 int tgl_list_open(void)
 {
     TRIDICD *s = hw.sh;
@@ -336,6 +374,8 @@ int tgl_list_open(void)
     }
     ls.cur = 0;
     ls.busy[0] = ls.busy[1] = 0;
+    if (tgl_cfg.log)
+        list_speed();
     tgl_list.ok = 1;
     seg_begin();
     tgl_log("hw: listy ICD: 2 odcinki po %lu KB (AGP %08lx, %08lx), pokolenie %lu, uruchomienie co %d KB",
