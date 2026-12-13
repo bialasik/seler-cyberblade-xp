@@ -14,6 +14,8 @@ struct layer {
 struct sample {
     DWORD kick, finish, finishes, dropped;
     double area[4]; /* bez mieszania: 0-1 / 2 tekstury; z mieszaniem: cel ONE / reszta */
+    double eligible, cut;
+    DWORD candidates, affected;
     struct layer top[TOP];
 };
 
@@ -55,6 +57,18 @@ void coverage_tri(int group, DWORD tex, DWORD blend, DWORD width, DWORD height,
     current.dropped++;
 }
 
+void coverage_corners(float area, float fraction)
+{
+    if (fraction < 0)
+        return;
+    current.candidates++;
+    current.eligible += area;
+    if (fraction > 0) {
+        current.affected++;
+        current.cut += fraction * area;
+    }
+}
+
 void coverage_frame(DWORD cycles_ms)
 {
     DWORD i;
@@ -89,6 +103,9 @@ void coverage_log(void)
     for (i = 0; i < count; i++) {
         struct sample *s = &samples[i];
         struct layer *a = &s->top[0], *b = &s->top[1];
+        if (tgl_cfg.coverage == 2)
+            tgl_log("corners %lu %lu %lu %lu %lu", i, s->candidates, s->affected,
+                    (DWORD)s->eligible, (DWORD)s->cut);
         tgl_log("cover %lu %lu %lu %lu %lu %lu %lu %lu %lu"
                 " %lu %08lx %lu %lu %lx %lu %lu %lu"
                 " %lu %08lx %lu %lu %lx %lu %lu %lu",

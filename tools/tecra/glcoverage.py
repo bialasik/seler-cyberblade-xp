@@ -12,19 +12,32 @@ from frametimes import read_times  # noqa: E402
 
 def load(path):
     times = read_times(path)
-    rows = []
+    # Log narasta między przebiegami. Weryfikujemy wyłącznie ostatni profil.
+    rows, cuts = [], []
     with path.open(encoding="latin-1") as src:
         for line in src:
-            if " start: tridgl " in line or " cover 0 " in line:
-                rows = []
-            if " cover " not in line:
-                continue
-            fields = line.split(" cover ", 1)[1].split()
-            if len(fields) != 25 or int(fields[0]) != len(rows):
-                raise ValueError(f"{path}: nieciągły lub uszkodzony profil")
-            if int(fields[4]):
-                raise ValueError(f"{path}: przepełnienie tablicy tekstur")
-            rows.append(fields)
+            if " start: tridgl " in line or " corners 0 " in line:
+                rows, cuts = [], []
+            if " corners " in line:
+                cuts.append(line.split(" corners ", 1)[1].split())
+            if " cover 0 " in line and rows:
+                rows, cuts = [], []
+            if " cover " in line:
+                rows.append(line.split(" cover ", 1)[1].split())
+    if cuts and len(cuts) != len(rows):
+        raise ValueError(f"{path}: niepełny zapis narożników")
+    for i, fields in enumerate(rows):
+        if len(fields) != 25 or int(fields[0]) != i:
+            raise ValueError(f"{path}: nieciągły lub uszkodzony profil")
+        if int(fields[4]):
+            raise ValueError(f"{path}: przepełnienie tablicy tekstur")
+        if cuts:
+            if len(cuts[i]) != 5 or int(cuts[i][0]) != i:
+                raise ValueError(f"{path}: błąd indeksu narożników")
+            _, candidates, affected, eligible, cut = map(int, cuts[i])
+            if not (0 <= affected <= candidates and 0 <= cut <= eligible):
+                raise ValueError(f"{path}: niespójny pomiar narożników")
+            fields.extend(cuts[i][1:])
     if len(rows) != len(times):
         raise ValueError(f"{path}: {len(rows)} wpisów cover i {len(times)} czasów")
     return list(zip(times, rows))
@@ -40,6 +53,12 @@ def report(title, data):
           f"    {mean(int(r[3]) for _, r in data):7.2f}")
     print("pole w tys. px   bez mieszania 0–1 / 2 tekstury   z mieszaniem dst=ONE / inne")
     print("                 ", *(f"{mean(int(r[i]) for _, r in data)/1000:10.1f}" for i in range(5, 9)))
+    if len(data[0][1]) == 29:
+        candidates, affected, eligible, cut = (
+            sum(int(row[i]) for _, row in data) for i in range(25, 29))
+        pct = 100 * cut / eligible if eligible else 0
+        print(f"Narożniki w {affected}/{candidates} trójkątach, szacowane pole "
+              f"{cut} z {eligible} px ({pct:.2f}%), średnio {cut/len(data):.0f} px/klatkę")
     area, tris, zero, hits = (Counter() for _ in range(4))
     for _, row in data:
         for i in (9, 17):

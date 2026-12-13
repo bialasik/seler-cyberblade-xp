@@ -134,6 +134,7 @@ struct hwtri {
     GLfloat mrd;                    /* najmniejsza różnica Z w jednostkach [0, 1] */
     struct gl_renderbuffer *crb, *zrb;
     DWORD zfmt;
+    const struct corners *corners;
     int logs;
     DWORD tris, culled, swprims, switches, clears, swclears, texblocks, reused;
     /* Gniazda wierzchołków układu po ostatnim trójkącie (indeksy w VB), ważne tylko, gdy
@@ -499,6 +500,7 @@ static GLuint eval_tex(struct hwtri *h)
     h->units = 0;
     h->tobj[0] = h->tobj[1] = NULL;
     h->ntb = 0;
+    h->corners = NULL;
     if (!en)
         return 0;
     if (!(en & 1) || (en & ~3u))
@@ -511,6 +513,10 @@ static GLuint eval_tex(struct hwtri *h)
         }
     }
     h->units = (en & 2) ? 2 : 1;
+    if (tgl_cfg.coverage == 2 && h->units == 1 && !t[0].bias
+        && (t[0].aop == A_MOD || t[0].aop == A_SEL1)
+        && h->tobj[0]->MinLod <= 0 && h->tobj[0]->MaxLod >= 0)
+        h->corners = hwtex_corners(h->tobj[0]);
     build_tex_block(h, t);
     return 0;
 }
@@ -753,6 +759,9 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         struct gl_texture_image *img = obj ? obj->Image[0][obj->BaseLevel] : NULL;
         int blend = ctx->Color.BlendEnabled & 1;
         int group = blend ? (ctx->Color.BlendDstRGB == GL_ONE ? 2 : 3) : (h->units == 2);
+        if (h->corners && FABSF(cc) >= 8192 && blend && !ctx->Color.AlphaEnabled
+            && (h->regs[S2C04] & EN_ATEST) && !ctx->Polygon.OffsetFill)
+            coverage_corners(FABSF(cc) * 0.5f, corners_estimate(h->corners, v0, v1, v2, cc));
         coverage_tri(group, obj ? obj->Name : 0,
                      (DWORD)ctx->Color.BlendSrcRGB << 16 | ctx->Color.BlendDstRGB,
                      img ? img->Width : 0, img ? img->Height : 0, h->regs[S2C04],
@@ -1079,6 +1088,8 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
     }
     if (did)
         h->clears++;
+    if (tgl_cfg.earlyclear && did && !flushed && (GLuint)w == h->W && (GLuint)hh == h->H)
+        tgl_list_after_clear();
     if (mask & (BUFFER_BITS_COLOR | BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL))
         h->swclears++;
     return mask;

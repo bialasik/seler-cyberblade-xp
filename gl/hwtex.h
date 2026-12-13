@@ -5,6 +5,7 @@
 #define HWTEX_H
 
 #include "main/mtypes.h"
+#include "corners.h"
 
 #define HWTEX_MAXLEV 12
 
@@ -25,6 +26,9 @@ void hwtex_init_functions(struct dd_function_table *f);
  * jednostki, której nie wolno usunąć z karty). 1: gotowa, *info wypełnione. */
 int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
                    struct gl_texture_object *keep, struct hwtex_info *info);
+
+/* Obrys przezroczystych narożników dla coverage=2 lub NULL. */
+const struct corners *hwtex_corners(struct gl_texture_object *obj);
 
 /* Tekstura trafia do listy komend (do sprawdzania, czy układ może ją jeszcze czytać). */
 void hwtex_used(struct gl_texture_object *obj);

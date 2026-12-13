@@ -369,6 +369,17 @@ static void why_add(void *ra, unsigned long long t)
     why[i].t += t;
 }
 
+/* Zamiast czekać na pierwsze listkb danych 3D, pozwól układowi zacząć
+ * duże wypełnienie już podczas przygotowywania wierzchołków przez CPU.
+ * Zajęty układ zostawiamy w spokoju. Flush sprawdzi bezczynność ponownie. */
+void tgl_list_after_clear(void)
+{
+    if (tgl_list.ok && tgl_list.p != tgl_list.base && engine_idle()) {
+        if (tgl_list_flush() == TGL_HW_OK)
+            tgl_prof.early++;
+    }
+}
+
 int tgl_list_flush(void)
 {
     unsigned long long t0 = tgl_tsc();
@@ -516,6 +527,7 @@ void tgl_prof_log(void)
         coverage_log();
     if (!f || !per)
         return;
+    tgl_log("prof: list po pełnym Clear %lu", tgl_prof.early);
     tgl_log("prof: klatek %lu, średnio %lu us na klatkę; uruchomień list: układ bezczynny %lu,"
             " pracował %lu; przedłużeń listy %lu", f,
             (DWORD)((tgl_prof.last - tgl_prof.first) / f / per),

@@ -81,7 +81,7 @@ $(OWN_O): tgl.h
 $(B)/hw.o: ../hal/tridicd.h ../hal/w16lock.h
 $(B)/swctx.o $(B)/surf.o $(B)/hwtri.o $(B)/hwtex.o: surf.h
 $(B)/swctx.o $(B)/hwtri.o: hwtri.h
-$(B)/swctx.o $(B)/hwtri.o $(B)/hwtex.o: hwtex.h
+$(B)/swctx.o $(B)/hwtri.o $(B)/hwtex.o: hwtex.h corners.h
 
 $(B)/libmesacore.a: $(CORE_O)
 	rm -f $@

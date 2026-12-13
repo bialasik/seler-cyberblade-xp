@@ -218,11 +218,72 @@ wariantach state i fast pokryło się co do piksela ze wzorcem
 w końcowych przebiegach. Porównanie obrazów nie obejmowało klatek gry.
 Po próbach na Tecrze przywrócono zastane TRIDGL.DLL i TRIDGL.INI.
 
-### Dalsza praca
+## G5 — pomiar narożników i wcześniejszy Clear
 
-Najpierw ocenić na kopii danych w pamięci CPU, ile powierzchni da się pominąć
-po uwzględnieniu filtracji przy dużym powiększeniu. Dla efektów podobnych do
-1233 porównać obrys z odciętymi narożnikami z pełnym prostokątem. Warunkiem
-próby rysowania jest jednoznaczny wybór poziomu mipmapy i zachowanie interpolacji.
-Sprawdzić obraz na deterministycznych scenach GLBENCH i zrzutach gry. Nie
-wyłączać glFinish ani nie stosować dodatniego progu przezroczystości dla poprawy FPS.
+### Narożniki tekstur
+
+Profil `[gl]`, `log=1`, `coverage=2`, `dither=0`, `alphazero=1`. Zawiera
+wszystkie dane z `coverage=1`. Podczas ładowania kwadratowej tekstury RGBA
+w formacie ARGB4444 profil skanuje poziom bazowy w RAM. Dla każdego narożnika
+wyznacza najmniejszą sumę odległości do dwóch sąsiednich krawędzi wśród
+tekseli o niezerowej alfie. Odejmuje dwa teksele zapasu i ogranicza odcięcie
+do połowy boku. Odrzuca przypadki REPEAT z niezerową alfą na brzegu tekstury.
+
+W ramach testu `alphazero` liczymy tylko trójkąty o polu co najmniej 4096 px
+z jedną jednostką tekstur, alfą pochodzącą z tekstury lub modulowaną, zerowym
+biasem, bez przesunięcia Z, z równym dodatnim RHW i UV w zakresie 0–1.
+Dla obu składowych UV suma bezwzględnych pochodnych ekranowych ma wynosić
+najwyżej pół teksela na piksel. Przy tych założeniach można oszacować pole
+odcinane przez każdą przekątną z podobieństwa trójkątów. Wybór poziomu
+mipmapy przez GPU pozostaje założeniem. Sterownik nie zmienia geometrii.
+
+```sh
+python3 -I tools/tecra/glcoverage.py work/results/g5/corners/area2.log --last 1345 --range 937 942
+cc -std=c99 -O2 -Wall -Wextra -Werror tools/tecra/tests/corners.c -o /tmp/corners
+/tmp/corners
+```
+
+Wiersz `corners` w logu zawiera indeks odstępu, liczbę kandydatów, liczbę
+trójkątów z dodatnim odcięciem, pole kandydatów i pole narożników w px.
+
+| Próbka | Kandydaci | Pole kandydatów | Pole narożników | Udział |
+| --- | ---: | ---: | ---: | ---: |
+| 1345 odstępów | 1803 | 46 972 771 | 5 189 372 | 11,05% |
+| 18 odstępów ≥40 ms | 327 | 9 712 008 | 305 313 | 3,14% |
+| 937–942 | 141 | 4 359 549 | 104 771 | 2,40% |
+
+W najwolniejszym fragmencie to średnio 17 462 px na klatkę. Dla porównania
+samo mieszanie z celem innym niż ONE obejmowało tam 3,57 mln px na klatkę.
+Wynik dotyczy wszystkich zakwalifikowanych tekstur, bez przypisywania
+całości do obiektu 1233. Zysk z tego wariantu wydaje się zbyt mały wobec
+kosztu dodatkowych wierzchołków i ryzyka szwów. Pozostaje wyłącznie pomiar.
+Nie wykonano porównania zrzutów gry dla przyciętej geometrii, bo nie powstała
+taka wersja rysująca.
+
+### Wcześniejszy Clear
+
+Po wypełnieniu całego bufora w liście ICD `hwtri_clear` sprawdza, czy układ
+jest wolny. Jeśli tak, `tgl_list_after_clear` przekazuje listę do zwykłego
+`tgl_list_flush`. GPU może zacząć wypełnianie podczas przygotowywania
+wierzchołków przez CPU. Gdy układ jest zajęty lub obszar ograniczony,
+pozostaje dotychczasowe zbieranie listy. Ścieżka Blt przez HAL bez zmian.
+Zachowano kolejność poleceń, sprawdzenie właściciela i działanie glFinish.
+Przełącznik `earlyclear=0` przywraca poprzednie zachowanie.
+
+Wyniki 640×480×16, okno, `dither=0`, `coverage=0`. Pliki lokalne w
+`work/results/g5/corners/`. W pierwszej parze włączony wariant był pierwszy,
+w drugiej kontrola była pierwsza. Wersja końcowa ma domyślnie `earlyclear=1`.
+
+| Plik | earlyclear | fps | p99 w ms | ≥40 ms |
+| --- | ---: | ---: | ---: | ---: |
+| early1 | 1 | 44,7 | 41,5 | 17 |
+| early0 | 0 | 44,0 | 41,9 | 17 |
+| final0 | 0 | 44,1 | 42,0 | 18 |
+| final1 | 1 | 44,6 | 41,6 | 17 |
+
+W final1 wcześniejsze uruchomienie nastąpiło 1345 razy, bez przekroczeń
+limitów. Różnica sumy 1345 odstępów w drugiej parze to 0,35 s, około
+0,26 ms na klatkę. Poprawa jest niewielka i nie usuwa spadków przy efektach.
+GLBENCH z przy `dither=1` dał dziewięć obrazów identycznych ze wzorcem
+`work/results/g5/lazyfin/`. Zrzutów samego Quake 3 nie porównywano.
+Po pomiarach przywrócono na Tecrze zastaną bibliotekę i INI.

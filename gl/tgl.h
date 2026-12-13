@@ -24,7 +24,8 @@ struct tgl_pf {
 
 struct tgl_cfg {
     int log;        /* 1 = log wywołań Drv* do TGL_LOG */
-    int coverage;   /* pole trójkątów i oczekiwanie w każdym odstępie */
+    int earlyclear; /* pełny Clear do wolnego układu przed pierwszym trójkątem */
+    int coverage;   /* 1 = pole i oczekiwanie, 2 = dodatkowo narożniki UV */
     int frametimes; /* 1 = czasy między SwapBuffers do logu po zakończeniu pomiaru */
     int null;       /* 1 = bez rasteryzacji, bez Clear i bez wyświetlania */
     int hw;         /* 1 = dostęp do układu przez HAL (G2: na razie tylko test przy otwarciu) */
@@ -101,6 +102,7 @@ extern struct tgl_list tgl_list;
 extern DWORD tgl_idle_count;
 int   tgl_list_open(void);                  /* 1: są bufory list */
 void  tgl_list_close(void);
+void  tgl_list_after_clear(void);
 int   tgl_list_flush(void);                 /* uruchamia zapisaną część; TGL_HW_* */
 int   tgl_list_idle(DWORD ms);              /* czeka na koniec list, 2D i kolejki; 0 = bezczynny */
 int   tgl_list_room(DWORD words);           /* miejsce na words słów, w razie potrzeby flush */
@@ -135,6 +137,7 @@ struct tgl_prof {
     DWORD n[TP_N];
     DWORD frames;
     DWORD kick_idle, kick_busy;     /* przy uruchomieniu listy układ już bezczynny / jeszcze pracował */
+    DWORD early;                    /* udane wysłania po pełnym Clear */
     DWORD extend;                   /* lazy: układ pracował, lista rośnie bez czekania */
     unsigned long long first, last; /* pierwszy i ostatni SwapBuffers */
     DWORD hist[6];                  /* klatki: <20, <30, <40, <60, <100, >=100 ms */
@@ -155,6 +158,7 @@ void  tgl_prof_log(void);
 #define FRAME_SAMPLES 2048
 void coverage_tri(int group, DWORD tex, DWORD blend, DWORD width, DWORD height,
                   DWORD flags, float area, int zero);
+void coverage_corners(float area, float fraction);
 void coverage_frame(DWORD cycles_ms);
 void coverage_log(void);
 

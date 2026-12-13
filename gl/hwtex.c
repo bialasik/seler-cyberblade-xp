@@ -45,6 +45,7 @@ struct ttex {
     int used;                       /* trafiła do listy od ostatniego końca pracy układu */
     DWORD used_idle;
     DWORD frame;
+    struct corners corners;
 };
 
 static struct {
@@ -261,6 +262,12 @@ static void tex_load(struct ttex *t, int i)
     BYTE *dst = t->lev[i].mem;
     LONG pitch = t->lev[i].pitch;
 
+    if (i == 0 && tgl_cfg.coverage == 2) {
+        t->corners.side = 0;
+        if (img->TexFormat == MESA_FORMAT_ARGB4444 && img->_BaseFormat == GL_RGBA
+            && img->Width == img->Height && img->Width >= 8)
+            corners_scan(&t->corners, img->Width, img->RowStride, (const GLushort *)src);
+    }
     for (y = 0; y < img->Height; y++)
         memcpy(dst + y * pitch, src + y * srcs, rowb);
     tx.loads++;
@@ -378,6 +385,14 @@ int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
     for (info->lh = 0; (1u << info->lh) < t->h[0]; info->lh++)
         ;
     return 1;
+}
+
+const struct corners *hwtex_corners(struct gl_texture_object *obj)
+{
+    const struct corners *m = &T_(obj)->corners;
+    if (!m->side || (m->border && (obj->WrapS == GL_REPEAT || obj->WrapT == GL_REPEAT)))
+        return NULL;
+    return m;
 }
 
 void hwtex_used(struct gl_texture_object *obj)

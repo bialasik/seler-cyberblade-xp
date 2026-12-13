@@ -404,7 +404,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.lpresent = GetPrivateProfileIntA("gl", "lpresent", 1, TGL_INI);
         tgl_cfg.vreuse = GetPrivateProfileIntA("gl", "vreuse", 1, TGL_INI);
         tgl_cfg.frametimes = tgl_cfg.log && GetPrivateProfileIntA("gl", "frametimes", 0, TGL_INI);
-        tgl_cfg.coverage = tgl_cfg.log && GetPrivateProfileIntA("gl", "coverage", 0, TGL_INI);
+        tgl_cfg.earlyclear = GetPrivateProfileIntA("gl", "earlyclear", 1, TGL_INI);
+        tgl_cfg.coverage = tgl_cfg.log ? GetPrivateProfileIntA("gl", "coverage", 0, TGL_INI) : 0;
         if (tgl_cfg.coverage)
             tgl_cfg.frametimes = 1;
         tgl_cfg.alphazero = GetPrivateProfileIntA("gl", "alphazero", 1, TGL_INI);
@@ -412,9 +413,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (!GetModuleFileNameA(NULL, exe, sizeof(exe)))
             exe[0] = 0;
         tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d vram=%d"
-                " tri=%d dither=%d listkb=%d tex=%d tex32=%d lclear=%d lpresent=%d vreuse=%d lazy=%d alphazero=%d", exe, tgl_cfg.null, tgl_cfg.hw,
+                " tri=%d dither=%d listkb=%d tex=%d tex32=%d lclear=%d lpresent=%d vreuse=%d lazy=%d"
+                " alphazero=%d earlyclear=%d coverage=%d", exe, tgl_cfg.null, tgl_cfg.hw,
                 tgl_cfg.vram, tgl_cfg.tri, tgl_cfg.dither, tgl_cfg.listkb, tgl_cfg.tex, tgl_cfg.tex32,
-                tgl_cfg.lclear, tgl_cfg.lpresent, tgl_cfg.vreuse, tgl_cfg.lazy, tgl_cfg.alphazero);
+                tgl_cfg.lclear, tgl_cfg.lpresent, tgl_cfg.vreuse, tgl_cfg.lazy, tgl_cfg.alphazero,
+                tgl_cfg.earlyclear, tgl_cfg.coverage);
     } else if (reason == DLL_PROCESS_DETACH) {
         tgl_log("koniec procesu");
         tgl_run_atexit();

@@ -189,6 +189,11 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    ekranów na klatkę. Jeden glFinish na klatkę. Większy pitch i selektywne update bez zysku.
    Stałe rozmiary kopii wierzchołków i oznaczanie tekstur przy emisji stanu zostają
    (320×240 59,9 → 61,7 fps, 640×480 44,0 → 44,1). Na Tecrze przywrócono pliki sprzed testów.
+   G5, część 4 (`docs/09`, logi w `work/results/g5/corners/`): `coverage=2` mierzy
+   przezroczyste narożniki bez zmiany obrazu. Przycinanie nieopłacalne dla badanej
+   grupy. Pełny Clear wysyłany wcześniej do bezczynnego układu (`earlyclear=1`,
+   domyślnie) daje 44,6–44,7 fps wobec 44,0–44,1 w oknie 640×480×16 z `dither=0`.
+   Na Tecrze po testach przywrócono DLL oraz INI sprzed prób.
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).
