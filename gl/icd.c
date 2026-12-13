@@ -395,9 +395,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.vram = GetPrivateProfileIntA("gl", "vram", 1, TGL_INI);
         tgl_cfg.tri = GetPrivateProfileIntA("gl", "tri", 1, TGL_INI);
         tgl_cfg.dither = GetPrivateProfileIntA("gl", "dither", 1, TGL_INI);
-        tgl_cfg.listkb = GetPrivateProfileIntA("gl", "listkb", 4, TGL_INI);
-        if (tgl_cfg.listkb < 4)
-            tgl_cfg.listkb = 4;
+        tgl_cfg.listkb = GetPrivateProfileIntA("gl", "listkb", 1, TGL_INI);
+        if (tgl_cfg.listkb < 1)
+            tgl_cfg.listkb = 1;
         tgl_cfg.tex = GetPrivateProfileIntA("gl", "tex", 1, TGL_INI);
         tgl_cfg.tex32 = GetPrivateProfileIntA("gl", "tex32", 0, TGL_INI);
         tgl_cfg.lclear = GetPrivateProfileIntA("gl", "lclear", 1, TGL_INI);

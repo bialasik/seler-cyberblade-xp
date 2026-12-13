@@ -287,3 +287,41 @@ limitów. Różnica sumy 1345 odstępów w drugiej parze to 0,35 s, około
 GLBENCH z przy `dither=1` dał dziewięć obrazów identycznych ze wzorcem
 `work/results/g5/lazyfin/`. Zrzutów samego Quake 3 nie porównywano.
 Po pomiarach przywrócono na Tecrze zastaną bibliotekę i INI.
+
+## Próg wysyłania list AGP
+
+Po wprowadzeniu wcześniejszego Clear powtórzono dobór progu `listkb`.
+W tym pomiarze lista rosła, gdy GPU wykonywał poprzednią. Wszystkie przebiegi
+to Quake 3 `demo001` w oknie 640×480×16, z `earlyclear=1`, `dither=0`
+i `alphazero=1`. Zestawienie i profile są w `work/results/g5/dispatch/`.
+
+| Próg | fps |
+| ---: | ---: |
+| 1 KB | 45,0 |
+| 2 KB | 44,9 |
+| 4 KB | 44,6–44,7 |
+| 8 KB | 44,2 |
+
+Próg 1 KB uruchamia listę częściej. W tym przebiegu ICD wysłał 9023 listy,
+bez przekroczeń limitu oczekiwania. Przy 4 KB i po pominięciu dwóch końcowych
+kopii 1×1 po prezentacji wynik wyniósł 44,7 fps. Powtórzenia z tymi kopiami
+dały 44,6–44,7 fps. Zachowano obie kopie. Wypełnienie w Clear we wszystkich
+przebiegach zachowywało swoje dodatkowe operacje.
+
+W wersji końcowej stan 3D trafia do listy, gdy jest pierwszy trójkąt
+do wysłania. Rezerwacja uwzględnia wtedy rozmiar bloku tekstur. Jeśli stan
+jest już aktualny, potrzeba miejsca tylko na wierzchołki i komendę.
+W oknie liczba bloków tekstur spadła ze 124 690 do 120 002 względem próby
+1 KB z wcześniejszą emisją. Oba przebiegi dały 45,0 fps.
+
+| Ustawienie 640×480×16 | 4 KB, wcześniejsza emisja | 1 KB, późniejsza emisja |
+| --- | ---: | ---: |
+| Okno | 44,6–44,7 fps | 45,0 fps |
+| Pełny ekran | 47,4 fps | 47,8 fps |
+
+Na pełnym ekranie p99 zmienił się z 38,5 do 38,4 ms, a liczba odstępów ≥40 ms
+z 12 do 11. Dziewięć obrazów GLBENCH z ditheringiem zgadza się co do piksela
+z poprzednim wzorcem. Porównanie obrazów obejmowało sceny GLBENCH.
+Przy wyniku 47,8 fps w pełnym ekranie do 50 fps brakuje ok. 0,9 ms na klatkę.
+Domyślny próg wynosi teraz 1 KB. Można przywrócić 4 KB wpisem `listkb=4`.
+Po pomiarach przywrócono na Tecrze zastaną DLL i INI.

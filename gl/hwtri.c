@@ -629,12 +629,15 @@ static void emit_state(struct hwtri *h)
     }
 }
 
-/* Miejsce na words słów po aktualnym stanie (stan mieści się w zapasie za end). Tekstury
- * jednostek są od tej chwili w liście (hwtex: przed zapisem do nich trzeba czekać). */
+/* Pełny stan po zmianie odcinka ma najwyżej NSTATE + TB_MAX zapisów
+ * po dwa słowa i jedno słowo formatu. Próg 1 KB mieści stan i trójkąt. */
 static inline DWORD *reserve(struct hwtri *h, DWORD words)
 {
-    if (tgl_list.p + words + 2 * (NSTATE + TB_MAX) + 1 > tgl_list.end)
-        tgl_list_room(words + 2 * (NSTATE + TB_MAX) + 1);
+    int dirty = tgl_list.fresh || tgl_list.owner != h || h->dirty;
+    DWORD needed = words + (dirty ? 2 * (NSTATE + h->ntb) + 1 : 0);
+
+    if (needed > (DWORD)(tgl_list.end - tgl_list.p))
+        tgl_list_room(needed);
     if (tgl_list.fresh || tgl_list.owner != h || h->dirty)
         emit_state(h);
     return tgl_list.p;
@@ -876,7 +879,6 @@ static void hw_start(GLcontext *ctx)
 
     VB->AttribPtr[VERT_ATTRIB_POS] = VB->NdcPtr;
     hw_install_attrs(h);
-    reserve(h, 0);
     h->sv_p = NULL;                         /* nowy VB: indeksy znaczą co innego */
     h->sv_limit = VB->Count;
 }

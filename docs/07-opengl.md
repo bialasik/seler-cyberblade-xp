@@ -484,7 +484,7 @@ złych pikseli także w trybie `null` (ICD nie dotyka układu) i ze starą ście
 
 ## G5: wydajność w 16 bpp, część 2 (13.12.2026)
 
-**Rosnące listy** (domyślnie `lazy=1`, `listkb=4`). Po każdych 4 KB ICD sprawdza,
+**Rosnące listy** (w tej serii `lazy=1`, `listkb=4`). Po każdych 4 KB ICD sprawdza,
 czy poprzednia lista jeszcze działa. Jeśli tak, procesor dopisuje do bieżącej listy
 aż do kolejnego sprawdzenia lub końca odcinka AGP. Jeżeli układ jest wolny, ICD wysyła
 listę. Jawne opróżnienie nadal wymusza wysłanie i przechodzi przez te same kontrole
