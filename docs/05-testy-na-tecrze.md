@@ -310,6 +310,7 @@ Kryterium z `docs/06`. Każda runda to GDISTRES razem z `DDTEST` (mnożnik 3), `
 
 - **4 minuty, 5 rund, 20 przebiegów: wszystkie bez błędów** (pewne). GDISTRES sprawdził 254 tys. pikseli GDI, 0 złych; pełny ekran działał mimo okna GDISTRES na wierzchu.
 - Przy obiekcie DirectDraw GDI zwalnia ok. 10 razy (1400 iteracji w 4 s wobec 13 700 w 2 s bez DirectDraw), bo `.drv` czeka przed każdą operacją na bezczynny układ (punkt 7 w `docs/03`).
+- Okno GDISTRES stoi od G5 (13.12.2026) na y = 480: na y = 516 jego dół leżał pod paskiem zadań i przy Quake 3 test zgłaszał ok. 2 000 złych pikseli także bez dostępu ICD do układu (`docs/07`, G5).
 - Pierwsza wersja GDISTRES zgłaszała złe piksele także bez DirectDraw: okno na pulpicie Tecry zasłaniało część okna testu, a `GetPixel` zwracał piksele tamtego okna. Stąd okno na wierzchu i sprawdzanie `WindowFromPoint`.
 
 ### Eksperyment E1: D3D w oknie bez opróżniania (12.12.2026)

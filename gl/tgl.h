@@ -32,6 +32,8 @@ struct tgl_cfg {
     int listkb;     /* po ilu KB lista idzie do układu, zanim się zapełni */
     int tex;        /* 1 = tekstury w pamięci karty i teksturowanie w układzie (G4b) */
     int tex32;      /* 1 = tekstury bez rozmiaru (GL_RGB, GL_RGBA) w 32 bitach, 0 = w 16 */
+    int lclear;     /* 1 = Clear silnikiem 2D w liście ICD (G5), 0 = przez Blt HAL-a */
+    int lpresent;   /* 1 = SwapBuffers w oknie: kopia na ekran w liście ICD (G5), 0 = Blt HAL-a */
 };
 
 extern struct tgl_cfg tgl_cfg;
@@ -74,6 +76,7 @@ void  tgl_hw_leave(void);
 DWORD tgl_hw_rd(DWORD reg);
 void  tgl_hw_wr(DWORD reg, DWORD v);
 int   tgl_hw_fb(DWORD *base, DWORD *size);  /* adres liniowy i rozmiar pamięci karty */
+DWORD tgl_hw_cmd2d_extra(void);             /* bity 16 i 17 słowa komendy 2D (z G+0x5E) */
 
 /* hw.c: listy komend ICD w buforach AGP oryginału (G4, docs/07). Lista jest jedna na proces:
  * tgl_list.p to miejsce następnego słowa, tgl_list.end granica (z zapasem). Kto zaczyna
@@ -94,5 +97,46 @@ void  tgl_list_close(void);
 int   tgl_list_flush(void);                 /* uruchamia zapisaną część; TGL_HW_* */
 int   tgl_list_idle(DWORD ms);              /* czeka na koniec list, 2D i kolejki; 0 = bezczynny */
 int   tgl_list_room(DWORD words);           /* miejsce na words słów, w razie potrzeby flush */
+/* Pakiet zapisu jednego rejestru w liście (docs/03): 0x7F88_iiiF, iii = (reg - 0x2000) / 4. */
+#define TGL_REG(r)  (0x7F88000Fu | (((DWORD)(r) - 0x2000u) / 4u) << 4)
+/* Słowo celu albo źródła silnika 2D (0x2150, 0x2154): offset/16 w karcie, pitch/16 od bitu 22. */
+#define TGL_SURF2D(off, pitch)  ((DWORD)(off) >> 4 | (DWORD)(pitch) >> 4 << 22)
+/* Kopia 16 bpp silnikiem 2D w liście (bez czekania); 1: zapisana. */
+int   tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h);
+
+/* hw.c: profil czasu (G5). Sumy cykli RDTSC i liczby wywołań w kategoriach; kategorie
+ * mogą się zawierać (np. TP_FILL w TP_CLEAR, TP_KICKWAIT w TP_FLUSH). */
+enum {
+    TP_SWAP,        /* tgl_swap całe */
+    TP_PRESENT,     /* Blt na ekran (przez HAL: czeka na listy ICD) */
+    TP_PRESWAIT,    /* czekanie na koniec tego Blt (GetBltStatus) */
+    TP_CLEAR,       /* drv_clear całe */
+    TP_FILL,        /* wypełnienie przez Blt HAL-a (czeka na listy ICD) */
+    TP_FLUSH,       /* tgl_list_flush całe */
+    TP_KICKWAIT,    /* w nim: czekanie na koniec poprzedniej listy */
+    TP_ENTER,       /* w nim: tgl_hw_enter (Win16Mutex, przejęcie od HAL-a) */
+    TP_SEGWAIT,     /* czekanie na wolny odcinek listy */
+    TP_SYNC,        /* pełna synchronizacja z układem poza flush (tekstury, swrast) */
+    TP_UPDATE,      /* hwtri_update (przeliczenie stanu) */
+    TP_TEXLOAD,     /* kopia poziomów tekstur do pamięci karty */
+    TP_N
+};
+struct tgl_prof {
+    unsigned long long t[TP_N];
+    DWORD n[TP_N];
+    DWORD frames;
+    DWORD kick_idle, kick_busy;     /* przy uruchomieniu listy układ już bezczynny / jeszcze pracował */
+    unsigned long long first, last; /* pierwszy i ostatni SwapBuffers */
+};
+extern struct tgl_prof tgl_prof;
+static inline unsigned long long tgl_tsc(void)
+{
+    unsigned int lo, hi;
+    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
+    return (unsigned long long)hi << 32 | lo;
+}
+#define TP_ADD(cat, t0) (tgl_prof.t[cat] += tgl_tsc() - (t0), tgl_prof.n[cat]++)
+void  tgl_prof_frame(void);                 /* przy każdym SwapBuffers */
+void  tgl_prof_log(void);
 
 #endif

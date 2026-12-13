@@ -71,6 +71,7 @@ typedef struct TRIDICD {
 
 /* Pola G i rejestry, których potrzebują obie strony protokołu (docs/03, docs/06). */
 #define TRIDICD_G_FLAGS56   0x56        /* bit 0: Windows w tle, bit 10: pamięć VGA u DOS-a */
+#define TRIDICD_G_FLAGS5E   0x5E        /* bity 2 i 4: bity 17 i 16 słowa komendy 2D (0x2124) */
 #define TRIDICD_G_BUSY      0x88        /* bajt „silnik zajęty” dla VDD (blokuje przełączenie ekranu) */
 #define TRIDICD_F56_LOST    0x00000401u
 #define TRIDICD_R_STATUS    0x2120      /* bit 5: w kolejce czekają zapisy, bit 7: silnik 2D pracuje */

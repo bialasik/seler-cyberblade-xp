@@ -5,7 +5,7 @@
  *   GDISTRES plik_wyników limit_s program [argumenty programu]
  *
  * Uruchamia program jako proces potomny i dopóki on działa, rysuje przez GDI we własnym
- * oknie 340x240 w prawym dolnym rogu pulpitu 1024x768 (poza oknami DDTEST i D3DBENCH):
+ * oknie 340x240 w prawym dolnym rogu pulpitu 1024x768, nad paskiem zadań (poza oknami DDTEST, D3DBENCH i Quake 3):
  * wypełnienia PatBlt, kopie BitBlt w obrębie okna, tekst, pojedyncze piksele SetPixel.
  * Po każdej kopii sprawdza odczytem GetPixel narożniki i środek celu. Okno nie bierze
  * pierwszego planu, żeby program potomny mógł przejść w pełny ekran. Okno jest na wierzchu
@@ -20,7 +20,7 @@
 #include "bench.h"
 
 #define WIN_X   672
-#define WIN_Y   516
+#define WIN_Y   480
 #define WIN_W   340
 #define WIN_H   240
 

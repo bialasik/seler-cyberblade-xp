@@ -167,8 +167,10 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    ICD (`gl/hwtri.c`, tekstury jako powierzchnie DirectDraw w `gl/hwtex.c`), reszta przez swrast;
    Quake 3 `demo001` 32,1 fps w oknie 640×480 (granica CPU 77,7), obraz zgodny z G0. Naprawione
    znikanie buforów list przy ponownym `DriverInit` (przyczyna: nasz bit 18 G+0x56; HAL gasi go
-   przed `DriverInit` i zachowuje przydział AGP z IOCTL 0x8002 na całą sesję). Dalej G5
-   (pomiar, gdzie idzie czas klatki).
+   przed `DriverInit` i zachowuje przydział AGP z IOCTL 0x8002 na całą sesję). G5, część 1:
+   profil czasu w ICD; Clear i kopia na ekran silnikiem 2D wprost w liście ICD (bez Blt HAL-a,
+   który czekał na układ), listy po 32 KB: Quake 3 37,7 fps (było 32,1); granica jest teraz
+   w układzie (ok. 26 ms na klatkę w 640×480).
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

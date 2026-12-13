@@ -838,8 +838,10 @@ static void span_start(GLcontext *ctx)
 {
     (void)ctx;
     if (tgl_list.ok) {
+        unsigned long long t0 = tgl_tsc();
         tgl_list_flush();
         tgl_list_idle(1000);
+        TP_ADD(TP_SYNC, t0);
     }
 }
 
@@ -866,10 +868,20 @@ void hwtri_destroy(struct hwtri *h)
             " Clear przez układ %lu, przez swrast %lu, bloków tekstur %lu", h->tris, h->culled,
             h->swprims, h->switches, h->clears, h->swclears, h->texblocks);
     hwtex_log_stats();
+    tgl_prof_log();
     free(h);
 }
 
+static void update(GLcontext *ctx);
+
 void hwtri_update(GLcontext *ctx)
+{
+    unsigned long long t0 = tgl_tsc();
+    update(ctx);
+    TP_ADD(TP_UPDATE, t0);
+}
+
+static void update(GLcontext *ctx)
 {
     struct hwtri *h = H_(ctx);
     GLuint r;
@@ -901,11 +913,57 @@ void hwtri_update(GLcontext *ctx)
     install(h, r == 0);
 }
 
+/*
+ * Wypełnienie prostokąta silnikiem 2D wprost w liście ICD, bez Blt HAL-a (G5). Tak robi
+ * Clear oryginał w D3D (zapis list D3DBENCH, test clear): cel 0x2150 (offset/16, pitch/16
+ * od bitu 22), kolor 0x2158, 0x215C = ~0, pozycja 0x2138, rozmiar 0x2140, 0x2128 = 0x4004,
+ * komenda 0x2124 (ROP 0xF0, 16 bpp, wypełnienie), a po nim dwa razy wypełnienie 1×1 w tym
+ * samym miejscu; powtarzamy je jak oryginał (prawdopodobnie domykają pracę 2D przed
+ * następnym 3D). Tylko bufory 16-bitowe (565 i Z16). 1: zapisane do listy.
+ */
+static int list_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD v)
+{
+    DWORD off, pitch, cmd, *p;
+
+    if (!tgl_list.ok || !tgl_vrb_hw(rb, &off, &pitch) || (off & 15) || (pitch & 15)
+        || pitch > 0x3FF0 || x < 0 || y < 0 || x + w > 0x7FFF || y + h > 0x7FFF)
+        return 0;
+    if (tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok)
+        return 0;
+    cmd = 0xF0000000u | tgl_hw_cmd2d_extra() | 1u << 8 | 2u;
+    p = tgl_list.p;
+    *p++ = REG(0x2150); *p++ = off >> 4 | pitch >> 4 << 22;
+    *p++ = REG(0x2158); *p++ = v & 0xFFFF;
+    *p++ = REG(0x215C); *p++ = 0xFFFFFFFFu;
+    *p++ = REG(0x2138); *p++ = (DWORD)x << 16 | (DWORD)y;
+    *p++ = REG(0x2140); *p++ = (DWORD)w << 16 | (DWORD)h;
+    *p++ = REG(0x2128); *p++ = 0x4004u;
+    *p++ = REG(0x2124); *p++ = cmd;
+    *p++ = REG(0x2140); *p++ = 0x00010001u;
+    *p++ = REG(0x2124); *p++ = cmd;
+    *p++ = REG(0x2140); *p++ = 0x00010001u;
+    *p++ = REG(0x2124); *p++ = cmd;
+    tgl_list.p = p;
+    return 1;
+}
+
+/* Wypełnienie: w liście, a gdy się nie da, Blt HAL-a (po uruchomieniu listy). */
+static int hw_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD v, int *flushed)
+{
+    if (tgl_cfg.lclear && list_fill(rb, x, y, w, h, v))
+        return 1;
+    if (!*flushed) {
+        tgl_list_flush();
+        *flushed = 1;
+    }
+    return tgl_vrb_fill(rb, x, y, w, h, v);
+}
+
 GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
 {
     struct hwtri *h = H_(ctx);
     struct gl_framebuffer *fb = ctx->DrawBuffer;
-    int x, y, w, hh, did = 0;
+    int x, y, w, hh, did = 0, flushed = 0;
     GLbitfield cbit;
 
     if (!h || (h->reasons & F_BUFMASK))
@@ -923,16 +981,14 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
         UNCLAMPED_FLOAT_TO_UBYTE(c[0], ctx->Color.ClearColor[0]);
         UNCLAMPED_FLOAT_TO_UBYTE(c[1], ctx->Color.ClearColor[1]);
         UNCLAMPED_FLOAT_TO_UBYTE(c[2], ctx->Color.ClearColor[2]);
-        if (!did++)
-            tgl_list_flush();
-        if (tgl_vrb_fill(h->crb, x, y, w, hh,
-                         ((c[0] & 0xF8) << 8) | ((c[1] & 0xFC) << 3) | (c[2] >> 3)))
+        did++;
+        if (hw_fill(h->crb, x, y, w, hh,
+                    ((c[0] & 0xF8) << 8) | ((c[1] & 0xFC) << 3) | (c[2] >> 3), &flushed))
             mask &= ~cbit;
     }
     if ((mask & BUFFER_BIT_DEPTH) && h->zrb && h->zfmt == 0 && ctx->Depth.Mask) {
-        if (!did++)
-            tgl_list_flush();
-        if (tgl_vrb_fill(h->zrb, x, y, w, hh, (DWORD)(ctx->Depth.Clear * fb->_DepthMaxF)))
+        did++;
+        if (hw_fill(h->zrb, x, y, w, hh, (DWORD)(ctx->Depth.Clear * fb->_DepthMaxF), &flushed))
             mask &= ~BUFFER_BIT_DEPTH;
     }
     if (did)

@@ -631,7 +631,11 @@ int tgl_vrb_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD v
         fx.dwFillColor = value;
     }
     SetRect(&r, x, y, x + w, y + h);
-    hr = IDirectDrawSurface7_Blt(v->surf, &r, NULL, NULL, flags | DDBLT_WAIT, &fx);
+    {
+        unsigned long long t0 = tgl_tsc();
+        hr = IDirectDrawSurface7_Blt(v->surf, &r, NULL, NULL, flags | DDBLT_WAIT, &fx);
+        TP_ADD(TP_FILL, t0);
+    }
     if (hr != DD_OK) {
         static int logged;
         if (logged++ < 8)
@@ -758,6 +762,50 @@ int tgl_vrb_validate(struct gl_renderbuffer *rb)
 
 /* ------------------------------------------------------- wyświetlanie */
 
+/*
+ * Kopia na ekran w liście ICD (G5): prostokąty obcinania okna z obcinacza DirectDraw, każdy
+ * kopiowany silnikiem 2D z bufora koloru do pamięci ekranu. SwapBuffers nie czeka wtedy
+ * na układ. GDI przy istniejącym obiekcie DirectDraw czeka na koniec list (docs/03), więc
+ * nie pisze do ekranu w trakcie kopii. 1: kopia w liście, 0: trzeba zwykłego Blt.
+ */
+#define CLIP_MAX 32
+static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG w, LONG h)
+{
+    struct { RGNDATAHEADER h; RECT r[CLIP_MAX]; } rd;
+    LPDDRAWI_DDRAWSURFACE_GBL pg;
+    DWORD size = sizeof rd, fb, fbsize, poff, i, dst, src;
+    RECT win;
+
+    if (!tgl_cfg.lpresent || !tgl_list.ok || !v->hwok || v->kind != TGL_VRB_RGB565
+        || g.ppf.dwRGBBitCount != 16 || !tgl_hw_fb(&fb, &fbsize))
+        return 0;
+    pg = ((LPDDRAWI_DDRAWSURFACE_INT)g.primary)->lpLcl->lpGbl;
+    poff = (DWORD)pg->fpVidMem - fb;
+    if (poff >= fbsize || (poff & 15) || pg->lPitch <= 0 || (pg->lPitch & 15) || pg->lPitch > 0x3FF0
+        || (v->pitch & 15) || v->pitch > 0x3FF0)
+        return 0;
+    SetRect(&win, p.x, p.y, p.x + w, p.y + h);
+    if (IDirectDrawClipper_GetClipList(c, &win, (LPRGNDATA)&rd, &size) != DD_OK
+        || rd.h.iType != RDH_RECTANGLES || rd.h.nCount > CLIP_MAX)
+        return 0;
+    dst = TGL_SURF2D(poff, pg->lPitch);
+    src = TGL_SURF2D(v->hwoff, v->pitch);
+    for (i = 0; i < rd.h.nCount; i++) {
+        RECT r = rd.r[i];
+        if (r.left < win.left) r.left = win.left;
+        if (r.top < win.top) r.top = win.top;
+        if (r.right > win.right) r.right = win.right;
+        if (r.bottom > win.bottom) r.bottom = win.bottom;
+        if (r.right <= r.left || r.bottom <= r.top)
+            continue;
+        if (!tgl_list_copy2d(dst, r.left, r.top, src, r.left - p.x, r.top - p.y,
+                             r.right - r.left, r.bottom - r.top))
+            return i == 0 ? 0 : 1;          /* część już w liście: reszta tej klatki przepada */
+    }
+    tgl_list_flush();
+    return 1;
+}
+
 int tgl_vrb_present(struct gl_renderbuffer *rb, HWND hwnd, void **clipper)
 {
     struct tgl_vrb *v = vrb(rb);
@@ -786,15 +834,30 @@ int tgl_vrb_present(struct gl_renderbuffer *rb, HWND hwnd, void **clipper)
     SetRect(&dst, p.x, p.y, p.x + w, p.y + h);
     if (IDirectDrawSurface7_IsLost(g.primary) == DDERR_SURFACELOST)
         IDirectDrawSurface7_Restore(g.primary);
+    {
+        unsigned long long t0 = tgl_tsc();
+        int ok = present_list(v, c, p, w, h);
+        TP_ADD(TP_PRESENT, t0);
+        if (ok)
+            return 1;
+    }
     IDirectDrawSurface7_SetClipper(g.primary, c);
-    r = IDirectDrawSurface7_Blt(g.primary, &dst, v->surf, &src, DDBLT_WAIT, NULL);
+    {
+        unsigned long long t0 = tgl_tsc();
+        r = IDirectDrawSurface7_Blt(g.primary, &dst, v->surf, &src, DDBLT_WAIT, NULL);
+        TP_ADD(TP_PRESENT, t0);
+    }
     if (r != DD_OK) {
         tgl_log("surf: Blt na ekran = %08lx", (DWORD)r);
         return 0;
     }
     /* CPU zaraz zacznie następną klatkę w tym samym buforze. */
-    while (IDirectDrawSurface7_GetBltStatus(v->surf, DDGBS_ISBLTDONE) == DDERR_WASSTILLDRAWING)
-        ;
+    {
+        unsigned long long t0 = tgl_tsc();
+        while (IDirectDrawSurface7_GetBltStatus(v->surf, DDGBS_ISBLTDONE) == DDERR_WASSTILLDRAWING)
+            ;
+        TP_ADD(TP_PRESWAIT, t0);
+    }
     return 1;
 }
 

@@ -194,6 +194,7 @@ void tgl_hw_leave(void)
 
 struct tgl_list tgl_list;
 DWORD tgl_idle_count;
+struct tgl_prof tgl_prof;
 
 static struct {
     int n;
@@ -251,8 +252,11 @@ static void seg_begin(void)
 {
     DWORD cap = ls.words - LIST_SLACK, lim = (DWORD)tgl_cfg.listkb * 256u;
 
-    if (ls.busy[ls.cur])
+    if (ls.busy[ls.cur]) {
+        unsigned long long t0 = tgl_tsc();
         tgl_list_idle(1000);
+        TP_ADD(TP_SEGWAIT, t0);
+    }
     tgl_list.base = tgl_list.p = ls.lin[ls.cur];
     tgl_list.end = tgl_list.base + (lim < cap ? lim : cap);
     tgl_list.fresh = 1;
@@ -321,10 +325,21 @@ void tgl_list_close(void)
     ZeroMemory(&tgl_list, sizeof tgl_list);
 }
 
+static int list_flush(void);
+
 int tgl_list_flush(void)
+{
+    unsigned long long t0 = tgl_tsc();
+    int r = list_flush();
+    TP_ADD(TP_FLUSH, t0);
+    return r;
+}
+
+static int list_flush(void)
 {
     TRIDICD *s = hw.sh;
     DWORD n, *base;
+    unsigned long long t0;
     int r;
 
     if (!tgl_list.ok)
@@ -337,11 +352,19 @@ int tgl_list_flush(void)
         base[n++] = LIST_NOP;
     wc_flush();
     /* Poprzednia lista: czekamy bez blokady, potem pod blokadą już tylko uruchomienie. */
+    if (engine_idle())
+        tgl_prof.kick_idle++;
+    else
+        tgl_prof.kick_busy++;
+    t0 = tgl_tsc();
     if (tgl_list_idle(1000)) {
         r = TGL_HW_TIMEOUT;
         goto drop;
     }
+    TP_ADD(TP_KICKWAIT, t0);
+    t0 = tgl_tsc();
     r = tgl_hw_enter();
+    TP_ADD(TP_ENTER, t0);
     if (r != TGL_HW_OK)
         goto drop;
     if (s->list_gen != ls.gen) {
@@ -369,11 +392,81 @@ drop:
     return r;
 }
 
+/* Jak kopia przez MMIO w naszym HAL-u (0x2154 źródło, 0x213C jego pozycja, 0x2128 = 4,
+ * komenda ROP 0xCC, 16 bpp, kopia), z dwiema operacjami 1×1 na końcu, jak oryginał robi
+ * po wypełnieniu w liście (hwtri.c, list_fill). */
+int tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h)
+{
+    DWORD cmd, *p;
+
+    if (w <= 0 || h <= 0 || dx < 0 || dy < 0 || sx < 0 || sy < 0
+        || dx + w > 0x7FFF || dy + h > 0x7FFF || sx + w > 0x7FFF || sy + h > 0x7FFF)
+        return 0;
+    if (!tgl_list.ok || tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok)
+        return 0;
+    cmd = 0xCC000000u | tgl_hw_cmd2d_extra() | 1u << 8 | 1u;
+    p = tgl_list.p;
+    *p++ = TGL_REG(0x2150); *p++ = dst;
+    *p++ = TGL_REG(0x2154); *p++ = src;
+    *p++ = TGL_REG(0x2138); *p++ = (DWORD)dx << 16 | (DWORD)dy;
+    *p++ = TGL_REG(0x213C); *p++ = (DWORD)sx << 16 | (DWORD)sy;
+    *p++ = TGL_REG(0x2140); *p++ = (DWORD)w << 16 | (DWORD)h;
+    *p++ = TGL_REG(0x2128); *p++ = 0x0004u;
+    *p++ = TGL_REG(0x2124); *p++ = cmd;
+    *p++ = TGL_REG(0x2140); *p++ = 0x00010001u;
+    *p++ = TGL_REG(0x2124); *p++ = cmd;
+    *p++ = TGL_REG(0x2140); *p++ = 0x00010001u;
+    *p++ = TGL_REG(0x2124); *p++ = cmd;
+    tgl_list.p = p;
+    return 1;
+}
+
+void tgl_prof_frame(void)
+{
+    unsigned long long t = tgl_tsc();
+
+    if (!tgl_prof.frames++)
+        tgl_prof.first = t;
+    tgl_prof.last = t;
+}
+
+/* Średnio na klatkę, w µs (cyc_ms z kalibracji przy otwarciu). */
+void tgl_prof_log(void)
+{
+    static const char *const name[TP_N] = {
+        "swap", "present", "preswait", "clear", "fill", "flush", "kickwait", "enter",
+        "segwait", "sync", "update", "texload"
+    };
+    DWORD f = tgl_prof.frames > 1 ? tgl_prof.frames - 1 : 0, i;
+    unsigned long long per = hw.cyc_ms ? hw.cyc_ms / 1000 : 0;
+
+    if (!f || !per)
+        return;
+    tgl_log("prof: klatek %lu, średnio %lu us na klatkę; uruchomień list: układ bezczynny %lu,"
+            " pracował %lu", f, (DWORD)((tgl_prof.last - tgl_prof.first) / f / per),
+            tgl_prof.kick_idle, tgl_prof.kick_busy);
+    for (i = 0; i < TP_N; i++)
+        if (tgl_prof.n[i])
+            tgl_log("prof:   %-9s %6lu us/klatkę, %5lu wywołań/klatkę", name[i],
+                    (DWORD)(tgl_prof.t[i] / f / per), tgl_prof.n[i] / f);
+    ZeroMemory(&tgl_prof, sizeof tgl_prof);
+}
+
 int tgl_list_room(DWORD words)
 {
     if (tgl_list.p + words <= tgl_list.end)
         return TGL_HW_OK;
     return tgl_list_flush();
+}
+
+DWORD tgl_hw_cmd2d_extra(void)
+{
+    DWORD x;
+
+    if (!hw.g)
+        return 0x10000u;
+    x = *(volatile DWORD *)(hw.g + TRIDICD_G_FLAGS5E);
+    return (x & 4 ? 0x20000u : 0) | (x & 0x10 ? 0 : 0x10000u);
 }
 
 int tgl_hw_fb(DWORD *base, DWORD *size)

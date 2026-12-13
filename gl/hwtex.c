@@ -177,8 +177,10 @@ static int maybe_busy(const struct ttex *t)
 static void engine_sync(void)
 {
     if (tgl_list.ok) {
+        unsigned long long t0 = tgl_tsc();
         tgl_list_flush();
         tgl_list_idle(1000);
+        TP_ADD(TP_SYNC, t0);
     }
 }
 
@@ -352,7 +354,11 @@ int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
         }
         for (i = 0; i < n; i++)
             if (t->dirty & (1u << (first + i)))
+            {
+                unsigned long long t0 = tgl_tsc();
                 tex_load(t, i);
+                TP_ADD(TP_TEXLOAD, t0);
+            }
         __asm__ __volatile__("lock; addl $0, (%%esp)" ::: "memory");
     }
     t->dirty = 0;

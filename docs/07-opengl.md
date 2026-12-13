@@ -406,9 +406,67 @@ co trzecie uruchomienie programu OpenGL po restarcie rysowało programowo.
 następnej listy (G4a). Teraz każda zmiana stanu zaznacza go do wysłania przed najbliższym
 trójkątem.
 
-**Dalej (G5):** 32 fps w Quake 3 przy granicy CPU 78 fps. Trzeba zmierzyć, ile czasu klatki
-zajmują czekania (uruchomienie listy czeka na koniec poprzedniej, Clear i SwapBuffers przez HAL
-czekają na listy ICD), praca układu i koszt zmian stanu w Mesie.
+**Dalej:** G5 niżej.
+
+## G5: wydajność, część 1 (13.12.2026)
+
+**Profil.** ICD liczy czas RDTSC w kategoriach (`tgl_prof` w `gl/hw.c`, wynik w `TRIDGL.LOG`
+przy zamknięciu kontekstu: µs na klatkę i wywołania na klatkę). Quake 3 `demo001`, okno
+640×480, stan po G4:
+
+| Kategoria | µs na klatkę |
+| --- | --- |
+| Clear (3 na klatkę): uruchomienie listy i wypełnienie przez Blt HAL-a | 9 519 |
+| w tym Blt HAL-a (czeka na koniec list ICD, potem na swoje wypełnienie) | 5 733 |
+| czekanie na koniec poprzedniej listy przed uruchomieniem następnej | 6 107 |
+| SwapBuffers: Blt na ekran przez HAL (czeka na koniec list ICD) | 2 270 |
+| przeliczanie stanu (`hwtri_update`, 118 na klatkę) | 1 020 |
+
+Każdy Blt HAL-a zatrzymywał procesor do końca pracy układu, a potem układ stał, dopóki
+procesor nie zapisał następnej listy.
+
+**Zmiany:**
+- **Clear w liście** (`lclear=1`, domyślnie): wypełnienie silnikiem 2D wprost w liście ICD,
+  tymi samymi zapisami co Clear oryginału w D3D (zapis list `D3DBENCH`, test clear): 0x2150
+  cel, 0x2158 kolor, 0x215C = ~0, 0x2138, 0x2140, 0x2128 = 0x4004, komenda 0x2124, a po nim
+  dwa wypełnienia 1×1 jak u oryginału. Tylko bufory 16-bitowe (565 i Z16); inne przez Blt.
+- **Kopia na ekran w liście** (`lpresent=1`, domyślnie): prostokąty obcinania okna
+  z obcinacza DirectDraw, każdy kopiowany silnikiem 2D (0x2154 źródło, 0x213C jego pozycja,
+  0x2128 = 4, ROP 0xCC) z bufora koloru do pamięci ekranu. SwapBuffers nie czeka na układ.
+  GDI przy obiekcie DirectDraw czeka na koniec list (`docs/03`), więc nie pisze do ekranu
+  w trakcie kopii. Kodowanie kopii w liście to nasze przeniesienie kopii MMIO z HAL-a
+  (oryginał w zapisach kopii w liście nie ma), sprawdzone zrzutami ekranu przez GDI.
+- **Listy po 32 KB** (`listkb=32`, domyślnie, było 128): układ zaczyna pracę wcześniej
+  w klatce (128 KB: 33,5 fps, 32 KB: 34,9, 16 KB: 34,1 przy samym Clear w liście).
+
+**Wyniki** (Quake 3 `demo001`, okno 640×480, 16 bpp, dithering włączony):
+
+| Wersja | fps |
+| --- | --- |
+| G4 (Clear i SwapBuffers przez Blt HAL-a, listy 128 KB) | 31,9–32,2 |
+| Clear w liście | 33,5 |
+| Clear w liście, listy 32 KB | 34,9 |
+| Clear i kopia na ekran w liście, listy 32 KB | **37,7–37,8** |
+| to samo przy 320×240 | 54,6 (z listami 16 KB i kopią przez HAL) |
+
+Po zmianach SwapBuffers kosztuje 75 µs, Clear 11 µs na klatkę. `GLBENCH` (`tex` 8,7 → 6,9 ms,
+`imm` 9,8 → 7,1 ms, `q3` 13,5 → 12,6 ms), zrzuty ekranu przez GDI identyczne co do piksela
+z G4.
+
+**Granica jest teraz w układzie (prawdopodobne).** Zostało ok. 9,7 ms na klatkę czekania na
+koniec poprzedniej listy, a w 320×240 (cztery razy mniej pikseli) tylko ok. 2 ms przy klatce
+18 ms czasu procesora. W 640×480 układ potrzebuje więc ok. 26 ms na klatkę Quake 3 (wypełnianie
+z teksturami, mieszanie, dwie jednostki), a procesor ok. 16 ms. Ustawienia gry są domyślne
+(`GL_LINEAR_MIPMAP_NEAREST`, `picmip 1`), filtr odpowiada im w układzie.
+
+**GDI obok OpenGL.** `GDISTRES` z Quake 3 jako programem potomnym: 0 złych pikseli na 114 768
+sprawdzonych, gra 35,0 fps przy stałym rysowaniu GDI obok. Pierwsze przebiegi zgłaszały ok. 2 000
+złych pikseli także w trybie `null` (ICD nie dotyka układu) i ze starą ścieżką: dolna część okna
+`GDISTRES` leżała pod paskiem zadań. Okno przesunięte wyżej (y = 480).
+
+**Dalej:** głębsza kolejka list (dziś czekamy na koniec poprzedniej przed każdym
+uruchomieniem, pytanie 1 z `docs/06`), koszt układu po stronie stanu (bloki tekstur ok. 90
+na klatkę), pełny ekran (Flip zamiast kopii) i Quake 3 w 32 bpp.
 
 ## Ryzyka
 

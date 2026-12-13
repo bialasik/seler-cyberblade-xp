@@ -413,10 +413,13 @@ static void drv_update_state(GLcontext *ctx, GLuint new_state)
 
 static void drv_clear(GLcontext *ctx, GLbitfield mask)
 {
+    unsigned long long t0 = tgl_tsc();
+
     if (tgl_of(ctx)->hwt)
         mask = hwtri_clear(ctx, mask);
     if (mask)
         _swrast_Clear(ctx, mask);
+    TP_ADD(TP_CLEAR, t0);
 }
 
 static void drv_get_buffer_size(GLframebuffer *fb, GLuint *w, GLuint *h)
@@ -672,7 +675,19 @@ int tgl_ctx_copy(struct tgl_ctx *src, struct tgl_ctx *dst, UINT mask)
     return 1;
 }
 
+static int swap(HDC hdc);
+
 int tgl_swap(HDC hdc)
+{
+    unsigned long long t0 = tgl_tsc();
+    int r = swap(hdc);
+
+    TP_ADD(TP_SWAP, t0);
+    tgl_prof_frame();
+    return r;
+}
+
+static int swap(HDC hdc)
 {
     GET_CURRENT_CONTEXT(ctx);
     HWND hwnd = WindowFromDC(hdc);
