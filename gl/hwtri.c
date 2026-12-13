@@ -142,6 +142,8 @@ struct hwtri {
     GLuint sv[3];
     DWORD *sv_p, sv_serial;
     GLuint sv_limit;                /* indeksy >= VB->Count to wierzchołki z obcinania */
+    int sqclip;                     /* stan pozwala obciąć trójkąt do kwadratu tekstury */
+    DWORD sq_clipped, sq_dropped, sq_extra;
 };
 
 static inline struct hwtri *H_(GLcontext *ctx)
@@ -745,6 +747,142 @@ static inline void put_vertex(DWORD *dst, const GLfloat *v, int words)
         memcpy(dst + 7, v + 7, 2 * sizeof *dst);
 }
 
+/*
+ * sqclip (G5, docs/09): światła dynamiczne Quake 3 to tekstura 16×16 z czarnym brzegiem,
+ * GL_CLAMP, mieszanie DST_COLOR/ONE albo ONE/ONE bez zapisu Z. Ok. połowa pola takich
+ * trójkątów leży poza kwadratem [0,1]² współrzędnych tekstury, gdzie fragment ma RGB = 0
+ * i nie zmienia celu. Obcinamy trójkąt do tego kwadratu na CPU: s·rhw, t·rhw, x, y, z i rhw
+ * są liniowe w ekranie, więc obcięty wielokąt pokrywa dokładnie fragmenty wewnątrz.
+ * Fragmenty przy samej krawędzi (do pół teksela) też są czarne, więc różnice na nowych
+ * krawędziach nie zmieniają obrazu. Kolor nowych wierzchołków liniowo w ekranie: tak układ
+ * interpoluje kolor (GLBENCH l: najmniej różnic, prawdopodobne).
+ */
+static int sqclip_ok(struct hwtri *h)
+{
+    GLcontext *ctx = h->ctx;
+    struct gl_texture_object *obj = h->tobj[0];
+    struct gl_texture_image *img;
+    DWORD en = h->regs[S2C04];
+
+    if (!tgl_cfg.sqclip || h->units != 1 || !obj || !(en & EN_BLEND)
+        || (en & (EN_ZWRITE | EN_DITHER)) || ctx->Light.ShadeModel == GL_FLAT
+        || ctx->Polygon.OffsetFill || ctx->Color.BlendDstRGB != GL_ONE)
+        return 0;
+    if (ctx->Color.BlendSrcRGB != GL_ONE && ctx->Color.BlendSrcRGB != GL_DST_COLOR
+        && ctx->Color.BlendSrcRGB != GL_SRC_ALPHA)
+        return 0;
+    if ((obj->WrapS != GL_CLAMP && obj->WrapS != GL_CLAMP_TO_EDGE)
+        || (obj->WrapT != GL_CLAMP && obj->WrapT != GL_CLAMP_TO_EDGE))
+        return 0;
+    /* Kolor fragmentu = tekstura razy kolor albo sama tekstura (nie GL_ADD, nie GL_ALPHA). */
+    img = obj->Image[0][obj->BaseLevel];
+    if (!img || img->_BaseFormat == GL_ALPHA)
+        return 0;
+    switch (ctx->Texture.Unit[0].EnvMode) {
+    case GL_MODULATE:
+    case GL_REPLACE:
+        break;
+    case GL_DECAL:
+        if (img->_BaseFormat != GL_RGB)
+            return 0;
+        break;
+    default:
+        return 0;
+    }
+    return hwtex_black_edges(obj);
+}
+
+#define SQ_MAXV 10
+#define SQ_N    10                      /* x, y, z, rhw, s·rhw, t·rhw, B, G, R, A */
+
+static inline int sq_out(const GLfloat *v)
+{
+    return (v[5] < 0.0f) | (v[5] > 1.0f) << 1 | (v[6] < 0.0f) << 2 | (v[6] > 1.0f) << 3;
+}
+
+/* Trójkąt wymaga obcinania: 0 bez zmian, 1 obcięty (wysłany), -1 poza kwadratem. */
+static int sq_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const GLfloat *v2)
+{
+    const GLfloat *src[3] = { v0, v1, v2 };
+    GLfloat P[2][SQ_MAXV][SQ_N];
+    const GLfloat *orig[2][SQ_MAXV];
+    int o0 = sq_out(v0), o1 = sq_out(v1), o2 = sq_out(v2);
+    int n = 3, cur = 0, i, k, vw = h->vw;
+    DWORD *p;
+
+    if (!(o0 | o1 | o2))
+        return 0;
+    if (o0 & o1 & o2)
+        return -1;
+    for (i = 0; i < 3; i++) {
+        const GLfloat *v = src[i];
+        const GLubyte *c = (const GLubyte *)&v[4];
+        GLfloat *d = P[0][i];
+        d[0] = v[0]; d[1] = v[1]; d[2] = v[2]; d[3] = v[3];
+        d[4] = v[5] * v[3]; d[5] = v[6] * v[3];
+        d[6] = c[0]; d[7] = c[1]; d[8] = c[2]; d[9] = c[3];
+        orig[0][i] = v;
+    }
+    for (k = 0; k < 4 && n >= 3; k++) {
+        int bit = 1 << k, c2 = 4 + (k >> 1), m = 0, j;
+        GLfloat lim = (k & 1) ? 1.0f : 0.0f, sg = (k & 1) ? -1.0f : 1.0f;
+        if (!((o0 | o1 | o2) & bit))
+            continue;
+        for (i = 0; i < n; i++) {
+            const GLfloat *a = P[cur][i], *b = P[cur][i + 1 < n ? i + 1 : 0];
+            GLfloat da = sg * (a[c2] - lim * a[3]), db = sg * (b[c2] - lim * b[3]);
+            if (da >= 0 && m < SQ_MAXV) {
+                memcpy(P[!cur][m], a, sizeof P[0][0]);
+                orig[!cur][m++] = orig[cur][i];
+            }
+            if ((da >= 0) != (db >= 0) && m < SQ_MAXV) {
+                GLfloat t = da / (da - db);
+                for (j = 0; j < SQ_N; j++)
+                    P[!cur][m][j] = a[j] + t * (b[j] - a[j]);
+                /* Dokładnie na prostej: bez zaokrągleń w s albo t. */
+                P[!cur][m][c2] = lim * P[!cur][m][3];
+                orig[!cur][m++] = NULL;
+            }
+        }
+        n = m;
+        cur = !cur;
+    }
+    if (n < 3) {
+        h->sq_dropped++;
+        return -1;
+    }
+    p = reserve(h, 1 + 3 * vw + (n - 3) * (1 + vw));
+    for (i = 0; i < n; i++) {
+        DWORD *d = p + (i < 3 ? 1 + i * vw : 1 + 3 * vw + (i - 3) * (1 + vw) + 1);
+        if (i >= 3)
+            d[-1] = (h->cmd & ~CMD_SLOTS) | CMD_FAN;
+        if (orig[cur][i]) {
+            put_vertex(d, orig[cur][i], vw);
+        } else {
+            const GLfloat *a = P[cur][i];
+            GLfloat r = a[3], ir = r > 0 ? 1.0f / r : 0.0f, f[2];
+            GLubyte c[4];
+            int j;
+            for (j = 0; j < 4; j++) {
+                GLfloat x = a[6 + j] + 0.5f;
+                c[j] = x <= 0 ? 0 : x >= 255.0f ? 255 : (GLubyte)x;
+            }
+            f[0] = a[4] * ir;
+            f[1] = a[5] * ir;
+            memcpy(d, a, 4 * sizeof *d);
+            memcpy(d + 4, c, 4);
+            memcpy(d + 5, f, 2 * sizeof *d);
+        }
+    }
+    p[0] = h->cmd;
+    tgl_list.p = p + 1 + 3 * vw + (n - 3) * (1 + vw);
+    h->sv_p = NULL;
+    h->tris += n - 2;
+    h->sq_clipped++;
+    h->sq_extra += n - 3;
+    return 1;
+}
+
 static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
 {
     struct hwtri *h = H_(ctx);
@@ -779,6 +917,8 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
                        | ((const GLubyte *)&v2[4])[3]));
     }
     sw_end(h);
+    if (h->sqclip && sq_tri(h, v0, v1, v2))
+        return;
     vw = h->vw;
     p = reserve(h, 1 + 3 * vw);
     if (p == h->sv_p && tgl_list.serial == h->sv_serial && e0 < h->sv_limit
@@ -973,6 +1113,9 @@ void hwtri_destroy(struct hwtri *h)
             " Clear przez układ %lu, przez swrast %lu, bloków tekstur %lu, z jednym nowym"
             " wierzchołkiem %lu", h->tris, h->culled,
             h->swprims, h->switches, h->clears, h->swclears, h->texblocks, h->reused);
+    if (tgl_cfg.sqclip)
+        tgl_log("hwtri: sqclip: obciętych %lu, pominiętych %lu, dodatkowych trójkątów %lu",
+                h->sq_clipped, h->sq_dropped, h->sq_extra);
     hwtex_log_stats();
     tgl_prof_log();
     free(h);
@@ -1002,9 +1145,11 @@ static void update(GLcontext *ctx)
         r |= eval_blend(h);
     if (!r)
         r |= eval_tex(h);
+    h->sqclip = 0;
     if (!r) {
         eval_regs(h);
         eval_viewport(h);
+        h->sqclip = sqclip_ok(h);
     } else {
         h->units = 0;
         h->tobj[0] = h->tobj[1] = NULL;

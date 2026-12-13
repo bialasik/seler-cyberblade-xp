@@ -19,6 +19,9 @@
  *       i w pionie) i płaszczyzna w perspektywie; odczyt koloru glReadPixels i numer poziomu
  *       razem z poziomem według reguły OpenGL (round(log2(rho)), rho = max skal)
  *   b   z m: przesunięcie LOD +3/32 (GL_EXT_texture_lod_bias) dla porównania progów
+ *   l   zamiast testów: światło dynamiczne (sqclip, docs/09): podłoga z teksturą i 5 świateł
+ *       16x16 GL_CLAMP z czarnym brzegiem, mieszanie DST_COLOR/ONE, ONE/ONE, SRC_ALPHA/ONE;
+ *       zrzuty GLB210-212 i czas klatki z 25 światłami
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -95,6 +98,7 @@ static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
 static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill, g_mip, g_mipbias;
+static int g_dlight;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
@@ -978,6 +982,118 @@ static void mip_quad(float x, float y, float w, float h)
     glEnd();
 }
 
+/* ---------- l: światło dynamiczne (sqclip) ---------- */
+
+/* Tekstura 16×16 jak światło dynamiczne: jasna plama, czarny brzeg, GL_CLAMP. */
+static GLuint dl_texture(void)
+{
+    static BYTE d[16 * 16 * 3];
+    GLuint t;
+    int x, y;
+
+    for (y = 0; y < 16; y++)
+        for (x = 0; x < 16; x++) {
+            float dx = x - 7.5f, dy = y - 7.5f, r2 = dx * dx + dy * dy;
+            int b = r2 < 1 ? 255 : (int)(3600.0f / r2);
+            if (b > 255) b = 255;
+            if (b < 70) b = 0;
+            d[(y * 16 + x) * 3 + 0] = (BYTE)b;
+            d[(y * 16 + x) * 3 + 1] = (BYTE)(b * 3 / 4);
+            d[(y * 16 + x) * 3 + 2] = (BYTE)(b / 2);
+        }
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 16, 16, 0, GL_RGB, GL_UNSIGNED_BYTE, d);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+    return t;
+}
+
+/* Podłoga 20×20 jednostek pod kamerą w siatce n×n; światło w (lx, lz) o promieniu r:
+ * s, t = 0,5 + (x - lx, z - lz) / 2r, kolor wierzchołków z gradientem. */
+static void dl_floor(int n, int light, float lx, float lz, float r)
+{
+    int i, j, k;
+
+    for (i = 0; i < n; i++) {
+        glBegin(GL_TRIANGLE_STRIP);
+        for (j = 0; j <= n; j++)
+            for (k = 1; k >= 0; k--) {
+                float x = -10 + 20.0f * j / n, z = -1 - 20.0f * (i + k) / n;
+                if (light) {
+                    glColor4ub((BYTE)(255 - 8 * j), (BYTE)(128 + 6 * (i + k)), 200, (BYTE)(255 - 10 * j));
+                    glTexCoord2f(0.5f + (x - lx) / (2 * r), 0.5f + (z - lz) / (2 * r));
+                } else {
+                    glColor4ub(255, 255, 255, 255);
+                    glTexCoord2f(x * 0.25f, z * 0.25f);
+                }
+                glVertex3f(x, -1.5f, z);
+            }
+        glEnd();
+    }
+}
+
+static void dl_scene(GLuint lt, GLenum src, int lights)
+{
+    static const float L[][3] = {
+        { 0, -4, 3 }, { -4, -2.5f, 1.5f }, { 5, -9, 4 }, { -2, -14, 6 }, { 3, -3, 1 },
+    };
+    int i;
+
+    set_3d();
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_tex);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    dl_floor(8, 0, 0, 0, 1);
+    glDepthMask(GL_FALSE);
+    glDepthFunc(GL_EQUAL);
+    glEnable(GL_BLEND);
+    glBlendFunc(src, GL_ONE);
+    glBindTexture(GL_TEXTURE_2D, lt);
+    for (i = 0; i < lights; i++)
+        dl_floor(8, 1, L[i % 5][0], L[i % 5][1], L[i % 5][2]);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+}
+
+static int run_dlight(void)
+{
+    static const GLenum src[3] = { GL_DST_COLOR, GL_ONE, GL_SRC_ALPHA };
+    GLuint lt = dl_texture();
+    int m, f;
+
+    glClearColor(0, 0, 0, 1);
+    for (m = 0; m < 3; m++) {
+        unsigned long long t0;
+        DWORD tu;
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        dl_scene(lt, src[m], 5);
+        glFinish();
+        SwapBuffers(g_dc);
+        pump();
+        shot(210 + m);
+        glFinish();
+        t0 = now();
+        for (f = 0; f < 30; f++) {
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            dl_scene(lt, src[m], 25);
+            SwapBuffers(g_dc);
+            pump();
+        }
+        glFinish();
+        tu = us(now() - t0);
+        out("dlight %d (src %04x): %lu us na klatke (25 swiatel)\r\n", m, src[m], tu / 30);
+    }
+    return 0;
+}
+
 static int run_mip(void)
 {
     static const WORD sz[][2] = {
@@ -1164,6 +1280,8 @@ void WinMainCRTStartup(void)
                 g_mip = 1;
             else if (*a == 'b')
                 g_mipbias = 1;
+            else if (*a == 'l')
+                g_dlight = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }
@@ -1172,7 +1290,7 @@ void WinMainCRTStartup(void)
     out("GLBENCH, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     build_geometry();
-    if (init() < 0 || (g_mip ? run_mip() : make_textures() < 0 ? -1 : run_all(mult)) < 0) {
+    if (init() < 0 || (g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : run_all(mult)) < 0) {
         out("BLAD w kroku %d, GetLastError %lu, glGetError %04x\r\n", g_step, GetLastError(),
             g_rc ? glGetError() : 0);
         code = g_step ? g_step : 1;

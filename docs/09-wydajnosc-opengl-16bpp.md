@@ -610,3 +610,45 @@ bez zmian (sceny testowe nie trafiają w przesunięte progi).
 
 Zysk mały (ok. 0,2 fps, na granicy rozrzutu), ale poprawka jest uzasadniona zgodnością
 z OpenGL i zostaje domyślnie włączona.
+
+## 1024×768 i światła dynamiczne (13.12.2026, logi `work/results/g5/x1024*`, `sq/`)
+
+Quake 3 `demo001` w pełnym ekranie 1024×768×16: 22,7 fps (44 ms na klatkę), z `nokick=1`
+(cała praca CPU, bez układu) 58,2 fps. Granicą jest wypełnianie pikseli przez układ, jeszcze
+wyraźniej niż w 640×480. Profil pokrycia (`coverage=1`) w najwolniejszych klatkach: największe
+pole mają światła dynamiczne (tekstura 1028, 16×16, `GL_CLAMP`, DST_COLOR/ONE, bez zapisu Z),
+drugie dym (1233/1229, 64×64, SRC_ALPHA/ONE_MINUS_SRC_ALPHA). Wybuchy zapalają oba.
+
+Pomiar pola wewnątrz kwadratu [0,1]² współrzędnych tekstury (diagnostyka, usunięta po
+pomiarze): 47,6% pola trójkątów świateł leży poza kwadratem (w klatkach ≥ 40 ms 47,1%).
+Tekstura światła ma czarny brzeg, a przy `GL_CLAMP` każdy fragment poza kwadratem ma RGB = 0;
+przy DST_COLOR/ONE, ONE/ONE i SRC_ALPHA/ONE taki fragment nie zmienia celu.
+
+**`sqclip=1` (domyślnie):** ICD obcina na CPU takie trójkąty do kwadratu tekstury (pewne
+z kodu: s·rhw, t·rhw, x, y, z i rhw są liniowe w ekranie, obcięty wielokąt idzie jako
+wachlarz z jednym nowym wierzchołkiem na trójkąt). Warunki: jedna jednostka tekstur,
+mieszanie z celem ONE i źródłem ONE, DST_COLOR albo SRC_ALPHA, bez zapisu Z, bez ditheringu,
+cieniowanie Gouraud, bez przesunięcia Z, `GL_CLAMP`/`GL_CLAMP_TO_EDGE` w obu osiach,
+MODULATE/REPLACE (DECAL dla RGB), format inny niż GL_ALPHA, a brzeg wszystkich poziomów,
+z których układ próbkuje, ma RGB = 0 (sprawdzane przy ładowaniu tekstury w `hwtex.c`).
+
+Test `GLBENCH l`: podłoga z teksturą, potem światła 16×16 z testem Z `GL_EQUAL` jak w Quake 3.
+
+| | bez sqclip | sqclip |
+| --- | ---: | ---: |
+| klatka z 25 światłami | 40,5 ms | 12,7 ms |
+| piksele różne od obrazu bez sqclip (z 134 714 jasnych) | — | 20, 36, 80 (trzy tryby mieszania), każdy o jeden stopień koloru |
+
+Kolor nowych wierzchołków liczony liniowo w ekranie daje mniej różnic niż z perspektywą
+(32, 91, 181), więc układ prawdopodobnie interpoluje kolor liniowo w ekranie. Test Z
+`GL_EQUAL` na nowych wierzchołkach nie gubi pikseli (brak dużych różnic). `GLBENCH z`:
+9 obrazów identycznych ze wzorcem. Klatek Quake 3 nie porównywałem.
+
+| Quake 3 `demo001`, pełny ekran | sqclip=0 | sqclip=1 |
+| --- | ---: | ---: |
+| 640×480×16 (dwa przebiegi) | 48,0 / 47,9 fps | 48,9 / 49,0 fps |
+| 1024×768×16 | 22,7 fps | 23,4 fps |
+
+W `demo001` obcięto 55 241 trójkątów (31 090 dodatkowych w wachlarzach), 1 782 pominięto
+w całości. Zysk w grze jest mniejszy niż w teście, bo światła to tylko część pracy układu
+w klatce; reszta wybuchów to dym i cząstki, których geometria pokrywa się z teksturą.

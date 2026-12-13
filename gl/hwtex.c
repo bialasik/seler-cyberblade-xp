@@ -45,6 +45,7 @@ struct ttex {
     int used;                       /* trafiła do listy od ostatniego końca pracy układu */
     DWORD used_epoch;               /* numer listy, w której była ostatnio */
     DWORD frame;
+    DWORD black;                    /* bity poziomów (od first) z czarnym brzegiem (RGB = 0) */
     struct corners corners;
 };
 
@@ -253,6 +254,34 @@ static int tex_alloc(struct ttex *t, struct ttex *keep)
     return 1;
 }
 
+/* Wszystkie teksele pierwszego i ostatniego wiersza oraz kolumny mają RGB = 0 (sqclip). */
+static int edges_black(const struct gl_texture_image *img, GLuint bpp)
+{
+    GLuint w = img->Width, hh = img->Height, x, y;
+    const GLubyte *d = img->Data;
+
+    for (y = 0; y < hh; y++) {
+        const GLubyte *row = d + (size_t)y * img->RowStride * bpp;
+        GLuint step = (y == 0 || y == hh - 1) ? 1 : (w > 1 ? w - 1 : 1);
+        for (x = 0; x < w; x += step) {
+            const GLubyte *p = row + x * bpp;
+            DWORD v;
+            switch (img->TexFormat) {
+            case MESA_FORMAT_RGB565:   v = *(const GLushort *)p; break;
+            case MESA_FORMAT_ARGB1555: v = *(const GLushort *)p & 0x7FFFu; break;
+            case MESA_FORMAT_ARGB4444: v = *(const GLushort *)p & 0x0FFFu; break;
+            case MESA_FORMAT_ARGB8888: v = *(const GLuint *)p & 0xFFFFFFu; break;
+            case MESA_FORMAT_L8:       v = p[0]; break;
+            case MESA_FORMAT_AL88:     v = p[0]; break;
+            default:                   return 0;
+            }
+            if (v)
+                return 0;
+        }
+    }
+    return 1;
+}
+
 static void tex_load(struct ttex *t, int i)
 {
     struct gl_texture_image *img = t->base.Image[0][t->first + i];
@@ -270,6 +299,10 @@ static void tex_load(struct ttex *t, int i)
     }
     for (y = 0; y < img->Height; y++)
         memcpy(dst + y * pitch, src + y * srcs, rowb);
+    if (tgl_cfg.sqclip && edges_black(img, bpp))
+        t->black |= 1u << i;
+    else
+        t->black &= ~(1u << i);
     tx.loads++;
     tx.load_bytes += rowb * img->Height;
 }
@@ -333,6 +366,7 @@ int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
         }
     }
     if (!t->nlev) {
+        t->black = 0;
         t->tf = tf;
         t->code = code;
         t->first = first;
@@ -385,6 +419,20 @@ int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
     for (info->lh = 0; (1u << info->lh) < t->h[0]; info->lh++)
         ;
     return 1;
+}
+
+int hwtex_black_edges(struct gl_texture_object *obj)
+{
+    const struct ttex *t = T_(obj);
+    DWORD need;
+
+    if (!t->nlev)
+        return 0;
+    if (obj->MinFilter == GL_NEAREST || obj->MinFilter == GL_LINEAR)
+        need = 1;
+    else
+        need = t->nlev >= 32 ? ~0u : (1u << t->nlev) - 1;
+    return (t->black & need) == need;
 }
 
 const struct corners *hwtex_corners(struct gl_texture_object *obj)

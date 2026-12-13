@@ -202,6 +202,9 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    okno 45,0); dithering domyślnie wyłączony (`dither=0`), więc `alphazero` działa w Quake 3;
    naprawione śledzenie tekstur w układzie (numer listy zamiast licznika bezczynności); próby
    `cacheattrs` i `kickdraw` bez zysku, w `git stash`.
+   Obcinanie trójkątów świateł dynamicznych do kwadratu tekstury (`sqclip=1`, domyślnie):
+   640×480 pełny ekran 48,0 → 49,0 fps, 1024×768 22,7 → 23,4 fps; w 1024×768 granicą jest
+   wypełnianie (światła dynamiczne, dym).
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

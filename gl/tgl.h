@@ -42,6 +42,8 @@ struct tgl_cfg {
     int alphazero;  /* pomijanie całkowicie przezroczystych fragmentów przy mieszaniu */
     int lazy;       /* lista rośnie, dopóki układ pracuje (G5) */
     int lodfix;     /* 1 = poprawka LOD do reguły OpenGL (układ zaniża lambda, docs/09) */
+    int sqclip;     /* 1 = obcinanie trójkątów do kwadratu tekstury z czarnym brzegiem przy
+                     * mieszaniu, w którym czerń nic nie zmienia (światła dynamiczne, docs/09) */
 };
 
 extern struct tgl_cfg tgl_cfg;

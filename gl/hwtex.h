@@ -27,6 +27,9 @@ void hwtex_init_functions(struct dd_function_table *f);
 int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
                    struct gl_texture_object *keep, struct hwtex_info *info);
 
+/* 1: brzeg wszystkich poziomów, z których układ może próbkować, ma RGB = 0 (sqclip). */
+int hwtex_black_edges(struct gl_texture_object *obj);
+
 /* Obrys przezroczystych narożników dla coverage=2 lub NULL. */
 const struct corners *hwtex_corners(struct gl_texture_object *obj);
 
