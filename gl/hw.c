@@ -414,6 +414,9 @@ static void selftest(void)
     tgl_log("hw: listy: %lu po %lu KB, start %05lx, wolne %02lx (pokolenie %lu)",
             (DWORD)s->list_n, (DWORD)s->list_size >> 10, (DWORD)s->list_start,
             (DWORD)s->list_free, (DWORD)s->list_gen);
+    if (s->size >= sizeof(TRIDICD))
+        tgl_log("hw: przydział AGP list: %lu MB, do mini-VDD %lu, zachowany %lu",
+                (DWORD)s->agp_mb, (DWORD)s->agp_ioctls, (DWORD)s->agp_reuses);
     for (i = 0; i < s->list_n && i < TRIDICD_LISTS; i++)
         tgl_log("hw:   bufor %lu: liniowy %08lx, AGP %08lx%s", i, (DWORD)s->list_lin[i],
                 (DWORD)s->list_agp[i], (s->list_free >> i) & 1 ? "" : " (oryginał)");

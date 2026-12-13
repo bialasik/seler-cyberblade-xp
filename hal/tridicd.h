@@ -19,6 +19,9 @@
  *    ze swoim pierścieniem list; ICD wtedy układu nie dotyka.
  *  - Bufory list: ICD bierze tylko bufory z maską list_free (pierścień oryginału jest poza D3D
  *    pusty; maskę HAL liczy przy DriverInit i po ostatnim ContextDestroy, wtedy list_gen++).
+ *    Przed każdym ponownym DriverInit HAL czeka na listy ICD i gasi TRIDICD_F_LISTS. Obszar
+ *    AGP list nie zmienia położenia przez całą sesję: pierwszy przydział mini-VDD (IOCTL
+ *    0x8002) HAL zachowuje i oddaje oryginałowi przy kolejnych DriverInit (agp_*).
  *
  * Kod własny; pola G, rejestry i pierścień oryginału opisują docs/03 i docs/06.
  */
@@ -61,6 +64,9 @@ typedef struct TRIDICD {
     volatile unsigned int hal_yields;   /* ile razy HAL czekał na listy ICD */
     volatile unsigned int icd_takes;    /* ile razy ICD przejął silnik od HAL-a */
     volatile unsigned int timeouts;     /* przekroczone limity czekania po obu stronach */
+    volatile unsigned int agp_ioctls;   /* przydziały AGP list, które doszły do mini-VDD (1) */
+    volatile unsigned int agp_reuses;   /* przydziały oddane z zachowanego (ponowny DriverInit) */
+    volatile unsigned int agp_mb;       /* wielkość zachowanego przydziału w MB */
 } TRIDICD;
 
 /* Pola G i rejestry, których potrzebują obie strony protokołu (docs/03, docs/06). */

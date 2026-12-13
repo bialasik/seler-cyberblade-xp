@@ -13,6 +13,11 @@ typedef DWORD (*IMPL)(void *data, CB1 orig);
  * 0: tryb new aktywny; < 0: niedostępny (inna wersja oryginału, brak MMIO), pracuj jak measure. */
 int new_init(HMODULE original, BYTE *g);
 
+/* Przed każdym DriverInit oryginału. Przy pierwszym podpina zachowanie przydziału AGP list
+ * (IOCTL 0x8002), przy kolejnych zamyka listy ICD i gasi bit 18 G+0x56, żeby oryginał
+ * ustawił swój pierścień od nowa (docs/07, G4: „Bufory list”). */
+void new_pre_init(HMODULE original);
+
 /* Nasza implementacja dla callbacku TRIDEV_ID albo NULL (oryginał). */
 IMPL new_impl_for(DWORD id);
 

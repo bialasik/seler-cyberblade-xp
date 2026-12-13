@@ -81,6 +81,8 @@ DWORD WINAPI DriverInit(DWORD context)
                  (DWORD)original, GetLastError(), 0, 0);
         return 0;
     }
+    if (mode == TRIDEV_MODE_NEW)
+        new_pre_init(original);
     result = original_init(context);
     if (result && mode == TRIDEV_MODE_NEW) {
         int e = new_init(original, hal_mapsl(context));

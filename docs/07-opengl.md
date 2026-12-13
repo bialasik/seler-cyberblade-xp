@@ -377,17 +377,30 @@ w tym naklejki krwi (przesunięcie Z i mieszanie), napisy HUD-u, głowy postaci,
 (mieszanie addytywne), broń z odbiciem otoczenia i mapy światła; różnica ponad 48/255 w 0,03–0,15%
 pikseli (krawędzie), ponad 16/255 w 0,6–9,6% (tekstury 16 bit).
 
-**Bufory list znikają przy ponownym `DriverInit` (pewne, do naprawy).** Gdy proces zwolni ostatni
-obiekt DirectDraw w systemie, następny start programu DirectDraw lub OpenGL wywołuje `DriverInit`
-od nowa i oryginał przydziela bufory list jeszcze raz (IOCTL 0x8002, mini-VDD najpierw zwalnia
-poprzedni obszar). Liczba buforów zmienia się w cyklu: 4 wolne dwa, 3 z jednym wolnym, 3 bez
-wolnego pierścienia (HAL nie publikuje list), potem znowu 4 (logi z G3 i G4). Przy braku list ICD
-rysuje programowo, co trzecie uruchomienie programu OpenGL po restarcie może więc być
-kilkadziesiąt razy wolniejsze. To samo dzieje się bez tekstur ICD (`tex=0`). Przyczyna
-prawdopodobnie leży w aperturze AGP: przydział raz mieści 12 MB, raz 9 MB. Plan naprawy: HAL
-przechwytuje IOCTL 0x8002 oryginału i wydziela z przydziału własny obszar list ICD, niezależny od
-pierścienia oryginału (przy okazji pozwoli to na OpenGL obok kontekstu D3D). Do tego czasu testy
-wydajności robimy po restarcie Tecry (dwa pierwsze przebiegi mają listy).
+**Bufory list przy ponownym `DriverInit` (naprawione, pewne).** Gdy proces zwolni ostatni obiekt
+DirectDraw w systemie, następny program DirectDraw lub OpenGL wywołuje `DriverInit` od nowa. Przed
+poprawką liczba buforów list oryginału malała z każdym takim startem (4, 3, potem brak list), więc
+co trzecie uruchomienie programu OpenGL po restarcie rysowało programowo.
+
+- **Przyczyna była w naszym HAL-u.** Poza D3D trzymamy zapalony bit 18 pola G+0x56 (oryginał na
+  MMIO, `docs/06`). Oryginał przy `DriverInit` z tym bitem pomija przydział AGP (IOCTL 0x8002)
+  i ustawienie liczby buforów, ale i tak zmniejsza ją o jeden (kod: liczba 5 ustawiana tylko
+  w gałęzi z listami, zmniejszenie zawsze). Wcześniejsza hipoteza o zbyt małej aperturze AGP była
+  błędna: przydział to zawsze pełne 15 MB.
+- **Naprawa** (`new_pre_init` w `hal/newhal.c`, wołane przez pośrednika przed `DriverInit`
+  oryginału):
+  - przy ponownym `DriverInit` HAL bierze Win16Mutex, czeka na listy ICD, gasi
+    `TRIDICD_F_LISTS` (ICD zamknie listy przy najbliższym uruchomieniu i otworzy je od nowa)
+    i gasi bit 18, żeby oryginał ustawił pierścień jak przy starcie; po `DriverInit` bit wraca;
+  - mini-VDD przy każdym IOCTL 0x8002 zwalnia poprzedni obszar AGP i rezerwuje nowy. HAL podmienia
+    `DeviceIoControl` w tablicy importów oryginału: pierwszy przydział idzie do mini-VDD, a każdy
+    następny dostaje zachowany wynik. Obszar list nie zmienia więc położenia przez całą sesję
+    Windows i ICD nie może pisać do zwolnionej pamięci (zamknięcie uchwytu w mini-VDD niczego nie
+    zwalnia, pewne z kodu).
+- **Sprawdzone na Tecrze:** sześć uruchomień `GLBENCH` pod rząd z `D3DBENCH` w środku i trzy
+  uruchomienia Quake 3: zawsze 4 bufory po 3 MB, ICD ma 2 wolne, przydział AGP 15 MB doszedł
+  do mini-VDD raz. `q3` w `GLBENCH` 13,5–13,7 ms we wszystkich sześciu, Quake 3 32,2, 32,2
+  i 32,1 fps. `D3DBENCH` w pełnym ekranie z czasami jak pomiar bazowy oryginału.
 
 **Poprawione przy okazji:** zmiana stanu w środku listy szła do układu dopiero na początku
 następnej listy (G4a). Teraz każda zmiana stanu zaznacza go do wysłania przed najbliższym
@@ -395,7 +408,7 @@ trójkątem.
 
 **Dalej (G5):** 32 fps w Quake 3 przy granicy CPU 78 fps. Trzeba zmierzyć, ile czasu klatki
 zajmują czekania (uruchomienie listy czeka na koniec poprzedniej, Clear i SwapBuffers przez HAL
-czekają na listy ICD), praca układu i koszt zmian stanu w Mesie, a potem naprawić bufory list.
+czekają na listy ICD), praca układu i koszt zmian stanu w Mesie.
 
 ## Ryzyka
 
@@ -404,7 +417,7 @@ czekają na listy ICD), praca układu i koszt zmian stanu w Mesie, a potem napra
 | Niepełny opis silnika 3D | G1 zrobione dla stanów Quake 3 (`docs/08`); otwarte punkty sprawdzamy obrazami w G4, czego nie umiemy, robi Mesa programowo |
 | ICD rysuje poza callbackami DirectDraw, równolegle z GDI | zbadane (G2): GDI i callbacki silnika działają pod Win16Mutex, ICD bierze tę samą blokadę na czas dostępu do układu; protokół `owner` z HAL-em działa (`hal/tridicd.h`) |
 | ICD a pierścień list oryginału | bufory tylko przy pustym pierścieniu i poza bieżącym i następnym; przy ContextCreate HAL zabiera je ICD (maska 0) i najpierw czeka na listy ICD |
-| Bufory list oryginału zmieniają się przy każdym `DriverInit` (G4: co trzecie uruchomienie bez list) | własny obszar list ICD wydzielony w HAL-u z przydziału AGP (do zrobienia) |
+| Bufory list oryginału przy ponownym `DriverInit` | naprawione: bit 18 G+0x56 gaszony przed `DriverInit`, przydział AGP zachowany na całą sesję (G4) |
 | CRT MinGW-w64 a Windows 98 | sprawdzać importy względem bibliotek z Tecry (`tools/pe9x.py`) |
 | SSE na Windows 98 | Mesa sprawdza obsługę SSE przez system w czasie działania; kod kompilowany bez SSE, asembler SSE tylko po wykryciu; test niezamaskowanych wyjątków pominięty łatką (G0) |
 | Koszt rdzenia Mesy na CPU | bramka G0; szybkie ścieżki w sterowniku |

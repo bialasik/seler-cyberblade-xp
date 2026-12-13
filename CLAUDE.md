@@ -165,9 +165,9 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    (`GLBENCH`, Quake 3), odczyt procesorem z pamięci karty ok. 0,8 µs na piksel. G4
    (13.12.2026): trójkąty, Z, mieszanie, test alfa i dwie jednostki tekstur rysuje układ z list
    ICD (`gl/hwtri.c`, tekstury jako powierzchnie DirectDraw w `gl/hwtex.c`), reszta przez swrast;
-   Quake 3 `demo001` 32,1 fps w oknie 640×480 (granica CPU 77,7), obraz zgodny z G0. Problem:
-   oryginał przydziela bufory list od nowa przy każdym `DriverInit`, co trzecie uruchomienie
-   programu OpenGL zostaje bez list (do naprawy w HAL-u: własny obszar list ICD). Dalej G5
+   Quake 3 `demo001` 32,1 fps w oknie 640×480 (granica CPU 77,7), obraz zgodny z G0. Naprawione
+   znikanie buforów list przy ponownym `DriverInit` (przyczyna: nasz bit 18 G+0x56; HAL gasi go
+   przed `DriverInit` i zachowuje przydział AGP z IOCTL 0x8002 na całą sesję). Dalej G5
    (pomiar, gdzie idzie czas klatki).
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64

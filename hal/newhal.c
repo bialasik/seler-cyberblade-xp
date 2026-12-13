@@ -13,6 +13,9 @@
  * Etap G2 (docs/07): blok TRIDICD dla ICD OpenGL (hal/tridicd.h): adresy układu, liczba
  * kontekstów D3D oryginału, wolne bufory list i protokół owner; na wejściu każdego callbacku
  * czekamy na listy ICD (new_yield_icd).
+ * Poprawka G4 (docs/07): przed ponownym DriverInit gasimy bit 18 G+0x56 (inaczej oryginał
+ * pomija przydział AGP i ustawienie liczby buforów, a i tak zmniejsza ją o jeden), a przydział
+ * AGP list z mini-VDD zostaje ten sam przez całą sesję (zachowany wynik IOCTL 0x8002).
  *
  * Kod własny, bez kodu Tridenta. Rejestry i pola G opisują docs/03 i docs/06, zachowanie
  * silnika 2D sprawdził ENGTEST (docs/05).
@@ -27,6 +30,7 @@
 #include "measure.h"
 #include "newhal.h"
 #include "tridicd.h"
+#include "w16lock.h"
 
 #define MODE_FILE "C:\\TRIDTEST\\HAL.INI"
 
@@ -119,6 +123,17 @@ static volatile DWORD g_flip_old;           /* fpVidMem schodzącego z ekranu (n
 static BYTE *g_orig;                        /* baza oryginału */
 static TRIDICD *g_icd;                      /* blok dla ICD (G2), NULL: brak */
 static HANDLE g_icd_map;                    /* uchwyt w DDHELP.EXE, trzyma blok do końca sesji */
+
+/* Przydział AGP list oryginału (IOCTL 0x8002 mini-VDD, docs/03): pięć dwordów {MB żądane,
+ * zmniejszono, MB przydzielone, adres liniowy, adres AGP}. Mini-VDD przy każdym wywołaniu
+ * zwalnia poprzedni obszar i rezerwuje nowy, a zamknięcie uchwytu niczego nie zwalnia. */
+#define IOCTL_AGPALLOC 0x8002u
+typedef BOOL (WINAPI *DIOC)(HANDLE, DWORD, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+static DIOC g_dioc;                         /* DeviceIoControl kernel32 */
+static int g_hooked;                        /* podpięte w tablicy importów oryginału */
+static DWORD g_agp[5];                      /* zachowany wynik pierwszego przydziału */
+static int g_agp_have;
+static volatile DWORD g_agp_ioctls, g_agp_reuses;   /* do bloku TRIDICD (agp_*) */
 
 static inline unsigned long long rdtsc(void)
 {
@@ -341,6 +356,9 @@ static void icd_publish(void)
     g_icd->fb_size = FB_SIZE;
     g_icd->d3d_contexts = g_contexts;
     g_icd->inits++;
+    g_icd->agp_ioctls = g_agp_ioctls;
+    g_icd->agp_reuses = g_agp_reuses;
+    g_icd->agp_mb = g_agp_have ? g_agp[2] : 0;
     if (!g_contexts)
         icd_lists();
     g_icd->flags |= TRIDICD_F_NEW;
@@ -870,6 +888,86 @@ static DWORD read_groups(void)
     if (GetPrivateProfileIntA("new", "e1", 0, MODE_FILE))
         g |= NEW_E1;
     return g;
+}
+
+/* DeviceIoControl oryginału: przydział AGP list idzie do mini-VDD tylko raz, potem oddajemy
+ * zachowany wynik (obszar zostaje przydzielony, adresy w listach ICD nie tracą ważności). */
+static BOOL WINAPI agp_dioc(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout,
+                            LPDWORD ret, LPOVERLAPPED ov)
+{
+    BOOL ok;
+
+    if (code != IOCTL_AGPALLOC || !in || !out || nin < sizeof g_agp || nout < sizeof g_agp)
+        return g_dioc(h, code, in, nin, out, nout, ret, ov);
+    if (g_agp_have) {
+        DWORD want = ((DWORD *)in)[0];
+        CopyMemory(out, g_agp, sizeof g_agp);
+        ((DWORD *)out)[0] = want;
+        ((DWORD *)out)[1] = g_agp[2] != want;
+        if (ret)
+            *ret = sizeof g_agp;
+        g_agp_reuses++;
+        return TRUE;
+    }
+    ok = g_dioc(h, code, in, nin, out, nout, ret, ov);
+    if (ok && ((DWORD *)out)[2] && ((DWORD *)out)[3] && ((DWORD *)out)[4]) {
+        CopyMemory(g_agp, out, sizeof g_agp);
+        g_agp_have = 1;
+    }
+    g_agp_ioctls++;
+    return ok;
+}
+
+/* Podmienia DeviceIoControl w tablicy importów oryginału (jest zapisywalna, docs/04). */
+static int hook_dioc(HMODULE m)
+{
+    BYTE *b = (BYTE *)m;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    IMAGE_DATA_DIRECTORY *dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    IMAGE_IMPORT_DESCRIPTOR *d;
+    FARPROC f = GetProcAddress(GetModuleHandleA("KERNEL32.DLL"), "DeviceIoControl");
+
+    if (!f || !dd->VirtualAddress)
+        return 0;
+    for (d = (IMAGE_IMPORT_DESCRIPTOR *)(b + dd->VirtualAddress); d->Name; d++) {
+        DWORD *iat;
+        if (lstrcmpiA((char *)(b + d->Name), "KERNEL32.DLL") || !d->FirstThunk)
+            continue;
+        for (iat = (DWORD *)(b + d->FirstThunk); *iat; iat++)
+            if (*iat == (DWORD)f) {
+                g_dioc = (DIOC)f;
+                *iat = (DWORD)agp_dioc;
+                return 1;
+            }
+    }
+    return 0;
+}
+
+void new_pre_init(HMODULE original)
+{
+    W16LOCK w;
+    int locked = 0;
+
+    if (!g_hooked && original_known(original))
+        g_hooked = hook_dioc(original);
+    if (!g_G)
+        return;
+    /* Ponowny DriverInit (nowy obiekt sterownika albo zmiana trybu). */
+    if (w16_init(&w) == 0) {
+        w.enter(w.lock);
+        locked = 1;
+    }
+    new_quiesce();
+    new_yield_icd();
+    if (g_icd) {
+        g_icd->list_free = 0;
+        g_icd->flags &= ~TRIDICD_F_LISTS;
+        g_icd->list_gen++;
+    }
+    if (!g_contexts)
+        orig_mmio(0);
+    if (locked)
+        w.leave(w.lock);
 }
 
 int new_init(HMODULE original, BYTE *g)
