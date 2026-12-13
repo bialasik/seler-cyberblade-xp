@@ -57,7 +57,8 @@ typedef struct TRIDEV_RING {
     volatile unsigned int agp;          /* adres liniowy obszaru AGP (G+0x10D) */
     volatile unsigned int new_groups;   /* tryb new: włączone grupy podmian (NEW_* w newhal.h) */
     volatile unsigned int last_mark;    /* numer ostatniego znacznika TRIDEV_T_MARK (zapis list, tridcap.h) */
-    unsigned int reserved[2];
+    volatile unsigned int w16_held;     /* wywołania callbacków, przy których wątek trzymał Win16Mutex */
+    volatile unsigned int w16_free;     /* i przy których nie trzymał (hal/w16lock.h) */
     TRIDEV_STAT stat[TRIDEV_SLOTS];     /* od offsetu 0x40 */
     TRIDEV_REC rec[TRIDEV_COUNT];       /* od offsetu 0x840 */
 } TRIDEV_RING;
@@ -72,6 +73,8 @@ typedef struct TRIDEV_RING {
 /* Identyfikator opakowanej funkcji: tabela << 8 | numer pola (offset w strukturze / 4). */
 #define TRIDEV_ID(tab, field) (((tab) << 8) | (field))
 #define TRIDEV_ID_NEW         0x80000000u   /* w TRIDEV_STAT.id: callback obsługuje nasz kod (tryb new) */
+#define TRIDEV_ID_NOW16       0x40000000u   /* w TRIDEV_STAT.id: choć raz wołany bez Win16Mutex */
+#define TRIDEV_ID_W16         0x20000000u   /* w TRIDEV_STAT.id: choć raz wołany pod Win16Mutex */
 #define TRIDEV_TAB_DD         1u        /* DDHAL_DDCALLBACKS */
 #define TRIDEV_TAB_SURF       2u        /* DDHAL_DDSURFACECALLBACKS */
 #define TRIDEV_TAB_PAL        3u        /* DDHAL_DDPALETTECALLBACKS */

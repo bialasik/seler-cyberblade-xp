@@ -73,7 +73,7 @@ Uzupełnia `docs/03` o szczegóły potrzebne do podmiany. Adresy dotyczą HAL-a 
 
 Silnik 2D/3D i jednostka list komend są wspólne dla trzech programów: GDI (`trid9910.drv`), oryginalnego HAL-a i naszego kodu. Zapisy rejestrów przeplecione z dwóch źródeł psują operację albo zawieszają układ. Zasady:
 
-1. **GDI.** Gdy istnieje obiekt DirectDraw, `.drv` przed każdą operacją czeka na koniec transferu listy i bezczynność silników (`docs/03`, pewne). Wystarczy więc, że nasz callback kończy programowanie rejestrów przed powrotem. Operacja może się wykonywać dalej, ale żaden zapis nie zostaje w połowie. Nie uruchamiamy list poza callbackami, np. z timera, tak jak oryginał. Czy runtime trzyma Win16Mutex w callbackach, jest wciąż otwarte (`docs/03`). Do tego czasu ryzyko jest takie samo jak w oryginale.
+1. **GDI.** Gdy istnieje obiekt DirectDraw, `.drv` przed każdą operacją czeka na koniec transferu listy i bezczynność silników (`docs/03`, pewne). Wystarczy więc, że nasz callback kończy programowanie rejestrów przed powrotem. Operacja może się wykonywać dalej, ale żaden zapis nie zostaje w połowie. Nie uruchamiamy list poza callbackami, np. z timera, tak jak oryginał. Pomiar 13.12.2026 (`W16TEST`, licznik w pośredniku, `docs/07`, „G2”): wszystkie callbacki silnika (DrawPrimitives2, Blt, Flip, Lock, Unlock, ContextCreate, ContextDestroy, GetBltStatus) runtime woła pod Win16Mutex, tak jak GDI działa pod nią zawsze. Bez niej przyszło tylko CreateSurfaceEx (42 razy), które nie dotyka układu (pewne). Win16Mutex jest więc faktyczną blokadą silnika: GDI i callbacki HAL-a nigdy nie piszą do rejestrów równocześnie, a kto dotyka układu poza callbackami (ICD OpenGL), musi ją wziąć.
 2. **Oryginał** jest właścicielem silnika, dopóki istnieje jego kontekst D3D (etapy N1 i N2):
    - Opakowanie ContextCreate przed wywołaniem oryginału czeka na bezczynność naszej pracy.
    - Po ostatnim ContextDestroy pierścień oryginału jest pusty (wyżej), więc silnik wraca do nas.
@@ -240,7 +240,7 @@ Zapis list oryginału, koszt pakietów (`LISTTEST`) i warianty `D3DBENCH`, wynik
 | Ryzyko | Co robimy |
 | --- | --- |
 | Nieznane znaczenie bitów 0x2800 i 0x2120 | pytania N1 rozstrzygamy na początku etapu, małymi testami w `DDTEST` |
-| GDI i HAL równolegle (Win16Mutex) | nie uruchamiamy pracy poza callbackami; sprawdzić, kto trzyma Win16Mutex w callbackach |
+| GDI i HAL równolegle (Win16Mutex) | rozstrzygnięte: callbacki silnika działają pod Win16Mutex jak GDI; poza callbackami (ICD) dostęp do układu tylko pod tą blokadą |
 | Zależność od wnętrza oryginału w N1 i N2 | kontrola wersji, przejście do `measure` przy niezgodności; N3 ją usuwa |
 | Bufory AGP oryginału w N2 | używamy ich tylko przy pustym pierścieniu oryginału; przed oddaniem silnika czekamy na nasze listy |
 | Sprzętowe obejścia (blity 1×1, kolejność 2D i 3D) | zachowujemy je, dopóki test na Tecrze nie pokaże, że są zbędne |

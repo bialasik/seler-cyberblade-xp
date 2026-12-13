@@ -22,6 +22,7 @@
 #include "measure.h"
 #include "newhal.h"
 #include "capture.h"
+#include "w16lock.h"
 
 #define A(x, v) _Static_assert((x) == (v), #x)
 A(sizeof(DDHALINFO), 0x1CC);
@@ -62,6 +63,8 @@ static TRIDEV_RING *g_ring;
 static HANDLE g_map;
 static DWORD g_text_lo, g_text_hi;          /* zakres kodu oryginału */
 static BYTE *g_G;                           /* G (struktura sterownika) jako adres płaski */
+static W16LOCK g_w16;                       /* blokada Win16: pomiar, czy callback ją trzyma */
+static int g_w16_ok;
 
 #define G_FB      0x20                      /* adres liniowy framebuffera */
 #define G_FLAGS56 0x56                      /* bit 0: Windows w tle, bit 10: VGA u DOS-a */
@@ -168,6 +171,11 @@ static DWORD slot_call(unsigned i, void *data)
 
     if (regs)
         regs_event(s->id, 0);
+    if (g_w16_ok && g_ring) {
+        int held = g_w16.confirm_w16() != 0;
+        __atomic_or_fetch(&g_ring->stat[i].id, held ? TRIDEV_ID_W16 : TRIDEV_ID_NOW16, __ATOMIC_RELAXED);
+        __atomic_add_fetch(held ? &g_ring->w16_held : &g_ring->w16_free, 1, __ATOMIC_RELAXED);
+    }
     cap_before(&cp);
     t0 = rdtsc();
     if (s->impl) {
@@ -382,6 +390,8 @@ int measure_patch(HMODULE original, DWORD context)
         return -1;
     measure_ring();
     cap_init(original);
+    if (!g_w16_ok)
+        g_w16_ok = w16_init(&g_w16) == 0;
     g = hal_mapsl(context);
     if (!g)
         return -1;

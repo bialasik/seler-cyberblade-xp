@@ -407,7 +407,7 @@ W locie jest więc najwyżej jedna lista. `DIBTODEVICE` i `STRETCHDIBITS` czekaj
 ### Wnioski dla nowego HAL-a
 
 1. Gdy działa DirectDraw, `.drv` przed każdym dostępem do układu czeka na koniec transferu listy i bezczynność silników. Nowy HAL może więc wracać z wywołań z listą w trakcie wykonywania, tak jak oryginał (pewne).
-2. `.drv` nie wie o buforach, które HAL wstawił do kolejki, ale jeszcze nie wystartował. Nowy HAL nie może ich startować poza swoimi wywołaniami (np. z timera ani przerwania), bo zbiegnie się to z zapisem rejestrów 2D przez GDI. Do sprawdzenia: czy runtime DirectX w Windows 98 trzyma Win16Mutex w czasie wywołań HAL-a. Jeśli nie, ten wyścig istnieje już w oryginale.
+2. `.drv` nie wie o buforach, które HAL wstawił do kolejki, ale jeszcze nie wystartował. Nowy HAL nie może ich startować poza swoimi wywołaniami (np. z timera ani przerwania), bo zbiegnie się to z zapisem rejestrów 2D przez GDI. Runtime DirectX trzyma Win16Mutex w czasie wywołań HAL-a, które dotykają układu, więc wyścigu z GDI nie ma (pewne, pomiar 13.12.2026, `docs/06`).
 3. W aplikacjach w oknie każda operacja GDI czeka na całą pracę układu, więc im dłuższa kolejka HAL-a, tym dłużej stoi GDI. W grach pełnoekranowych GDI prawie nie pracuje.
 4. Nowy HAL musi wypełniać G+0x10D przed `DDCREATEDRIVEROBJECT` i ustawiać bajt G+0x88 na czas pracy z układem. Od tego bajtu zależy, czy VDD przełączy ekran (np. na DOS) w trakcie zapisu do rejestrów (sekcja o mini-VDD).
 5. `2DAGPCmdListOn` nie pomoże grom, bo lista 2D jest wyłączana, gdy działa DirectDraw. Na pulpicie daje najwyżej jedną listę w locie.
@@ -559,7 +559,7 @@ Punkty 1–4 dotyczą tylko HAL-a Direct3D i DirectDraw. Dobra wiadomość jest 
 | Sterownik GART `vgartd.vxd`: jak obsługuje `_GARTReserve`/`_GARTCommit` i ile wynosi apertura (IOCTL 0x8002 w `tvdd9910.vxd` jest już opisany) | `vgartd.vxd` | własne bufory komend i wierzchołków |
 | Akceleracja 2D w GDI: dokładne przypadki w `BITBLT` (tablica ROP-ów), `DIBTODEVICE`, `STRETCHDIBITS` | `trid9910.drv`, 1028:0110, 1000:5E60, 1000:510A | etap 2: szybsze 2D w Windows |
 | Urządzenie VxD 0x4A (podfunkcja 0xA): czy to MTRR i write-combining framebuffera | `tvdd9910.vxd`, test na Tecrze | koszt zapisu do pamięci karty przez CPU |
-| Win16Mutex w czasie wywołań HAL-a | runtime DirectX (`ddraw.dll`, `d3dim.dll`) albo doświadczenie | bezpieczne startowanie list komend |
+| ~~Win16Mutex w czasie wywołań HAL-a~~ | rozstrzygnięte pomiarem: trzymany we wszystkich callbackach silnika (`docs/06`) | |
 | GR2A bit 0, wzorzec 0x2800, rejestr 0x2804 | doświadczenia na Tecrze | pełny opis synchronizacji (obszar 256 KB rozstrzygnięty: kolejka zapisów, `ENGTEST` q) |
 | `ZDualPort`, `TDualPort`, obszar FB+16 MB | inicjalizacja D3D (0xB00BCAD0) | rozkład pamięci przy 16 MB |
 

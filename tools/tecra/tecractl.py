@@ -412,12 +412,14 @@ def parse_stats(data):
     slots = []
     for i in range(hdr[6]):
         cid, orig, calls, errors, busy, mx, lo, hi = struct.unpack_from("<8I", data, 64 + 32 * i)
-        slots.append({"slot": i, "id": cid & 0xFFFF, "new": bool(cid & 0x80000000),
+        w16 = {0: "", 0x20000000: "tak", 0x40000000: "nie", 0x60000000: "oba"}[cid & 0x60000000]
+        slots.append({"slot": i, "id": cid & 0xFFFF, "new": bool(cid & 0x80000000), "w16": w16,
                       "name": cb_name(cid & 0xFFFF), "orig": orig, "calls": calls,
                       "errors": errors, "busy": busy, "max": mx, "cycles": (hi << 32) | lo})
     return {"magic": hdr[0], "version": hdr[1], "head": hdr[3], "mode": hdr[4],
             "inits": hdr[5], "nslots": hdr[6], "events": hdr[7], "g": hdr[8], "mmio": hdr[9],
-            "fb": hdr[10], "agp": hdr[11], "new_groups": hdr[12], "slots": slots}
+            "fb": hdr[10], "agp": hdr[11], "new_groups": hdr[12], "w16_held": hdr[14],
+            "w16_free": hdr[15], "slots": slots}
 
 
 NEW_GROUPS = [(0x01, "blt"), (0x02, "lock"), (0x04, "flip"), (0x08, "status"),
@@ -430,6 +432,9 @@ def print_stats(st, mhz, show_all=False):
         "tak" if st["events"] else "nie", mhz))
     if st["g"]:
         say("  G %08x, MMIO %08x, framebuffer %08x, AGP %08x" % (st["g"], st["mmio"], st["fb"], st["agp"]))
+    if st["w16_held"] or st["w16_free"]:
+        say("  Win16Mutex przy wejściu do callbacku: trzymany %d razy, nie %d razy" % (
+            st["w16_held"], st["w16_free"]))
     if st["mode"] == 3:
         say("  tryb new, grupy: %s; * = callback obsługuje nasz kod" % (
             " ".join(n for b, n in NEW_GROUPS if st["new_groups"] & b) or "żadna"))
@@ -438,13 +443,13 @@ def print_stats(st, mhz, show_all=False):
     if not rows:
         say("  (żadnych wywołań)")
         return
-    say("  %-38s %9s %10s %9s %9s %7s %7s" % ("callback", "wywołania", "razem ms", "śr. µs",
-                                               "maks. µs", "błędy", "zajęty"))
+    say("  %-38s %9s %10s %9s %9s %7s %7s %5s" % ("callback", "wywołania", "razem ms", "śr. µs",
+                                                   "maks. µs", "błędy", "zajęty", "W16"))
     for x in rows:
         us = x["cycles"] / mhz if mhz else 0
-        say("  %-38s %9d %10.1f %9.1f %9.1f %7d %7d" % (
+        say("  %-38s %9d %10.1f %9.1f %9.1f %7d %7d %5s" % (
             ("*" if x["new"] else "") + x["name"], x["calls"], us / 1000, us / x["calls"] if x["calls"] else 0,
-            x["max"] / mhz if mhz else 0, x["errors"], x["busy"]))
+            x["max"] / mhz if mhz else 0, x["errors"], x["busy"], x["w16"]))
 
 
 def cmd_stats(conf, args):

@@ -164,12 +164,38 @@ Przemiatanie stanów D3D7 (`STATESWP.EXE`, 385 eksperymentów) z zapisem list or
 - G1 zamknięte w zakresie Quake 3. Dalej G2 (wspólny pierścień list) i G3 (rysowanie do
   powierzchni DirectDraw).
 
+## G2: dostęp ICD do układu
+
+ICD działa w procesie gry, poza callbackami DirectDraw, a z układu korzystają też GDI (`.drv`
+Toshiby) i HAL. Trzeba więc wiedzieć, co chroni rejestry przed równoczesnym zapisem.
+
+**Pomiar (13.12.2026).** `W16TEST.EXE` sprawdził funkcje blokady Win16 z kernel32 (eksportowane
+tylko numerem, `hal/w16lock.h`): `_ConfirmWin16Lock` zwraca, ile razy wątek ją trzyma, para
+`_EnterSysLevel`/`_LeaveSysLevel` kosztuje 107 ns. Pośrednik HAL-a pyta o blokadę przy wejściu do
+każdego callbacku (`tecractl.py stats`, kolumna W16). Po `DDTEST` i `D3DBENCH` w oknie i w pełnym
+ekranie: 53 021 wywołań pod blokadą, 42 bez niej, wszystkie bez niej to CreateSurfaceEx, które nie
+dotyka układu. DrawPrimitives2, Blt, Flip, Lock i reszta callbacków silnika zawsze pod blokadą
+(pewne). GDI jako kod 16-bitowy działa pod nią zawsze.
+
+**Wniosek: Win16Mutex jest blokadą silnika.** Projekt:
+
+- ICD buduje listy komend w pamięci bez blokady, a każdy dostęp do układu (uruchomienie listy,
+  zapis MMIO, odczyt stanu, czekanie) robi pod Win16Mutex. Blokadę trzyma krótko: GDI i USER stoją
+  w tym czasie, więc czekanie na układ zwalnia ją między odczytami.
+- Pod blokadą ICD robi to samo co HAL: G+0x88 = 0xFF na czas zapisów (VDD nie przełączy wtedy na
+  DOS), sprawdza G+0x56 bit 0 i bit 10 (Windows w tle, pamięć VGA u DOS-a) i wtedy nie dotyka układu.
+- Adresy (MMIO, pamięć karty, bufory AGP) i stan silnika (czy oryginał ma kontekst D3D, czy jego
+  pierścień jest pusty) ICD dostaje od naszego HAL-a przez pamięć współdzieloną, tak jak dziś agent
+  i programy testowe (`tridev.h`: G, MMIO, framebuffer).
+- Gdy działa kontekst D3D oryginału, silnik należy do niego (`docs/06`); ICD czeka albo rysuje
+  programowo. W zwykłym użyciu (jedna gra) się to nie zdarza.
+
 ## Ryzyka
 
 | Ryzyko | Co robimy |
 | --- | --- |
 | Niepełny opis silnika 3D | G1 zrobione dla stanów Quake 3 (`docs/08`); otwarte punkty sprawdzamy obrazami w G4, czego nie umiemy, robi Mesa programowo |
-| ICD rysuje poza callbackami DirectDraw, równolegle z GDI | G2: kolejność przez wspólny pierścień i blokadę Win16Mutex przy uruchamianiu list; zbadać przed G4 |
+| ICD rysuje poza callbackami DirectDraw, równolegle z GDI | zbadane (G2): GDI i callbacki silnika działają pod Win16Mutex, ICD bierze tę samą blokadę na czas dostępu do układu |
 | CRT MinGW-w64 a Windows 98 | sprawdzać importy względem bibliotek z Tecry (`tools/pe9x.py`) |
 | SSE na Windows 98 | Mesa sprawdza obsługę SSE przez system w czasie działania; kod kompilowany bez SSE, asembler SSE tylko po wykryciu; test niezamaskowanych wyjątków pominięty łatką (G0) |
 | Koszt rdzenia Mesy na CPU | bramka G0; szybkie ścieżki w sterowniku |

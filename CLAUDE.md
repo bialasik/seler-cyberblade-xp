@@ -48,7 +48,7 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/08-rejestry-3d.md` | rejestry silnika 3D z przemiatania stanów D3D (G1): wierzchołek, komenda trójkąta, Z, szablon, mieszanie, mgła, tekstury i gniazda mipmap, kombinery |
 | `gl/` | `tridgl.dll` (ICD OpenGL): `icd.c` (eksporty `Drv*`, formaty pikseli), `swctx.c` (kontekst Mesy, na razie rysowanie programowe i tryb null), `crt9x.c`, `glsl_stub.c`, `mesa-patches/`, `gen_matypes.py`; `make` w tym katalogu (źródła Mesy z `scripts/fetch-mesa.sh`) |
 | `hal/` | nowy `trid9910.dll`: pośrednik ładujący oryginał, tryby `orig`, `measure` i `new` (`newhal.c`, etapy N0–N1 z `docs/06`), `make` w tym katalogu |
-| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`, `GDISTRES.EXE`, `LISTTEST.EXE`, `CAPDUMP.EXE`, `GLBENCH.EXE`, `STATESWP.EXE`), `tecractl.py` (sterowanie z Maca), `capdec.py` (dekoder zapisu list komend), `g1map.py` (mapa stan D3D → rejestry z przemiatania), `fakeagent.py` (atrapa do testów), `tridev.h` i `tridcap.h` (liczniki, pierścień zdarzeń i zapis list HAL-a) |
+| `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`, `GDISTRES.EXE`, `LISTTEST.EXE`, `CAPDUMP.EXE`, `GLBENCH.EXE`, `STATESWP.EXE`, `W16TEST.EXE`), `tecractl.py` (sterowanie z Maca), `capdec.py` (dekoder zapisu list komend), `g1map.py` (mapa stan D3D → rejestry z przemiatania), `fakeagent.py` (atrapa do testów), `tridev.h` i `tridcap.h` (liczniki, pierścień zdarzeń i zapis list HAL-a) |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
 | `tools/le2flat.py` | spłaszcza VxD (format LE) z relokacjami do importu w Ghidrze |
@@ -154,8 +154,11 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    77,7 fps (granica CPU); wymagało krótkiej listy rozszerzeń (gra obcina napis do 1024
    znaków). G0 zamknięte. G1 (13.12.2026): przemiatanie stanów D3D (`STATESWP`, `g1map.py`)
    dało kodowanie wszystkich stanów Quake 3 (`docs/08`), w tym 13 formatów tekstur z DXT, gniazda
-   mipmap i kombinery dwóch jednostek; otwarte punkty sprawdzi G4 obrazami. Dalej G2 (wspólny
-   pierścień list) i G3 (rysowanie do powierzchni DirectDraw).
+   mipmap i kombinery dwóch jednostek; otwarte punkty sprawdzi G4 obrazami. G2: pomiar pokazał,
+   że GDI i wszystkie callbacki silnika działają pod Win16Mutex (`hal/w16lock.h`, kolumna W16
+   w `stats`), więc ICD bierze tę samą blokadę (107 ns) na czas dostępu do układu (`docs/07`).
+   Dalej: interfejs HAL dla ICD (adresy, stan silnika, pierścień) i G3 (rysowanie do
+   powierzchni DirectDraw).
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).
