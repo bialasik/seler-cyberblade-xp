@@ -601,6 +601,41 @@ z `work/results/g5/diag/fill.txt`:
 Dalsze pomiary G5, w tym ustawienie `coverage=1`, opisuje
 [analiza wydajności OpenGL w 16 bpp](09-wydajnosc-opengl-16bpp.md).
 
+## Co wnosi ICD Tridenta z 6.50.6077 (13.12.2026, `scripts/analyze-6077.sh`, `work/out6077/`)
+
+Nowszy sterownik Tridenta (kopia z Tecry, `work/tecra/bak6077/`) ma własny ICD `TRIDICDF.DLL`
+na kodzie przykładowym OpenGL (ścieżki „OG”, geometria na CPU z MMX). Opis własnymi słowami,
+bez przenoszenia kodu.
+
+**Budowa.** Bufory to powierzchnie DirectDraw (jak u nas, G3), SwapBuffers przez Blt. Z `.drv`
+rozmawia escape'em 0x1100 (`ExtEscape`, wejście 0x2C bajtów), stamtąd bierze adresy; blokada
+Win16Mutex przez KERNEL32 o numerach 93, 97, 98 (jak `hal/w16lock.h`). Rysuje albo przez port
+wierzchołka MMIO (0x2818–0x2864), albo przez listy komend z tymi samymi pakietami, co HAL;
+używa też pakietów pobierania wierzchołków 0x7FD0–0x7FD2 (ścieżka C). Rozszerzenia skromniejsze
+od naszych: `ARB_multitexture`, `EXT_abgr`, `EXT_bgra`, `EXT_compiled_vertex_array`,
+`EXT_packed_pixels`, `EXT_paletted_texture`, `EXT_vertex_array`, `WIN_swap_hint`.
+
+**Rzeczy, które nasz ICD robi dziś programowo (swrast), a układ umie (pewne z kodu ICD,
+działanie na Tecrze do sprawdzenia):**
+
+| Funkcja OpenGL | Jak robi to ICD Tridenta | U nas dziś |
+| --- | --- | --- |
+| nożyczki i prostokąty obcinania okna | 0x2C80 = dół \| góra << 16 \| 0x8000, 0x2C84 = prawa \| lewa << 16, 0x2C88 = 0xFFFFFFFF; przy kilku prostokątach okna rysuje partię raz na prostokąt | nożyczki mniejsze od okienka widoku: swrast (`F_SCISSOR`); 0x2C80/0x2C84 ustawiamy tylko na cały bufor |
+| `glColorMask` | 0x2C94 = maska bitów piksela złożona z masek kanałów według formatu celu | swrast (`F_MASK`) |
+| `glPolygonMode` LINE i POINT | pole prymitywu w słowie formatu: 0x20 trójkąty, 0x40 linie, 0 punkty | swrast |
+| linie i punkty | te same kody prymitywu (prawdopodobne dla `GL_LINES`, `GL_POINTS`) | swrast z czekaniem na układ przed każdą partią |
+| mgła GL | 0x2C08–0x2C14 i tablica 0x2CBC/0x2CC0 (kodowanie już w `docs/08`) | swrast (`F_FOG`) |
+| szablon | 0x2C60–0x2C70 (kodowanie już w `docs/08`) | swrast (`F_STENCIL`) |
+| przesunięcie Z | 0x2C1C/0x2C20 z flagą w 0x2C00 | CPU, działa |
+| culling | bit 16 komendy wybiera odrzucaną orientację, kierunek z `glFrontFace` | CPU, działa (taniej: trójkąt w ogóle nie trafia do listy) |
+| płaski kolor bez tekstury | 0x2C90 = kolor ARGB, wierzchołek to tylko x, y (2 słowa) | pełny wierzchołek 5 słów |
+| tekstury paletowe | paleta przez port 0x2CC0 | brak rozszerzenia |
+
+Dla Quake 3 to nic nie zmienia (granica w wypełnianiu, a gra tych funkcji prawie nie używa),
+ale każda z nich usuwa przejście na rysowanie programowe, które w innych programach kosztuje
+dziesiątki razy więcej (G6, solidność). HAL 6077 różni się od 6046 tylko listą gier z profilami
+i usuniętymi ustawieniami `EnableAGPAdjust`, `ViewPortAdjust`; zestaw rejestrów ten sam.
+
 ## Ryzyka
 
 | Ryzyko | Co robimy |
