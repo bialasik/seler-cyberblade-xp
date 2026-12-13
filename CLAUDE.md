@@ -51,9 +51,11 @@ zrozumieć sprzęt (interoperacyjność).
 | `docs/07-opengl.md` | OpenGL: własny ICD `tridgl.dll` na rdzeniu Mesy 7.8.2 z układem programowanym wprost, etapy G0–G6, cel Quake 3; budowanie, instalacja na Tecrze, wyniki G0 |
 | `docs/08-rejestry-3d.md` | rejestry silnika 3D z przemiatania stanów D3D (G1): wierzchołek, komenda trójkąta, Z, szablon, mieszanie, mgła, tekstury i gniazda mipmap, kombinery |
 | `docs/09-wydajnosc-opengl-16bpp.md` | G5 w 16 bpp, plan, profil tekstur i synchronizacji, wyniki na Tecrze |
+| `docs/10-przekazanie.md` | **zacząć tutaj**: stan stanowiska i Tecry, sposób pracy z użytkownikiem, wyniki, odrzucone próby, otwarte tematy |
 | `gl/` | `tridgl.dll` (ICD OpenGL): `icd.c` (eksporty `Drv*`, formaty pikseli), `swctx.c` (kontekst Mesy, rysowanie programowe, tryb null), `surf.c` (bufory okna jako powierzchnie DirectDraw w pamięci karty, SwapBuffers przez Blt), `hw.c` (dostęp do układu przez blok HAL-a pod Win16Mutex), `crt9x.c`, `glsl_stub.c`, `mesa-patches/`, `gen_matypes.py`; `make` w tym katalogu (źródła Mesy z `scripts/fetch-mesa.sh`) |
 | `hal/` | nowy `trid9910.dll`: pośrednik ładujący oryginał, tryby `orig`, `measure` i `new` (`newhal.c`, etapy N0–N1 z `docs/06`), `make` w tym katalogu; `w16lock.h` (Win16Mutex), `tridicd.h` (blok `TridHalIcd`: interfejs HAL → ICD i protokół `owner`) |
 | `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`, `GDISTRES.EXE`, `LISTTEST.EXE`, `CAPDUMP.EXE`, `GLBENCH.EXE`, `STATESWP.EXE`, `W16TEST.EXE`), `tecractl.py` (sterowanie z Maca), `capdec.py` (dekoder zapisu list komend), `g1map.py` (mapa stan D3D → rejestry z przemiatania), `fakeagent.py` (atrapa do testów), `tridev.h` i `tridcap.h` (liczniki, pierścień zdarzeń i zapis list HAL-a) |
+| `tools/tecra/q3/` | skrypty pomiarów: `q3run.sh` (Quake 3 timedemo), `glrun.sh`, `glini.sh` (TRIDGL.INI), `glbz.sh` i `gldl.sh` (obrazy GLBENCH), `bmpdiff.py` |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
 | `tools/le2flat.py` | spłaszcza VxD (format LE) z relokacjami do importu w Ghidrze |
@@ -113,6 +115,8 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
   czekanie aktywnym odpytywaniem MMIO.
 
 ## Następne kroki
+
+Aktualny stan i otwarte tematy w skrócie: `docs/10-przekazanie.md`.
 
 1. Rejestry tekstur/kombinerów 0x2D00–0x2DD8 i format wierzchołka opisane czarną skrzynką
    w etapie G1 (`docs/08`); zostaje układ składowych ścieżki C (kontekst +0x4E8, tablica
