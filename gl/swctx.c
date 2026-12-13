@@ -48,7 +48,80 @@ struct tgl_ctx {
     HDC hdc;                    /* DC z ostatniego DrvSetContext */
     struct tgl_fb *draw;
     int null_attrs;             /* tryb null: układ wierzchołka zainstalowany */
+    char *ext;                  /* nasz GL_EXTENSIONS, budowany przy pierwszym pytaniu */
 };
+
+/*
+ * Rozszerzenia zgłaszane aplikacjom, w tej kolejności, tylko włączone w Mesie.
+ * Napis musi być krótki: Quake 3 1.11 kopiuje GL_EXTENSIONS do bufora 1024 znaków
+ * i szuka w kopii, więc przy pełnej liście Mesy (ok. 3250 znaków, alfabetycznie)
+ * nie widział GL_EXT_compiled_vertex_array ani GL_EXT_texture_env_add. Zestaw jak
+ * w kartach klasy TNT2: to, co ma sens w sprzęcie, najważniejsze na początku.
+ */
+static const char *const g_ext_order[] = {
+    "GL_ARB_multitexture",
+    "GL_EXT_compiled_vertex_array",
+    "GL_EXT_texture_env_add",
+    "GL_ARB_texture_env_add",
+    "GL_EXT_texture_edge_clamp",
+    "GL_SGIS_texture_edge_clamp",
+    "GL_EXT_bgra",
+    "GL_EXT_packed_pixels",
+    "GL_EXT_texture_object",
+    "GL_EXT_draw_range_elements",
+    "GL_EXT_multi_draw_arrays",
+    "GL_EXT_texture_env_combine",
+    "GL_ARB_texture_env_combine",
+    "GL_EXT_texture_lod_bias",
+    "GL_EXT_secondary_color",
+    "GL_EXT_separate_specular_color",
+    "GL_EXT_fog_coord",
+    "GL_EXT_stencil_wrap",
+    "GL_EXT_blend_color",
+    "GL_EXT_blend_minmax",
+    "GL_EXT_blend_subtract",
+    "GL_EXT_point_parameters",
+    "GL_EXT_rescale_normal",
+    "GL_EXT_shared_texture_palette",
+    "GL_ARB_transpose_matrix",
+    "GL_ARB_texture_border_clamp",
+    "GL_ARB_texture_mirrored_repeat",
+    "GL_ARB_texture_compression",
+    "GL_SGIS_generate_mipmap",
+    "GL_NV_blend_square",
+};
+
+/* Wyłączone całkiem: GLSL (kompilator usunięty, glsl_stub.c). Bez nich Mesa
+ * zgłasza wersję 1.5 zamiast 2.1. */
+static const char *const g_ext_off[] = {
+    "GL_ARB_shader_objects",
+    "GL_ARB_vertex_shader",
+    "GL_ARB_fragment_shader",
+    "GL_ARB_shading_language_100",
+    "GL_ARB_shading_language_120",
+};
+
+static const char *build_ext_string(struct tgl_ctx *c)
+{
+    size_t len = 1, i;
+    char *s;
+
+    for (i = 0; i < sizeof(g_ext_order) / sizeof(g_ext_order[0]); i++)
+        if (_mesa_extension_is_enabled(&c->gl, g_ext_order[i]))
+            len += strlen(g_ext_order[i]) + 1;
+    s = malloc(len);
+    if (!s)
+        return "";
+    s[0] = 0;
+    for (i = 0; i < sizeof(g_ext_order) / sizeof(g_ext_order[0]); i++)
+        if (_mesa_extension_is_enabled(&c->gl, g_ext_order[i])) {
+            strcat(s, g_ext_order[i]);
+            strcat(s, " ");
+        }
+    tgl_log("GL_EXTENSIONS: %u znaków", (unsigned)strlen(s));
+    c->ext = s;
+    return s;
+}
 
 extern int _mesa_x86_cpu_features;     /* x86/common_x86.c */
 
@@ -238,8 +311,11 @@ static void present(GLcontext *ctx, struct tgl_fb *f, HDC hdc, int buffer)
 
 static const GLubyte *drv_get_string(GLcontext *ctx, GLenum name)
 {
-    (void)ctx;
+    struct tgl_ctx *c = tgl_of(ctx);
+
     switch (name) {
+    case GL_EXTENSIONS:
+        return (const GLubyte *)(c->ext ? c->ext : build_ext_string(c));
     case GL_VENDOR:
         return (const GLubyte *)"tecra-xp-driver";
     case GL_RENDERER:
@@ -393,6 +469,19 @@ struct tgl_ctx *tgl_ctx_create(HDC hdc, const struct tgl_pf *pf)
     _mesa_enable_1_3_extensions(ctx);
     _mesa_enable_1_4_extensions(ctx);
     _mesa_enable_1_5_extensions(ctx);
+    _mesa_enable_extension(ctx, "GL_EXT_texture_env_add");
+    _mesa_enable_extension(ctx, "GL_EXT_shared_texture_palette");
+    {
+        size_t i;
+        for (i = 0; i < sizeof(g_ext_off) / sizeof(g_ext_off[0]); i++)
+            _mesa_disable_extension(ctx, g_ext_off[i]);
+    }
+    /* Granice sprzętu (docs/03: tekstury do 2048x2048); dwie jednostki tekstur
+     * jak w TNT2 i Quake 3, trzecia jednostka układu do decyzji w G1. */
+    ctx->Const.MaxTextureLevels = 12;
+    ctx->Const.MaxTextureUnits = 2;
+    ctx->Const.MaxTextureImageUnits = 2;
+    ctx->Const.MaxTextureCoordUnits = 2;
     _mesa_meta_init(ctx);
 
     if (!_swrast_CreateContext(ctx) || !_vbo_CreateContext(ctx) ||
@@ -425,6 +514,7 @@ void tgl_ctx_destroy(struct tgl_ctx *c)
     _swrast_DestroyContext(ctx);
     _mesa_meta_free(ctx);
     _mesa_free_context_data(ctx);
+    free(c->ext);
     free(c);
 }
 

@@ -147,8 +147,10 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
    wprost, etapy G0–G6. G0 (13.12.2026): ICD ładuje się w Windows 98 (escape 0x1101 `.drv`,
    wpis `OpenGLdrivers` "trid9910"), rysuje programowo; koszt rdzenia z SSE 0,28 µs na trójkąt
    w scenie jak Quake 3 (układ ok. 1,2 µs), więc rdzeń nie będzie wąskim gardłem. SSE wymagało
-   łatki (Win98 SE nie obsługuje niezamaskowanych wyjątków SIMD). Zostaje z G0 Quake 3 na
-   ścieżce programowej (na Tecrze go nie ma); dalej G1: opis rejestrów silnika 3D.
+   łatki (Win98 SE nie obsługuje niezamaskowanych wyjątków SIMD). Quake 3 Arena Demo 1.11
+   (`C:\Q3ADEMO`) działa przez nasz ICD: zrzuty poprawne, `timedemo demo001` w trybie null
+   77,7 fps (granica CPU); wymagało krótkiej listy rozszerzeń (gra obcina napis do 1024
+   znaków). G0 zamknięte, dalej G1: opis rejestrów silnika 3D.
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).

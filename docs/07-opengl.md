@@ -120,7 +120,32 @@ Klatka: Clear koloru i Z, scena, SwapBuffers; 2000 trójkątów, czas do `glFini
   bez śladu w logu `tridgl`; następny przebieg bez zmian zadziałał. `GLBENCH` zapisuje teraz
   odpowiedź `.drv` na escape 0x1101, żeby przy powtórce rozstrzygnąć, czy to `.drv`
   (warunek w 1000:B450: DGROUP:0x663F & 3 = 0 i G+0x56 bit 0 = 0) (do sprawdzenia).
-- Zostaje z G0: Quake 3 na ścieżce programowej (na Tecrze nie ma Quake 3).
+
+### Quake 3 Arena Demo (1.11) na ścieżce programowej
+
+`C:\Q3ADEMO\QUAKE3.EXE +set r_fullscreen 0 +set r_mode 3 +set logfile 2 +set nextdemo quit
++timedemo 1 +demo demo001` (wynik w `DEMOQ3\QCONSOLE.LOG`); zrzuty klatek przez
+`+set cl_avidemo 1` zamiast `+timedemo 1` (TGA w `DEMOQ3\SCREENSHOTS`).
+
+- Pierwszy przebieg: gra nie znalazła `GL_EXT_compiled_vertex_array` ani `GL_EXT_texture_env_add`,
+  choć Mesa je zgłaszała. Quake 3 1.11 kopiuje `GL_EXTENSIONS` do bufora 1024 znaków i szuka
+  w kopii, a pełny napis Mesy ma ok. 3250 znaków w kolejności alfabetycznej (pewne, z logu gry:
+  napis urwany po ok. 1000 znakach). Gra rysowała wtedy wierzchołek po wierzchołku
+  (`glArrayElement`): 57,8 fps w trybie null.
+- Poprawka w `gl/swctx.c`: własna lista rozszerzeń w ustalonej kolejności (30 pozycji, ok. 800
+  znaków, najważniejsze dla Quake 3 na początku), tylko spośród włączonych w Mesie; GLSL
+  wyłączony całkiem, więc `GL_VERSION` = 1.5; granice jak w sprzęcie klasy TNT2: tekstury do
+  2048x2048 i dwie jednostki tekstur (trzecia jednostka układu do decyzji w G1).
+- Po poprawce gra używa multitekstury, `GL_EXT_compiled_vertex_array` i `GL_EXT_texture_env_add`
+  oraz rysuje jednym `glDrawElements` na powierzchnię. `timedemo demo001` w trybie null:
+  1346 klatek w 17,3 s, **77,7 fps**. To górna granica od strony CPU (gra i rdzeń Mesy, bez
+  rysowania) w oknie 640x480 na PIII-M 847 MHz (pewne).
+- Ścieżka programowa: 68 klatek `cl_avidemo` w 163 s (ok. 2 s na klatkę z zapisem TGA). Zrzuty
+  poprawne: tekstury z mipmapami, mapy światła, modele, smuga raila (mieszanie addytywne), HUD
+  i czcionki (pewne, oglądane). Zrzut czyta bufor przez `glReadPixels`, więc sprawdza
+  rysowanie Mesy; kopię na ekran sprawdził `GLBENCH`.
+- Format pikseli wybrany przez grę: 1 (16 bpp, Z 16, bez szablonu; demo ma `r_stencilbits 0`).
+- G0 zamknięte. Dalej G1: opis rejestrów silnika 3D potrzebnych Quake 3.
 
 ## Ryzyka
 
