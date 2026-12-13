@@ -250,7 +250,8 @@ poziom, oryginał nie wysyła przesunięcia LOD ani filtra mipmap.
 | 29–18 | operacja alfa jednostki 0 (kod 12-bitowy, tabela niżej) |
 
 Ramka (BORDER) to kod obcięcia plus bit w 0x2D10 (jednostka 0: bit 15 dla U, bit 14 dla V) albo
-0x2D38 (jednostka 1). Przy włączonej jednostce 1 oryginał wysyła 0x2D00 dwa razy: z bitem 7
+0x2D38 (jednostka 1); sprawdzone obrazem (`GLBENCH c`, GLB231), kolor 0x2D28 jeden dla obu
+jednostek. Przy włączonej jednostce 1 oryginał wysyła 0x2D00 dwa razy: z bitem 7
 zgaszonym i ustawieniami jednostki 0, potem z bitem 7 zapalonym i adresowaniem jednostki 1.
 Najpewniej rejestr ma dwa banki wybierane bitem 7 (do sprawdzenia na obrazie).
 
@@ -333,7 +334,9 @@ bit 6 (prawdopodobne). Pełnego wzoru pól nie rozkładam, bo ICD potrzebuje tyl
 **Odpowiedniki trybów `glTexEnv`** (do G4): GL_REPLACE = SELECTARG1(tekstura) dla koloru i alfy;
 GL_MODULATE = MODULATE(tekstura, poprzedni); GL_DECAL = BLENDTEXTUREALPHA dla koloru i SELECTARG2
 dla alfy; GL_ADD = ADD dla koloru i MODULATE dla alfy. GL_BLEND nie ma odpowiednika w jednej
-jednostce. `GL_ARB_texture_env_combine` mapuje się na tę samą tabelę, poza INTERPOLATE
+jednostce. `GL_ARB_texture_env_combine` mapuje się na tę samą tabelę (sprawdzone obrazem dla
+REPLACE, MODULATE 1×/2×, ADD, ADDSIGNED 1×/2×, SUBTRACT, BLENDDIFFUSE/TEXTURE/FACTOR/CURRENTALPHA
+z dopełnieniem i alfą w kolorze argumentów, `GLBENCH c`, GLB230), poza INTERPOLATE
 z dowolnym argumentem.
 
 ## Rejestry jednostki 1 i inne

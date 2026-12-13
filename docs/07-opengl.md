@@ -663,8 +663,48 @@ współrzędnych całkowitych może mieć dolną krawędź o wiersz wyżej niż 
 rozmiarze rysujemy według specyfikacji (środek floor(x + 1/2)); swrast przesuwa je o wiersz.
 
 Zostaje przez swrast: linie z wzorkiem i wygładzane, punkty z tłumieniem i sprite'y, szablon
-dwustronny, operacje logiczne, `GL_BLEND`/COMBINE. Kod prymitywu linii układu (0x10 albo 0x40)
-i tablice mgły (tryby 0x1A, 0x1B) nie są potrzebne. Tekstury paletowe: do zrobienia.
+dwustronny, operacje logiczne. Kod prymitywu linii układu (0x10 albo 0x40) i tablice mgły (tryby
+0x1A, 0x1B) nie są potrzebne. COMBINE, ramka tekstury i palety: następna sekcja.
+
+### GL_COMBINE, ramka tekstury, palety i licznik swrast (14.12.2026, `GLBENCH c`)
+
+Trzy rzeczy, które ICD zgłaszał w `GL_EXTENSIONS`, a rysował programowo, idą teraz przez układ.
+Kod własny, kodowanie rejestrów z `docs/08`.
+
+- **`GL_ARB/EXT_texture_env_combine`** (`gl/hwtri.c`, `comb_chan`): REPLACE, MODULATE ze skalą
+  1/2/4, ADD, ADD_SIGNED ze skalą 1/2, SUBTRACT oraz INTERPOLATE, gdy trzecim argumentem jest alfa
+  (operacje BLEND*ALPHA układu; przy `ONE_MINUS_SRC_ALPHA` argumenty zamienione). Źródła TEXTURE,
+  PRIMARY_COLOR, PREVIOUS, CONSTANT; operandy z dopełnieniem i alfą w kolorze. Stała
+  (`GL_TEXTURE_ENV_COLOR`) idzie do 0x2D08, który układ ma jeden dla obu jednostek: dwie jednostki
+  z różnymi stałymi rysuje swrast. Programowo zostają też DOT3, INTERPOLATE kolorem, skala przy
+  REPLACE/ADD/SUBTRACT i źródła innych jednostek (crossbar).
+- **`GL_CLAMP_TO_BORDER`**: kod obcięcia z bitem ramki (0x2D10 bity 15/14 dla jednostki 0, 0x2D38
+  dla jednostki 1), kolor w 0x2D28 jak teksel formatu bazowego (np. tekstura RGB ma ramkę z alfą 1).
+  Kolor jest jeden dla obu jednostek: różne kolory ramki rysuje swrast.
+- **Tekstury z paletą** (`GL_EXT_paletted_texture`, `GL_EXT_shared_texture_palette`,
+  `gl/hwtex.c`): przy ładowaniu do karty indeksy zamieniają się na kolory palety, format według
+  palety (RGB i RGBA bez przezroczystości 565, alfa tylko 0 albo 1 → 1555, inna alfa 4444 albo
+  8888 przy `tex32`, L8, A8L8). Po zmianie palety obiektu albo wspólnej tekstura ładuje się od nowa.
+  Mesa 7.8.2 przy `glColorTableEXT(GL_TEXTURE_2D, …)` nie podawała sterownikowi obiektu tekstury
+  (swrast czyta paletę wprost, więc tego nie widać); poprawia to łatka
+  `gl/mesa-patches/0002-colortable-paleta-tekstury.patch`. `GL_EXT_paletted_texture` doszło do
+  listy rozszerzeń (738 znaków).
+- **Licznik rysowania programowego** (`log=1`): przy zamknięciu kontekstu log ma wiersze
+  `hwtri: swrast: powody …, <przyczyna> (jednostka u: a b c): przebiegów, wierzchołków, ms`
+  z czasem potoku tnl i swrast według powodu (np. tryb combine, adresowanie, mieszanie). Dla nowej
+  gry od razu widać, co ją spowalnia. Bez `log=1` licznik nic nie kosztuje.
+
+Wyniki na Tecrze (`tools/tecra/q3/glfx.sh NAZWA "ini" c`, wzorzec `tri=0`):
+
+| Obraz | Zgodność ze swrast |
+| --- | --- |
+| GLB230: 10 kafelków combine (jedna i dwie jednostki) i 2 przez swrast | wszystkie kafelki w granicach zaokrąglenia 565 (≤ 16 poziomów) |
+| GLB231: ramka, filtr liniowy i najbliższy, jedna i dwie jednostki | poza jednym pikselem przejścia tekstura–ramka przy filtrze liniowym (inna faza filtra, do 79 poziomów) w granicach zaokrąglenia |
+| GLB232: palety RGBA z testem alfa, RGB, L, A, wspólna, zmiana palety po użyciu | w granicach zaokrąglenia 565 i 4444; przy filtrze najbliższym różnice na granicach tekseli (jak w innych obrazach z tym filtrem) |
+
+Regresja: 9 obrazów `GLBENCH z` identycznych ze wzorcem; Quake 3 `demo001` 640×480 48,9 fps
+w pełnym ekranie i 46,2 fps w oknie (było 49,0 i 46,3, w granicach rozrzutu), licznik nie pokazał
+w grze żadnego rysowania przez swrast.
 
 ## Ryzyka
 

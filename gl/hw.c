@@ -32,6 +32,11 @@ static struct {
     unsigned long long cyc_ms;      /* cykle RDTSC na milisekundę, do limitów czekania */
 } hw;
 
+unsigned long long tgl_cyc_ms(void)
+{
+    return hw.cyc_ms;
+}
+
 static inline unsigned long long rdtsc(void)
 {
     unsigned int lo, hi;

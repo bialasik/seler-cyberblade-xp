@@ -10,6 +10,7 @@ struct hwtri;
 
 struct hwtri *hwtri_create(GLcontext *ctx);         /* po utworzeniu modułów Mesy */
 void hwtri_destroy(struct hwtri *h);
+void hwtri_run_pipeline(GLcontext *ctx);             /* RunPipeline tnl z licznikiem swrast */
 void hwtri_update(GLcontext *ctx);                   /* po każdej zmianie stanu i buforów */
 GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask);  /* zwraca to, czego nie wyczyścił */
 void hwtri_flush(GLcontext *ctx);                    /* lista do układu */

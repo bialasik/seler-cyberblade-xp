@@ -81,6 +81,7 @@ static const WORD st_reg[NSTATE] = {
 
 #define NSLOT       10                      /* gniazda poziomów tekstur (pewne 0-9, docs/08) */
 #define TB_MAX      96                      /* zapisów w bloku tekstur */
+#define NFB         24                      /* różnych powodów swrast w logu */
 
 #define EN_BASE     0x028401C0u             /* 0x2C04: bity 6, 7, 8 (perspektywa), 18, 23, 25 */
 #define EN_DITHER   0x00000001u
@@ -103,6 +104,24 @@ static const WORD st_reg[NSTATE] = {
 #define A_SEL2      0x800u
 #define A_MOD       0x008u
 #define A_ADD       0x804u
+/* Dla GL_COMBINE (docs/08, tabela operacji) */
+#define C_MOD2X     0x0011u
+#define C_MOD4X     0x0012u
+#define C_ADDS      0x0544u                 /* ADDSIGNED */
+#define C_ADDS2X    0x0545u
+#define C_SUB       0x0084u
+#define C_BDA       0x0CA0u                 /* BLENDDIFFUSEALPHA */
+#define C_BFA       0x0CA4u                 /* BLENDFACTORALPHA */
+#define C_BCA       0x0CB0u                 /* BLENDCURRENTALPHA */
+#define A_MOD2X     0x009u
+#define A_MOD4X     0x00Au
+#define A_ADDS      0x844u
+#define A_ADDS2X    0x845u
+#define A_SUB       0x084u
+#define A_BDA       0x8A0u
+#define A_BTA       0x890u
+#define A_BFA       0x898u
+#define A_BCA       0x89Cu
 
 /* Powody rysowania przez swrast */
 #define F_OFF       0x00001u                /* [gl] tri=0 */
@@ -162,7 +181,30 @@ struct hwtri {
     int unfilled;                   /* glPolygonMode inny niż GL_FILL */
     int hwlines, hwpoints;          /* linie i punkty jako czworokąty w liście */
     DWORD lines, points, qclears;
+    DWORD tfactor, bcolor;          /* 0x2D08 (stała GL_CONSTANT) i 0x2D28 (kolor ramki) */
+    /* Licznik rysowania przez swrast (log=1): powody i szczegół pierwszego z nich (why). */
+    DWORD why, wa, wb, wc;
+    struct fbsig {
+        GLuint r;
+        DWORD why, a, b, c;
+        DWORD runs, verts;
+        unsigned long long cyc;
+    } fb[NFB];
+    int nfb, fbcur;
 };
+
+/* Szczegół powodu swrast (pierwszy znaleziony), do logu przy log=1. */
+enum {
+    W_UNITS = 1, W_TARGET, W_TEXMAT, W_ENV, W_COMBINE, W_WRAP, W_FILTER, W_LOAD, W_BLEND,
+    W_CONST, W_BORDER, W_N
+};
+static const char *const why_name[W_N] = {
+    "", "jednostki", "cel albo texgen Q", "macierz rzutowa", "tryb glTexEnv", "GL_COMBINE",
+    "adresowanie", "filtr", "tekstura nie w karcie", "mieszanie", "dwie różne stałe GL_CONSTANT",
+    "dwa różne kolory ramki"
+};
+#define WHY(h, w, u, A, B, C) ((h)->why = (DWORD)(w) | (DWORD)(u) << 8, (h)->wa = (DWORD)(A), \
+                               (h)->wb = (DWORD)(B), (h)->wc = (DWORD)(C))
 
 static inline struct hwtri *H_(GLcontext *ctx)
 {
@@ -294,8 +336,11 @@ static GLuint eval_blend(struct hwtri *h)
         return 0;
     if (ctx->Color.BlendEquationRGB != GL_FUNC_ADD
         || blend_factor(ctx->Color.BlendSrcRGB, 1) < 0
-        || blend_factor(ctx->Color.BlendDstRGB, 0) < 0)
+        || blend_factor(ctx->Color.BlendDstRGB, 0) < 0) {
+        WHY(h, W_BLEND, 0, ctx->Color.BlendEquationRGB, ctx->Color.BlendSrcRGB,
+            ctx->Color.BlendDstRGB);
         return F_BLEND;
+    }
     return 0;
 }
 
@@ -342,21 +387,162 @@ static int env_ops(GLenum mode, GLenum base, DWORD *cop, DWORD *aop)
     }
 }
 
-static DWORD wrap_code(GLenum w)
+/* Adresowanie; GL_CLAMP_TO_BORDER to obcięcie z bitem ramki (*border = 1). */
+static DWORD wrap_code(GLenum w, int *border)
 {
+    *border = 0;
     switch (w) {
     case GL_REPEAT:             return 1;
     case GL_MIRRORED_REPEAT:    return 2;
     case GL_CLAMP:
     case GL_CLAMP_TO_EDGE:      return 3;
+    case GL_CLAMP_TO_BORDER:    *border = 1; return 3;
     default:                    return 0;
     }
+}
+
+static inline DWORD f2ub(GLfloat f)
+{
+    return f <= 0.0f ? 0 : f >= 1.0f ? 255 : (DWORD)IROUND(f * 255.0f);
+}
+
+static inline DWORD argb_of(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
+{
+    return f2ub(a) << 24 | f2ub(r) << 16 | f2ub(g) << 8 | f2ub(b);
+}
+
+/* Kolor ramki jak teksel formatu bazowego (GL 2.1, 3.8.8 i tabela 3.21). */
+static DWORD border_of(const struct gl_texture_object *obj, GLenum base)
+{
+    const GLfloat *c = obj->BorderColor.f;
+
+    switch (base) {
+    case GL_ALPHA:              return argb_of(0, 0, 0, c[3]);
+    case GL_LUMINANCE:          return argb_of(c[0], c[0], c[0], 1);
+    case GL_LUMINANCE_ALPHA:    return argb_of(c[0], c[0], c[0], c[3]);
+    case GL_INTENSITY:          return argb_of(c[0], c[0], c[0], c[0]);
+    case GL_RGB:                return argb_of(c[0], c[1], c[2], 1);
+    default:                    return argb_of(c[0], c[1], c[2], c[3]);
+    }
+}
+
+/*
+ * GL_COMBINE (ARB/EXT_texture_env_combine) na kombiner układu (docs/08). Układ ma dwa
+ * argumenty na kanał, więc INTERPOLATE tylko z alfą jako trzecim argumentem (operacje
+ * BLEND*ALPHA, przy ONE_MINUS_SRC_ALPHA argumenty zamienione). DOT3 i reszta: swrast.
+ */
+static int comb_src(int u, GLenum src, int alpha)
+{
+    if (src == GL_TEXTURE0 + (GLenum)u)
+        src = GL_TEXTURE;
+    switch (src) {
+    case GL_TEXTURE:        return 2;
+    case GL_CONSTANT:       return 3;
+    case GL_PRIMARY_COLOR:  return alpha ? 0 : 1;
+    case GL_PREVIOUS:       return u == 0 ? (alpha ? 0 : 1) : (alpha ? 1 : 4);
+    default:                return -1;      /* GL_TEXTUREn innej jednostki (crossbar) */
+    }
+}
+
+/* Pola argumentu k (0 = argument 1, 1 = argument 2) w słowie argumentów jednostki u. */
+static DWORD carg(int u, int k, DWORD src, DWORD comp, DWORD alpha)
+{
+    if (k == 0)
+        return u ? src << 13 | comp << 11 | alpha << 12 : src << 12 | comp << 10 | alpha << 11;
+    return src << 8 | comp << 6 | alpha << 7;
+}
+
+static DWORD aarg(int k, DWORD src, DWORD comp)
+{
+    return k == 0 ? src << 4 | comp << 3 : src << 1 | comp;
+}
+
+/* Jeden kanał (kolor albo alfa). 0: gotowe; inaczej numer przypadku do logu. */
+static int comb_chan(int u, const struct gl_tex_env_combine_state *c, int alpha, DWORD *op,
+                     DWORD *args, int *konst)
+{
+    static const DWORD cmod[3] = { C_MOD, C_MOD2X, C_MOD4X }, amod[3] = { A_MOD, A_MOD2X, A_MOD4X };
+    GLenum mode = alpha ? c->ModeA : c->ModeRGB;
+    GLuint shift = alpha ? c->ScaleShiftA : c->ScaleShiftRGB;
+    const GLenum *src = alpha ? c->SourceA : c->SourceRGB;
+    const GLenum *opd = alpha ? c->OperandA : c->OperandRGB;
+    int a[2] = { 0, 1 }, n = 2, k;
+    DWORD o;
+
+    if (shift > 2)
+        return 1;
+    switch (mode) {
+    case GL_REPLACE:
+        if (shift)
+            return 1;
+        o = alpha ? A_SEL1 : C_SEL1;
+        n = 1;
+        break;
+    case GL_MODULATE:
+        o = alpha ? amod[shift] : cmod[shift];
+        break;
+    case GL_ADD:
+        if (shift)
+            return 1;
+        o = alpha ? A_ADD : C_ADD;
+        break;
+    case GL_ADD_SIGNED:
+        if (shift > 1)
+            return 1;
+        o = alpha ? (shift ? A_ADDS2X : A_ADDS) : (shift ? C_ADDS2X : C_ADDS);
+        break;
+    case GL_SUBTRACT:
+        if (shift)
+            return 1;
+        o = alpha ? A_SUB : C_SUB;
+        break;
+    case GL_INTERPOLATE: {
+        GLenum s2 = src[2] == GL_TEXTURE0 + (GLenum)u ? GL_TEXTURE : src[2];
+        if (shift)
+            return 1;
+        if (opd[2] == GL_ONE_MINUS_SRC_ALPHA)
+            a[0] = 1, a[1] = 0;
+        else if (opd[2] != GL_SRC_ALPHA)
+            return 2;                           /* interpolacja kolorem */
+        switch (s2) {
+        case GL_PRIMARY_COLOR:  o = alpha ? A_BDA : C_BDA; break;
+        case GL_TEXTURE:        o = alpha ? A_BTA : C_BTA; break;
+        case GL_CONSTANT:       o = alpha ? A_BFA : C_BFA; *konst = 1; break;
+        case GL_PREVIOUS:       o = u ? (alpha ? A_BCA : C_BCA) : (alpha ? A_BDA : C_BDA); break;
+        default:                return 3;
+        }
+        break;
+    }
+    default:
+        return 4;                               /* DOT3 i rozszerzenia NV/ATI */
+    }
+    *op = o;
+    *args = 0;
+    for (k = 0; k < 2; k++) {
+        int i = a[k < n ? k : 0], sc = comb_src(u, src[i], alpha);
+        GLenum d = opd[i];
+        if (sc < 0)
+            return 5;
+        if (sc == 3)
+            *konst = 1;
+        if (alpha)
+            *args |= aarg(k, (DWORD)sc, d == GL_ONE_MINUS_SRC_ALPHA);
+        else
+            *args |= carg(u, k, (DWORD)sc, d == GL_ONE_MINUS_SRC_COLOR || d == GL_ONE_MINUS_SRC_ALPHA,
+                          d == GL_SRC_ALPHA || d == GL_ONE_MINUS_SRC_ALPHA);
+    }
+    return 0;
 }
 
 /* Jednostka tekstur gotowa dla układu. */
 struct tunit {
     struct hwtex_info ti;
     DWORD cop, aop, wrap, filt;     /* filt: filtry pomniejszania i powiększania (0x2D30) */
+    DWORD arg;                      /* argumenty koloru i alfy (0x2D04/0x2D14 bity 0-15) */
+    int comb;                       /* GL_COMBINE */
+    int konst;                      /* używa stałej GL_CONSTANT (0x2D08) */
+    int bord;                       /* ramka: bit 0 U, bit 1 V */
+    DWORD kcolor, bcolor;
     DWORD mip;                      /* filtr mipmap: 0 brak, 1 najbliższy, 2 liniowy */
     int nslot;                      /* gniazd (poziomów) w układzie */
     DWORD bias;
@@ -371,22 +557,58 @@ static GLuint eval_unit(struct hwtri *h, int u, struct tunit *t)
     const GLfloat *m;
     DWORD ws, wt;
     GLfloat bias;
+    GLenum base;
+    int bs, bt;
 
-    if (tu->_ReallyEnabled != TEXTURE_2D_BIT || !obj || (tu->TexGenEnabled & Q_BIT))
+    if (tu->_ReallyEnabled != TEXTURE_2D_BIT || !obj || (tu->TexGenEnabled & Q_BIT)) {
+        WHY(h, W_TARGET, u, tu->_ReallyEnabled, tu->TexGenEnabled, 0);
         return F_TEX;
+    }
     if (ctx->Texture._TexMatEnabled & ENABLE_TEXMAT(u)) {
         m = ctx->TextureMatrixStack[u].Top->m;
-        if (m[3] != 0 || m[7] != 0 || m[11] != 0 || m[15] != 1)
+        if (m[3] != 0 || m[7] != 0 || m[11] != 0 || m[15] != 1) {
+            WHY(h, W_TEXMAT, u, 0, 0, 0);
             return F_TEX;                   /* współrzędne rzutowe */
+        }
     }
     img = obj->Image[0][obj->BaseLevel];
-    if (!img || !env_ops(tu->EnvMode, img->_BaseFormat, &t->cop, &t->aop))
+    if (!img) {
+        WHY(h, W_LOAD, u, 0, 0, 0);
         return F_TEX;
-    ws = wrap_code(obj->WrapS);
-    wt = wrap_code(obj->WrapT);
-    if (!ws || !wt)
+    }
+    /* Tekstury z paletą: hwtex.c zamienia indeksy na kolory palety; tryby liczy się jak dla
+     * RGBA (tak robi Mesa, texstate.c). */
+    base = img->_BaseFormat == GL_COLOR_INDEX ? GL_RGBA : img->_BaseFormat;
+    t->arg = u ? 0x4422u : 0x2120u;
+    t->comb = t->konst = 0;
+    t->kcolor = argb_of(tu->EnvColor[0], tu->EnvColor[1], tu->EnvColor[2], tu->EnvColor[3]);
+    if (tu->EnvMode == GL_COMBINE) {
+        const struct gl_tex_env_combine_state *c = &tu->Combine;
+        DWORD ca = 0, aa = 0;
+        int e = comb_chan(u, c, 0, &t->cop, &ca, &t->konst);
+        if (!e)
+            e = 8 + comb_chan(u, c, 1, &t->aop, &aa, &t->konst);
+        if (e && e != 8) {
+            WHY(h, W_COMBINE, u, (c->ModeRGB & 0xFFFFu) << 16 | (c->ModeA & 0xFFFFu),
+                (DWORD)e << 24 | c->ScaleShiftRGB << 20 | c->ScaleShiftA << 16 | (base & 0xFFFFu),
+                (c->SourceRGB[2] & 0xFFFFu) << 16 | (c->OperandRGB[2] & 0xFFFFu));
+            return F_TEX;
+        }
+        t->arg = ca | aa;
+        t->comb = 1;
+    } else if (!env_ops(tu->EnvMode, base, &t->cop, &t->aop)) {
+        WHY(h, W_ENV, u, tu->EnvMode, base, 0);
         return F_TEX;
+    }
+    ws = wrap_code(obj->WrapS, &bs);
+    wt = wrap_code(obj->WrapT, &bt);
+    if (!ws || !wt) {
+        WHY(h, W_WRAP, u, obj->WrapS, obj->WrapT, 0);
+        return F_TEX;
+    }
     t->wrap = ws | wt << 3;
+    t->bord = bs | bt << 1;
+    t->bcolor = t->bord ? border_of(obj, base) : 0;
     t->filt = obj->MagFilter == GL_LINEAR ? 0x2400u : 0;
     switch (obj->MinFilter) {
     case GL_NEAREST:                t->mip = 0; break;
@@ -395,11 +617,15 @@ static GLuint eval_unit(struct hwtri *h, int u, struct tunit *t)
     case GL_LINEAR_MIPMAP_NEAREST:  t->mip = 1; t->filt |= 0x90000u; break;
     case GL_NEAREST_MIPMAP_LINEAR:  t->mip = 2; break;
     case GL_LINEAR_MIPMAP_LINEAR:   t->mip = 2; t->filt |= 0x90000u; break;
-    default:                        return F_TEX;
+    default:
+        WHY(h, W_FILTER, u, obj->MinFilter, 0, 0);
+        return F_TEX;
     }
     if (!hwtex_validate(ctx, obj, u ? ctx->Texture.Unit[0]._Current : ctx->Texture.Unit[1]._Current,
-                        &t->ti))
+                        &t->ti)) {
+        WHY(h, W_LOAD, u, img->TexFormat, img->Width, img->Height);
         return F_TEX;
+    }
     t->nslot = t->mip ? t->ti.nlev : 1;
     bias = tu->LodBias + obj->LodBias;
     /* Układ liczy log2 skali z liniowym przybliżeniem mantysy: zaniża lambda o 0-0,086
@@ -473,13 +699,15 @@ static void build_tex_block(struct hwtri *h, struct tunit *t)
     }
 
     r2d00 = t[0].wrap | t[0].ti.code << 10 | t[0].aop << 18;
-    r2d38 = dual ? (DWORD)first1 << 24 : 0;
+    r2d38 = (dual ? (DWORD)first1 << 24 : 0)
+          | (dual && (t[1].bord & 1) ? 0x8000u : 0) | (dual && (t[1].bord & 2) ? 0x4000u : 0);
     r2dc8 = t[0].ti.lw << 28 | t[0].ti.lh << 20 | 0xFFu;
     if (dual)
         r2dc8 |= t[1].ti.lw << 24 | t[1].ti.lh << 16;
     r2dd8 = dual ? scale_of(t[1].ti.w[0], t[1].ti.h[0]) : scale_of(t[0].ti.w[0], t[0].ti.h[0]);
     r2d0c = 0x30000000u | (dual ? t[1].ti.code << 2 : 0);
-    r2d10 = 0xC0000400u | (dual ? t[1].aop << 16 : 0);
+    r2d10 = 0xC0000400u | (dual ? t[1].aop << 16 : 0)
+          | ((t[0].bord & 1) ? 0x8000u : 0) | ((t[0].bord & 2) ? 0x4000u : 0);
 
     h->ntb = 0;
     tb_put(h, 0x2D00, r2d00);
@@ -496,11 +724,11 @@ static void build_tex_block(struct hwtri *h, struct tunit *t)
     tb_put(h, 0x2DD4, scale_of(t[0].ti.w[0], t[0].ti.h[0]));
     tb_put(h, 0x2DD8, r2dd8);
     tb_put(h, 0x2D30, (DWORD)last0 << 28 | t[0].mip << 24 | t[0].filt | t[0].bias);
-    tb_put(h, 0x2D04, t[0].cop << 16 | 0x2120u);
-    tb_put(h, 0x2D08, 0xFFFFFFFFu);
+    tb_put(h, 0x2D04, t[0].cop << 16 | t[0].arg);
+    tb_put(h, 0x2D08, h->tfactor);
     tb_put(h, 0x2D0C, r2d0c);
     tb_put(h, 0x2D10, r2d10);
-    tb_put(h, 0x2D28, 0);
+    tb_put(h, 0x2D28, h->bcolor);
     if (!dual)
         return;
     r2d00 = t[1].wrap | t[0].ti.code << 10 | t[0].aop << 18 | 0x80u;
@@ -519,7 +747,7 @@ static void build_tex_block(struct hwtri *h, struct tunit *t)
     tb_put(h, 0x2D34, (DWORD)last1 << 28 | t[1].mip << 24 | t[1].filt | (DWORD)first1 << 5);
     tb_put(h, 0x2D00, r2d00);
     tb_put(h, 0x2D10, r2d10);
-    tb_put(h, 0x2D14, t[1].cop << 16 | 0x4422u);
+    tb_put(h, 0x2D14, t[1].cop << 16 | t[1].arg);
 }
 
 /* Tekstury: jednostki, blok rejestrów, format wierzchołka. Zwraca powody rysowania przez
@@ -538,8 +766,10 @@ static GLuint eval_tex(struct hwtri *h)
     h->corners = NULL;
     if (!en)
         return 0;
-    if (!(en & 1) || (en & ~3u))
+    if (!(en & 1) || (en & ~3u)) {
+        WHY(h, W_UNITS, 0, en, 0, 0);
         return F_TEX;
+    }
     for (u = 0; u < ((en & 2) ? 2 : 1); u++) {
         r = eval_unit(h, u, &t[u]);
         if (r) {
@@ -548,7 +778,29 @@ static GLuint eval_tex(struct hwtri *h)
         }
     }
     h->units = (en & 2) ? 2 : 1;
-    h->aop0 = t[0].aop;
+    /* Stała i kolor ramki są w układzie jedne dla obu jednostek. */
+    h->tfactor = 0xFFFFFFFFu;
+    h->bcolor = 0;
+    for (u = 0; u < h->units; u++) {
+        if (t[u].konst) {
+            if (h->tfactor != 0xFFFFFFFFu && h->tfactor != t[u].kcolor) {
+                WHY(h, W_CONST, u, h->tfactor, t[u].kcolor, 0);
+                h->tobj[0] = h->tobj[1] = NULL;
+                return F_TEX;
+            }
+            h->tfactor = t[u].kcolor;
+        }
+        if (t[u].bord) {
+            if (u && t[0].bord && h->bcolor != t[u].bcolor) {
+                WHY(h, W_BORDER, u, h->bcolor, t[u].bcolor, 0);
+                h->tobj[0] = h->tobj[1] = NULL;
+                return F_TEX;
+            }
+            h->bcolor = t[u].bcolor;
+        }
+    }
+    /* acut: alfa jednostki 0 = tekstura razy diffuse albo diffuse (tylko tryby glTexEnv). */
+    h->aop0 = t[0].comb ? 0 : t[0].aop;
     if (tgl_cfg.coverage == 2 && h->units == 1 && !t[0].bias
         && (t[0].aop == A_MOD || t[0].aop == A_SEL1)
         && h->tobj[0]->MinLod <= 0 && h->tobj[0]->MaxLod >= 0)
@@ -1434,8 +1686,67 @@ struct hwtri *hwtri_create(GLcontext *ctx)
     if (!h)
         return NULL;
     h->ctx = ctx;
+    h->fbcur = -1;
     _swrast_GetDeviceDriverReference(ctx)->SpanRenderStart = span_start;
     return h;
+}
+
+/* Wpis licznika swrast dla powodów r i szczegółu z eval_*; ostatni wpis zbiera resztę. */
+static int fb_find(struct hwtri *h, GLuint r)
+{
+    int i;
+
+    for (i = 0; i < h->nfb; i++) {
+        const struct fbsig *s = &h->fb[i];
+        if (s->r == r && s->why == h->why && s->a == h->wa && s->b == h->wb && s->c == h->wc)
+            return i;
+    }
+    if (h->nfb == NFB - 1) {
+        h->fb[NFB - 1].r = ~0u;
+        return NFB - 1;
+    }
+    h->fb[i].r = r;
+    h->fb[i].why = h->why;
+    h->fb[i].a = h->wa;
+    h->fb[i].b = h->wb;
+    h->fb[i].c = h->wc;
+    h->nfb++;
+    return i;
+}
+
+/* RunPipeline tnl: przy log=1 liczy przebiegi, wierzchołki i czas rysowania przez swrast
+ * według powodu (h->fbcur ustawia update). */
+void hwtri_run_pipeline(GLcontext *ctx)
+{
+    struct hwtri *h = H_(ctx);
+
+    if (h && h->fbcur >= 0) {
+        struct fbsig *s = &h->fb[h->fbcur];
+        unsigned long long t0 = tgl_tsc();
+        s->verts += TNL_CONTEXT(ctx)->vb.Count;
+        _tnl_run_pipeline(ctx);
+        s->cyc += tgl_tsc() - t0;
+        s->runs++;
+        return;
+    }
+    _tnl_run_pipeline(ctx);
+}
+
+static void fb_log(struct hwtri *h)
+{
+    unsigned long long cms = tgl_cyc_ms();
+    int i;
+
+    for (i = 0; i < NFB; i++) {
+        const struct fbsig *s = &h->fb[i];
+        DWORD w = s->why & 0xFF;
+        if (!s->runs)
+            continue;
+        tgl_log("hwtri: swrast: powody %05lx, %s%s (jednostka %lu: %lx %lx %lx): przebiegów %lu,"
+                " wierzchołków %lu, %lu ms", (DWORD)s->r, w < W_N ? why_name[w] : "?",
+                s->r == ~0u ? "inne" : "", s->why >> 8, s->a, s->b, s->c, s->runs, s->verts,
+                cms ? (DWORD)(s->cyc / cms) : 0);
+    }
 }
 
 void hwtri_destroy(struct hwtri *h)
@@ -1455,6 +1766,7 @@ void hwtri_destroy(struct hwtri *h)
     if (tgl_cfg.sqclip)
         tgl_log("hwtri: sqclip: obciętych %lu, pominiętych %lu, dodatkowych trójkątów %lu",
                 h->sq_clipped, h->sq_dropped, h->sq_extra);
+    fb_log(h);
     hwtex_log_stats();
     tgl_prof_log();
     free(h);
@@ -1479,6 +1791,7 @@ static void update(GLcontext *ctx)
     if (tgl_cfg.tri && !tgl_list.ok)
         tgl_list_open();
     eval_buffers(h);
+    h->why = h->wa = h->wb = h->wc = 0;
     r = eval_reasons(h);
     if (!r)
         r |= eval_blend(h);
@@ -1500,6 +1813,7 @@ static void update(GLcontext *ctx)
         tgl_log("hwtri: %s (powody %05lx)", r ? "swrast" : "układ", (DWORD)r);
     }
     h->reasons = r;
+    h->fbcur = r && tgl_cfg.log ? fb_find(h, r) : -1;
     install(h, r == 0);
 }
 

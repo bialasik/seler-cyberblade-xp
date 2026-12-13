@@ -107,7 +107,7 @@ static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
 static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill, g_mip, g_mipbias;
-static int g_dlight, g_feat;
+static int g_dlight, g_feat, g_comb;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
@@ -1480,6 +1480,295 @@ static int run_feat(void)
     return 0;
 }
 
+/* ---------- GL_COMBINE, ramka tekstury, palety (opcja c) ---------- */
+
+#define C_COMBINE           0x8570
+#define C_COMBINE_RGB       0x8571
+#define C_COMBINE_ALPHA     0x8572
+#define C_RGB_SCALE         0x8573
+#define C_ADD_SIGNED        0x8574
+#define C_INTERPOLATE       0x8575
+#define C_CONSTANT          0x8576
+#define C_PRIMARY_COLOR     0x8577
+#define C_PREVIOUS          0x8578
+#define C_SOURCE0_RGB       0x8580
+#define C_SOURCE0_ALPHA     0x8588
+#define C_OPERAND0_RGB      0x8590
+#define C_OPERAND0_ALPHA    0x8598
+#define C_SUBTRACT          0x84E7
+#define C_DOT3_RGB          0x86AE
+#define C_CLAMP_TO_BORDER   0x812D
+#define C_COLOR_INDEX8      0x80E5
+#define C_SHARED_PALETTE    0x81FB
+typedef void (APIENTRY *PFN_COLORTABLE)(GLenum, GLenum, GLsizei, GLenum, GLenum, const GLvoid *);
+static GLuint g_ct, g_c2;
+
+static void cb_tex(void)
+{
+    static BYTE a[64 * 64 * 4], b[32 * 32 * 3];
+    int x, y;
+
+    for (y = 0; y < 64; y++)
+        for (x = 0; x < 64; x++) {
+            BYTE *p = &a[(y * 64 + x) * 4];
+            p[0] = (BYTE)(x * 4); p[1] = (BYTE)(y * 4); p[2] = 128; p[3] = (BYTE)((x + y) * 2);
+        }
+    for (y = 0; y < 32; y++)
+        for (x = 0; x < 32; x++) {
+            BYTE *p = &b[(y * 32 + x) * 3];
+            int on = ((x >> 3) ^ (y >> 3)) & 1;
+            p[0] = on ? 240 : 30; p[1] = (BYTE)(y * 8); p[2] = on ? 60 : 200;
+        }
+    glGenTextures(1, &g_ct);
+    glBindTexture(GL_TEXTURE_2D, g_ct);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, a);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glGenTextures(1, &g_c2);
+    glBindTexture(GL_TEXTURE_2D, g_c2);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 32, 32, 0, GL_RGB, GL_UNSIGNED_BYTE, b);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+}
+
+/* Czworokąt z teksturą (s, t od s0 do s1) i kolorem wierzchołków c0 (lewo), c1 (prawo). */
+static void cb_quad(float x0, float y0, float x1, float y1, float s0, float s1, DWORD c0, DWORD c1)
+{
+    glBegin(GL_QUADS);
+    glColor4ubv((const GLubyte *)&c0); glTexCoord2f(s0, s0); if (p_mtc) p_mtc(GL_TEXTURE1_ARB, s0, s0);
+    glVertex2f(x0, y0);
+    glColor4ubv((const GLubyte *)&c1); glTexCoord2f(s1, s0); if (p_mtc) p_mtc(GL_TEXTURE1_ARB, s1 * 2, s0 * 2);
+    glVertex2f(x1, y0);
+    glColor4ubv((const GLubyte *)&c1); glTexCoord2f(s1, s1); if (p_mtc) p_mtc(GL_TEXTURE1_ARB, s1 * 2, s1 * 2);
+    glVertex2f(x1, y1);
+    glColor4ubv((const GLubyte *)&c0); glTexCoord2f(s0, s1); if (p_mtc) p_mtc(GL_TEXTURE1_ARB, s0 * 2, s1 * 2);
+    glVertex2f(x0, y1);
+    glEnd();
+}
+
+static void cb_background(void)
+{
+    int i;
+    glDisable(GL_BLEND);
+    glDisable(GL_TEXTURE_2D);
+    glClearColor(0.2f, 0.2f, 0.2f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    for (i = 0; i < 16; i++)
+        ft_quad(i * 40.0f, 0, i * 40.0f + 20, 480, 0xFF0000FFu ^ (DWORD)(i * 0x101010), 0xFFFF8000u);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
+/* Jedna jednostka w trybie GL_COMBINE: tryb, źródła i operandy koloru (3) i alfy (2). */
+static void cb_env(GLenum mrgb, const GLenum *srgb, const GLenum *orgb, int scale,
+                   GLenum ma, const GLenum *sa, const GLenum *oa)
+{
+    int i;
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, C_COMBINE);
+    glTexEnvi(GL_TEXTURE_ENV, C_COMBINE_RGB, mrgb);
+    glTexEnvi(GL_TEXTURE_ENV, C_COMBINE_ALPHA, ma);
+    glTexEnvf(GL_TEXTURE_ENV, C_RGB_SCALE, (float)scale);
+    for (i = 0; i < 3; i++) {
+        glTexEnvi(GL_TEXTURE_ENV, C_SOURCE0_RGB + i, srgb[i]);
+        glTexEnvi(GL_TEXTURE_ENV, C_OPERAND0_RGB + i, orgb[i]);
+        glTexEnvi(GL_TEXTURE_ENV, C_SOURCE0_ALPHA + i, sa[i]);
+        glTexEnvi(GL_TEXTURE_ENV, C_OPERAND0_ALPHA + i, oa[i]);
+    }
+}
+
+#define T_ GL_TEXTURE
+#define P_ C_PRIMARY_COLOR
+#define K_ C_CONSTANT
+#define V_ C_PREVIOUS
+#define SC GL_SRC_COLOR
+#define SA GL_SRC_ALPHA
+#define MC GL_ONE_MINUS_SRC_COLOR
+#define MA GL_ONE_MINUS_SRC_ALPHA
+
+static void cb_combine(void)
+{
+    static const struct cbcase {
+        GLenum mrgb; GLenum srgb[3], orgb[3]; int scale;
+        GLenum ma; GLenum sa[3], oa[3];
+        GLenum m1; GLenum s1[3], o1[3];         /* jednostka 1 (m1 == 0: wyłączona) */
+    } cs[] = {
+        { GL_MODULATE, { T_, P_, K_ }, { SC, SC, SA }, 2, GL_REPLACE, { T_, P_, K_ }, { SA, SA, SA }, 0, {0}, {0} },
+        { C_ADD_SIGNED, { T_, P_, K_ }, { SC, SC, SA }, 1, GL_MODULATE, { T_, P_, K_ }, { SA, SA, SA }, 0, {0}, {0} },
+        { C_SUBTRACT, { T_, P_, K_ }, { SC, SC, SA }, 1, GL_REPLACE, { P_, P_, K_ }, { SA, SA, SA }, 0, {0}, {0} },
+        { C_INTERPOLATE, { T_, P_, K_ }, { SC, SC, SA }, 1, GL_REPLACE, { K_, P_, K_ }, { SA, SA, SA }, 0, {0}, {0} },
+        { C_INTERPOLATE, { T_, K_, P_ }, { SC, SC, MA }, 1, C_INTERPOLATE, { T_, P_, K_ }, { SA, SA, MA }, 0, {0}, {0} },
+        { GL_REPLACE, { K_, P_, K_ }, { SC, SC, SA }, 1, GL_MODULATE, { T_, K_, K_ }, { SA, SA, SA }, 0, {0}, {0} },
+        { GL_MODULATE, { T_, P_, K_ }, { MC, SA, SA }, 1, GL_ADD, { T_, P_, K_ }, { MA, SA, SA }, 0, {0}, {0} },
+        { C_ADD_SIGNED, { T_, K_, K_ }, { SC, SC, SA }, 2, GL_REPLACE, { T_, P_, K_ }, { SA, SA, SA }, 0, {0}, {0} },
+        { GL_MODULATE, { T_, P_, K_ }, { SC, SC, SA }, 1, GL_MODULATE, { T_, P_, K_ }, { SA, SA, SA },
+          C_INTERPOLATE, { V_, T_, V_ }, { SC, SC, SA } },
+        { GL_REPLACE, { P_, P_, K_ }, { SC, SC, SA }, 1, GL_REPLACE, { T_, P_, K_ }, { SA, SA, SA },
+          GL_ADD, { V_, T_, K_ }, { SC, MC, SA } },
+        { C_DOT3_RGB, { T_, P_, K_ }, { SC, SC, SA }, 1, GL_REPLACE, { T_, P_, K_ }, { SA, SA, SA }, 0, {0}, {0} },
+        { C_INTERPOLATE, { T_, P_, T_ }, { SC, SC, SC }, 1, GL_REPLACE, { T_, P_, K_ }, { SA, SA, SA }, 0, {0}, {0} },
+    };
+    static const GLfloat kc[4] = { 0.9f, 0.5f, 0.1f, 0.3f };
+    int i;
+
+    cb_background();
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_ct);
+    glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, kc);
+    for (i = 0; i < (int)(sizeof cs / sizeof cs[0]); i++) {
+        const struct cbcase *c = &cs[i];
+        float x = 10.0f + (i % 4) * 157.0f, y = 10.0f + (i / 4) * 157.0f;
+        if (p_active)
+            p_active(GL_TEXTURE0_ARB);
+        cb_env(c->mrgb, c->srgb, c->orgb, c->scale, c->ma, c->sa, c->oa);
+        if (c->m1 && p_active) {
+            p_active(GL_TEXTURE1_ARB);
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, g_c2);
+            cb_env(c->m1, c->s1, c->o1, 1, GL_REPLACE, (const GLenum[]){ V_, V_, V_ },
+                   (const GLenum[]){ SA, SA, SA });
+        }
+        cb_quad(x, y, x + 147, y + 147, 0, 1, 0xC00040FFu, 0x40FFC020u);
+        if (c->m1 && p_active) {
+            glDisable(GL_TEXTURE_2D);
+            p_active(GL_TEXTURE0_ARB);
+        }
+    }
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_BLEND);
+    ft_frame(230);
+}
+
+static void cb_border(void)
+{
+    static const GLfloat bc[4] = { 1.0f, 0.2f, 0.2f, 0.8f }, bc2[4] = { 0.1f, 0.9f, 0.3f, 1.0f };
+    cb_background();
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_ct);
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, bc);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, C_CLAMP_TO_BORDER);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, C_CLAMP_TO_BORDER);
+    cb_quad(10, 10, 210, 210, -0.5f, 1.5f, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    cb_quad(220, 10, 420, 210, -0.5f, 1.5f, 0xFFFFFFFFu, 0xFF80FF80u);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    cb_quad(430, 10, 630, 210, -0.5f, 1.5f, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, C_CLAMP_TO_BORDER);
+    glBindTexture(GL_TEXTURE_2D, g_c2);
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, bc);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, C_CLAMP_TO_BORDER);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, C_CLAMP_TO_BORDER);
+    cb_quad(10, 230, 210, 430, -0.5f, 1.5f, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    if (p_active) {
+        /* dwie jednostki z ramką tego samego koloru, potem różnych (swrast) */
+        glBindTexture(GL_TEXTURE_2D, g_ct);
+        p_active(GL_TEXTURE1_ARB);
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, g_c2);
+        cb_quad(220, 230, 420, 430, -0.25f, 1.25f, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, bc2);
+        cb_quad(430, 230, 630, 430, -0.25f, 1.25f, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, bc);
+        glDisable(GL_TEXTURE_2D);
+        p_active(GL_TEXTURE0_ARB);
+    }
+    glBindTexture(GL_TEXTURE_2D, g_ct);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glBindTexture(GL_TEXTURE_2D, g_c2);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_BLEND);
+    ft_frame(231);
+}
+
+/* Paleta: n wpisów formatu fmt (składowe GLubyte), wartości z funkcji indeksu. */
+static void cb_palette(PFN_COLORTABLE ct, GLenum target, GLenum fmt, int comps, int rev)
+{
+    static BYTE p[256 * 4];
+    int i, k;
+    for (i = 0; i < 256; i++) {
+        int j = rev ? 255 - i : i;
+        BYTE v[4];
+        v[0] = (BYTE)j; v[1] = (BYTE)(255 - j); v[2] = (BYTE)((j * 5) & 255);
+        v[3] = (BYTE)j;
+        if (fmt == GL_RGBA && comps == 4 && rev == 2)
+            v[3] = (j & 7) ? 255 : 0;                   /* alfa tylko 0 i 255: 1555 */
+        for (k = 0; k < comps; k++)
+            p[i * comps + k] = v[k];
+    }
+    ct(target, fmt, 256, fmt, GL_UNSIGNED_BYTE, p);
+}
+
+static void cb_paletted(void)
+{
+    PFN_COLORTABLE ct = (PFN_COLORTABLE)(void (*)(void))wglGetProcAddress("glColorTableEXT");
+    static BYTE idx[64 * 64];
+    GLuint tx[5];
+    int x, y, i;
+
+    if (!ct) {
+        out("glColorTableEXT: brak\r\n");
+        return;
+    }
+    for (y = 0; y < 64; y++)
+        for (x = 0; x < 64; x++)
+            idx[y * 64 + x] = (BYTE)((x * 4) ^ (y * 2));
+    glGenTextures(5, tx);
+    for (i = 0; i < 5; i++) {
+        glBindTexture(GL_TEXTURE_2D, tx[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, C_COLOR_INDEX8, 64, 64, 0, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, idx);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, i == 1 ? GL_NEAREST : GL_LINEAR);
+    }
+    glBindTexture(GL_TEXTURE_2D, tx[0]); cb_palette(ct, GL_TEXTURE_2D, GL_RGBA, 4, 2);
+    glBindTexture(GL_TEXTURE_2D, tx[1]); cb_palette(ct, GL_TEXTURE_2D, GL_RGB, 3, 0);
+    glBindTexture(GL_TEXTURE_2D, tx[2]); cb_palette(ct, GL_TEXTURE_2D, GL_LUMINANCE, 1, 0);
+    glBindTexture(GL_TEXTURE_2D, tx[3]); cb_palette(ct, GL_TEXTURE_2D, GL_ALPHA, 1, 0);
+    glBindTexture(GL_TEXTURE_2D, tx[4]); cb_palette(ct, GL_TEXTURE_2D, GL_RGBA, 4, 0);
+    cb_palette(ct, C_SHARED_PALETTE, GL_RGBA, 4, 1);
+    cb_background();
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, tx[0]);                /* alfa 0/255 i test alfa */
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    cb_quad(10, 10, 210, 210, 0, 1, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    glDisable(GL_ALPHA_TEST);
+    glBindTexture(GL_TEXTURE_2D, tx[1]);                /* RGB */
+    cb_quad(220, 10, 420, 210, 0, 2, 0xFFFFFFFFu, 0xFF8080FFu);
+    glBindTexture(GL_TEXTURE_2D, tx[2]);                /* L */
+    cb_quad(430, 10, 630, 210, 0, 1, 0xFF20C0FFu, 0xFFFFFFFFu);
+    glBindTexture(GL_TEXTURE_2D, tx[3]);                /* A */
+    cb_quad(10, 230, 210, 430, 0, 1, 0xFF00FFFFu, 0xFFFF00FFu);
+    glBindTexture(GL_TEXTURE_2D, tx[4]);                /* RGBA z alfą 0-255 */
+    cb_quad(220, 230, 420, 430, 0, 1, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    glEnable(C_SHARED_PALETTE);                         /* ta sama tekstura, paleta wspólna */
+    cb_quad(430, 230, 630, 330, 0, 1, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    glDisable(C_SHARED_PALETTE);
+    glBindTexture(GL_TEXTURE_2D, tx[1]);                /* zmiana palety po użyciu */
+    cb_palette(ct, GL_TEXTURE_2D, GL_RGB, 3, 1);
+    cb_quad(430, 340, 630, 470, 0, 2, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_BLEND);
+    ft_frame(232);
+    glDeleteTextures(5, tx);
+}
+
+static int run_comb(void)
+{
+    set_2d();
+    cb_tex();
+    cb_combine();
+    cb_border();
+    cb_paletted();
+    CHECK(21, glGetError() == GL_NO_ERROR);
+    return 0;
+}
+
 static int run_mip(void)
 {
     static const WORD sz[][2] = {
@@ -1755,6 +2044,8 @@ void WinMainCRTStartup(void)
                 g_dlight = 1;
             else if (*a == 'x')
                 g_feat = g_stencil = 1;
+            else if (*a == 'c')
+                g_comb = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }
@@ -1763,7 +2054,7 @@ void WinMainCRTStartup(void)
     out("GLBENCH, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     build_geometry();
-    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : run_all(mult)) < 0) {
+    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : run_all(mult)) < 0) {
         out("BLAD w kroku %d, GetLastError %lu, glGetError %04x\r\n", g_step, GetLastError(),
             g_rc ? glGetError() : 0);
         code = g_step ? g_step : 1;

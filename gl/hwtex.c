@@ -12,6 +12,10 @@
  * najdawniej użyte (z wyjątkiem tych w jednostkach). Przed zapisem do poziomu albo zwolnieniem
  * pamięci, którą układ może jeszcze czytać, lista idzie do układu i CPU czeka na koniec pracy.
  *
+ * Tekstury z paletą (GL_EXT_shared_texture_palette, MESA_FORMAT_CI8) trafiają do karty już
+ * jako kolory: format według palety (565, 1555, 4444/8888, L8, A8L8), ponowne ładowanie po
+ * zmianie palety (UpdateTexturePalette) albo przełączeniu na paletę wspólną.
+ *
  * Jeden wątek rysujący naraz (jak w Quake 3); lista LRU nie ma blokady.
  *
  * Kod własny.
@@ -49,6 +53,9 @@ struct ttex {
     DWORD frame;
     DWORD black;                    /* bity poziomów (od first) z czarnym brzegiem (RGB = 0) */
     struct corners corners;
+    DWORD pal_gen;                  /* zmiany palety obiektu (UpdateTexturePalette) */
+    DWORD pal_key;                  /* paleta, z której jest zawartość karty (0: brak) */
+    gl_format ci_fmt;               /* format w karcie dla tekstury z paletą */
 };
 
 static struct {
@@ -57,6 +64,7 @@ static struct {
     DWORD bytes, peak;
     DWORD loads, load_bytes, evicts, oom, fails;
     int logged;
+    DWORD shared_gen;               /* zmiany palety wspólnej */
 } tx;
 
 static inline struct ttex *T_(struct gl_texture_object *obj)
@@ -137,6 +145,86 @@ static GLuint choose_format(GLcontext *ctx, GLint ifmt, GLenum format, GLenum ty
         return MESA_FORMAT_AL88;
     default:
         return _mesa_choose_tex_format(ctx, ifmt, format, type);
+    }
+}
+
+/* ------------------------------------------------------------- palety */
+
+static const struct gl_color_table *palette_of(GLcontext *ctx, struct gl_texture_object *obj)
+{
+    return ctx->Texture.SharedPalette ? &ctx->Texture.Palette : &obj->Palette;
+}
+
+/* Format karty dla palety: najmniejszy, który oddaje ją bez strat poza zaokrągleniem. */
+static gl_format palette_format(const struct gl_color_table *p)
+{
+    GLuint i;
+    int binary = 1, opaque = 1;
+
+    switch (p->_BaseFormat) {
+    case GL_ALPHA:
+    case GL_LUMINANCE_ALPHA:
+    case GL_INTENSITY:          return MESA_FORMAT_AL88;
+    case GL_LUMINANCE:          return MESA_FORMAT_L8;
+    case GL_RGB:                return MESA_FORMAT_RGB565;
+    default:
+        break;
+    }
+    for (i = 0; i < p->Size; i++) {
+        GLfloat a = p->TableF[i * 4 + 3];
+        if (a < 1.0f)
+            opaque = 0;
+        if (a > 0.0f && a < 1.0f)
+            binary = 0;
+    }
+    if (opaque)
+        return MESA_FORMAT_RGB565;
+    if (binary)
+        return MESA_FORMAT_ARGB1555;
+    return tgl_cfg.tex32 ? MESA_FORMAT_ARGB8888 : MESA_FORMAT_ARGB4444;
+}
+
+static inline GLuint pf(GLfloat f, GLuint max)
+{
+    return f <= 0.0f ? 0 : f >= 1.0f ? max : (GLuint)(f * max + 0.5f);
+}
+
+/* Teksele formatu fmt dla każdego wpisu palety (jak f_ci8 w Mesie: GL_ALPHA ma RGB = 0,
+ * GL_LUMINANCE i GL_RGB alfę 1). */
+static void palette_texels(const struct gl_color_table *p, gl_format fmt, GLuint *out)
+{
+    const GLfloat *t = p->TableF;
+    GLuint i;
+
+    for (i = 0; i < p->Size; i++) {
+        GLfloat r, g, b, a;
+        switch (p->_BaseFormat) {
+        case GL_ALPHA:              r = g = b = 0; a = t[i]; break;
+        case GL_LUMINANCE:          r = g = b = t[i]; a = 1; break;
+        case GL_LUMINANCE_ALPHA:    r = g = b = t[2 * i]; a = t[2 * i + 1]; break;
+        case GL_INTENSITY:          r = g = b = a = t[i]; break;
+        case GL_RGB:                r = t[3 * i]; g = t[3 * i + 1]; b = t[3 * i + 2]; a = 1; break;
+        default:                    r = t[4 * i]; g = t[4 * i + 1]; b = t[4 * i + 2]; a = t[4 * i + 3];
+        }
+        switch (fmt) {
+        case MESA_FORMAT_RGB565:
+            out[i] = pf(r, 31) << 11 | pf(g, 63) << 5 | pf(b, 31);
+            break;
+        case MESA_FORMAT_ARGB1555:
+            out[i] = (a >= 0.5f ? 0x8000u : 0) | pf(r, 31) << 10 | pf(g, 31) << 5 | pf(b, 31);
+            break;
+        case MESA_FORMAT_ARGB4444:
+            out[i] = pf(a, 15) << 12 | pf(r, 15) << 8 | pf(g, 15) << 4 | pf(b, 15);
+            break;
+        case MESA_FORMAT_L8:
+            out[i] = pf(r, 255);
+            break;
+        case MESA_FORMAT_AL88:
+            out[i] = pf(a, 255) << 8 | pf(r, 255);
+            break;
+        default:
+            out[i] = pf(a, 255) << 24 | pf(r, 255) << 16 | pf(g, 255) << 8 | pf(b, 255);
+        }
     }
 }
 
@@ -284,6 +372,38 @@ static int edges_black(const struct gl_texture_image *img, GLuint bpp)
     return 1;
 }
 
+/* Poziom z paletą: indeksy na teksele formatu t->ci_fmt. */
+static void tex_load_ci(struct ttex *t, int i, const struct gl_color_table *pal)
+{
+    struct gl_texture_image *img = t->base.Image[0][t->first + i];
+    GLuint bpp = _mesa_get_format_bytes(t->ci_fmt), mask = pal->Size - 1, x, y;
+    GLuint lut[256];
+    BYTE *dst = t->lev[i].mem;
+    LONG pitch = t->lev[i].pitch;
+
+    palette_texels(pal, t->ci_fmt, lut);
+    for (y = 0; y < img->Height; y++) {
+        const GLubyte *s = (const GLubyte *)img->Data + (size_t)y * img->RowStride;
+        BYTE *d = dst + y * pitch;
+        switch (bpp) {
+        case 1:
+            for (x = 0; x < img->Width; x++)
+                d[x] = (BYTE)lut[s[x] & mask];
+            break;
+        case 2:
+            for (x = 0; x < img->Width; x++)
+                ((WORD *)d)[x] = (WORD)lut[s[x] & mask];
+            break;
+        default:
+            for (x = 0; x < img->Width; x++)
+                ((DWORD *)d)[x] = lut[s[x] & mask];
+        }
+    }
+    t->black &= ~(1u << i);
+    tx.loads++;
+    tx.load_bytes += img->Width * bpp * img->Height;
+}
+
 static void tex_load(struct ttex *t, int i)
 {
     struct gl_texture_image *img = t->base.Image[0][t->first + i];
@@ -316,9 +436,9 @@ int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
 {
     struct ttex *t = T_(obj);
     struct gl_texture_image *img;
+    const struct gl_color_table *pal = NULL;
     DWORD code, mask;
     int tf, first, n, i, synced = 0;
-    (void)ctx;
 
     if (!tgl_cfg.tex || !obj || obj->Target != GL_TEXTURE_2D || !obj->_Complete)
         return 0;
@@ -327,7 +447,22 @@ int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
     if (!img || img->Border || !img->Data || img->Width > 2048 || img->Height > 2048
         || (img->Width & (img->Width - 1)) || (img->Height & (img->Height - 1)))
         return 0;
-    tf = mesa_to_tf(img->TexFormat, &code);
+    if (img->TexFormat == MESA_FORMAT_CI8) {
+        DWORD key;
+        pal = palette_of(ctx, obj);
+        if (!pal->Size || !pal->TableF || pal->Size > 256 || (pal->Size & (pal->Size - 1)))
+            return 0;
+        key = ctx->Texture.SharedPalette ? (tx.shared_gen | 0x80000000u) : (t->pal_gen & 0x7FFFFFFFu);
+        if (!key)
+            key = 0x40000000u;
+        if (t->pal_key != key) {
+            t->pal_key = key;
+            t->ci_fmt = palette_format(pal);
+            t->dirty = ~0u;
+        }
+        tf = mesa_to_tf(t->ci_fmt, &code);
+    } else
+        tf = mesa_to_tf(img->TexFormat, &code);
     if (tf < 0)
         return 0;
     n = obj->_MaxLevel - first + 1;
@@ -399,7 +534,10 @@ int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
             if (t->dirty & (1u << (first + i)))
             {
                 unsigned long long t0 = tgl_tsc();
-                tex_load(t, i);
+                if (pal)
+                    tex_load_ci(t, i, pal);
+                else
+                    tex_load(t, i);
                 TP_ADD(TP_TEXLOAD, t0);
             }
         __asm__ __volatile__("lock; addl $0, (%%esp)" ::: "memory");
@@ -625,6 +763,16 @@ static void tex_subimage2d(GLcontext *ctx, GLenum target, GLint level, GLint x, 
     mark(obj, level);
 }
 
+/* Zmiana palety obiektu albo wspólnej (obj == NULL): tekstury z paletą do ponownego ładowania. */
+static void tex_palette(GLcontext *ctx, struct gl_texture_object *obj)
+{
+    (void)ctx;
+    if (obj)
+        T_(obj)->pal_gen++;
+    else
+        tx.shared_gen++;
+}
+
 static void tex_gen_mipmap(GLcontext *ctx, GLenum target, struct gl_texture_object *obj)
 {
     if (obj == mirror_tex)
@@ -642,4 +790,5 @@ void hwtex_init_functions(struct dd_function_table *f)
     f->TexImage2D = tex_image2d;
     f->TexSubImage2D = tex_subimage2d;
     f->GenerateMipmap = tex_gen_mipmap;
+    f->UpdateTexturePalette = tex_palette;
 }

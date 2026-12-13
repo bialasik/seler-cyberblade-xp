@@ -94,6 +94,7 @@ void  tgl_hw_leave(void);
 DWORD tgl_hw_rd(DWORD reg);
 void  tgl_hw_wr(DWORD reg, DWORD v);
 int   tgl_hw_fb(DWORD *base, DWORD *size);  /* adres liniowy i rozmiar pamięci karty */
+unsigned long long tgl_cyc_ms(void);         /* cykle RDTSC na milisekundę (0: nieznane) */
 DWORD tgl_hw_cmd2d_extra(void);             /* bity 16 i 17 słowa komendy 2D (z G+0x5E) */
 
 /* hw.c: listy komend ICD w buforach AGP oryginału (G4, docs/07). Lista jest jedna na proces:

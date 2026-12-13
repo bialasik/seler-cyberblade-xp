@@ -1,0 +1,13 @@
+--- a/src/mesa/main/colortab.c	2026-12-14 00:11:35
++++ b/src/mesa/main/colortab.c	2026-12-14 00:11:35
+@@ -349,6 +349,10 @@
+             if (texobj) {
+                table = &texobj->Palette;
+                proxy = _mesa_is_proxy_texture(target);
++               /* tridgl: bez tego UpdateTexturePalette nie dostaje obiektu
++                * tekstury i sterownik nie wie o zmianie jej palety. */
++               if (!proxy)
++                  texObj = texobj;
+             }
+             else {
+                _mesa_error(ctx, GL_INVALID_ENUM, "glColorTable(target)");

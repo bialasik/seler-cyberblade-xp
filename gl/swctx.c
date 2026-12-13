@@ -102,6 +102,7 @@ static const char *const g_ext_order[] = {
     "GL_EXT_point_parameters",
     "GL_EXT_rescale_normal",
     "GL_EXT_shared_texture_palette",
+    "GL_EXT_paletted_texture",
     "GL_ARB_transpose_matrix",
     "GL_ARB_texture_border_clamp",
     "GL_ARB_texture_mirrored_repeat",
@@ -713,7 +714,7 @@ struct tgl_ctx *tgl_ctx_create(HDC hdc, const struct tgl_pf *pf)
         free(c);
         return NULL;
     }
-    TNL_CONTEXT(ctx)->Driver.RunPipeline = _tnl_run_pipeline;
+    TNL_CONTEXT(ctx)->Driver.RunPipeline = hwtri_run_pipeline;
     /* Mgła zawsze na wierzchołek (współczynnik z tnl), także przy GL_NICEST i w swrast:
      * układ ma mgłę z wierzchołka, a obie ścieżki dają wtedy ten sam obraz. */
     _tnl_allow_pixel_fog(ctx, GL_FALSE);

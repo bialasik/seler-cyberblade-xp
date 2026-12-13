@@ -214,6 +214,9 @@ Aktualny stan i otwarte tematy w skrócie: `docs/10-przekazanie.md`.
    `tools/tecra/q3/glfx.sh`): nożyczki (0x2C80/0x2C84), maska koloru (0x2C94, bity ARGB 8888),
    mgła na wierzchołek i kolor zwierciadlany, szablon 24+8, Clear Z24/szablonu czworokątem 3D;
    linie i punkty jako czworokąty w liście (20 000 linii 28 ms zamiast 314 ms). Quake 3 bez zmian.
+   Dalej przez układ: `GL_COMBINE` (bez DOT3 i interpolacji kolorem), `GL_CLAMP_TO_BORDER`
+   i tekstury z paletą (łatka Mesy 0002), licznik rysowania programowego w logu przy `log=1`
+   (`GLBENCH c`, `glfx.sh NAZWA "ini" c`).
 6. Toolchain wybrany: MinGW-w64 i686 dla 32-bitowego HAL-a (jak vmhal9x) i ICD (CRT
    `msvcrt-os`, bez `dllcrt2.o`), Open Watcom dopiero dla `.drv`/VxD. Nagłówki DDI (`ddrawi.h`, `d3dhal.h`) z Wine albo mingw-w64
    (sprawdzić licencję przy dołączaniu).
