@@ -354,3 +354,28 @@ z dowolnym argumentem.
   12 poziomów).
 
 Te punkty sprawdzi etap G4 obrazami z naszego ICD, a część drugim przemiataniem (pulpit 32 bit).
+
+## Odczyt całego MMIO i szukanie T&L (13.12.2026, `MMIOSCAN.EXE`, `work/results/tl/`)
+
+`MMIOSCAN` czyta BAR1 0x0000–0xFFFF dwa razy (50 ms odstępu), pod Win16Mutex, przy bezczynnym
+układzie, bez portów z efektami ubocznymi (lustro VGA 0x300–0x3FF, port danych 2D 0x2160–0x217F,
+port wierzchołka 0x2820–0x286F). Tylko odczyt.
+
+- Układ dekoduje wyłącznie 0x2100–0x2FFF. Cała reszta 0x0000–0xFFFF czyta się jako 0xFFFFFFFF,
+  także 0x2380–0x27FF (pewne).
+- Czytelne bloki: rejestry 2D 0x2100–0x21FF (lustrzane co 0x40/0x80), 0x2280–0x2284,
+  jednostka list 0x2300–0x236C, stan 0x2800, format i komenda 0x2818–0x281C, 0x2A00–0x2AAC,
+  0x2C00–0x2C04, 0x2F04–0x2F08 i 0x2F40–0x2F50.
+- Pozostałe rejestry 3D (0x2C08–0x2DFF, w tym 0x2D94, który ICD przed chwilą zapisał) czytają się
+  jako 0: rejestry stanu są tylko do zapisu (pewne). Odczytem nie da się więc znaleźć ukrytych
+  rejestrów w dziurach tego obszaru.
+- **0x2A00–0x2AAC (nowe, żaden sterownik tam nie pisze):** liczby zmiennoprzecinkowe i kolory
+  ostatniego wierzchołka: 0x2A00 = 319,5, 0x2A04 = 31,5, dalej 0,3125, 0,4375, 0,447, 0,385, 1,0,
+  kolor 0xFF7F7F7F. 0x2A40–0x2A78 to samo, 0x2A80–0x2AAC inny układ pól. Prawdopodobnie zatrzaski
+  gniazd wierzchołków układu (S0–S2) po ostatnim trójkącie, czyli wejście ustawiania trójkąta,
+  w przestrzeni ekranu (prawdopodobne).
+
+Wniosek dla T&L: nie ma czytelnego bloku na macierze, światła ani wierzchołki nieprzekształcone;
+jedyny nieznany blok trzyma wierzchołek już w pikselach ekranu. Ukrytych rejestrów tylko do zapisu
+w 0x2C00–0x2FFF to nie wyklucza; sprawdzenie wymagałoby zapisów próbnych do nieznanych rejestrów
+(ryzyko zawieszenia układu). Razem z analizą sterowników (`docs/03`): brak śladu sprzętowego T&L.
