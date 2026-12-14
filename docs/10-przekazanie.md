@@ -67,7 +67,7 @@ Narzędzia profilu w ICD (`TRIDGL.INI`): `log=1` (profil klatki przy zamknięciu
 | 1024×768 pełny ekran | 23,4 | z `sqclip=1` (bez: 22,7); sama praca CPU (`nokick`) 58,2 |
 | granica CPU (G0, tryb null) | 77,7 | gra + rdzeń Mesy bez rysowania |
 
-Granicą jest wypełnianie pikseli przez układ (jeden potok, 64-bitowa SDRAM): w 640×480 układ
+Granicą jest wypełnianie pikseli przez układ (z teksturą ok. 150 Mpix/s, `docs/09`, „Potoki pikseli”): w 640×480 układ
 pracuje ok. 21 ms na klatkę prawie bez przerwy, w 1024×768 ok. 44 ms. Przy wybuchach koszt
 rośnie przez światła dynamiczne (już obcinane, `sqclip`) i dym/krew (sprite'y SRC_ALPHA,
 geometria pokrywa się z teksturą). Szczegóły i budżet układu: `docs/09`.

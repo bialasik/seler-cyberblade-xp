@@ -755,3 +755,34 @@ Flipów 1379 na przebieg, przekroczeń limitów czekania 0, `GLBENCH z` 9 z 9 id
 ze wzorcem z `flip=1` i `lazyfinish=1` (okno, więc bez Flipa) i bez opcji. Czekanie na
 przyjęcie zmiany: 15 µs na klatkę w 1024×768, 414 µs w 640×480 (tam CPU szybciej dochodzi do
 następnej listy). W 640×480 granicą jest CPU, więc Flip nic nie zmienia.
+
+## Potoki pikseli: ile pikseli na takt (14.12.2026, `work/results/g5/glf_p.txt`)
+
+Wcześniejsza uwaga „jeden potok pikseli” (porównanie z TNT2) była błędna. `GLBENCH p`, okno
+640×480×16, koszt warstwy na całe okno = (czas klatki − `pusty`) / 8:
+
+| Test | µs na warstwę | Mpix/s |
+| --- | ---: | ---: |
+| `kolor` (bez tekstury, bez Z) | 1185 | 259 |
+| `z` (bez tekstury, zapis i test Z, wszystkie przechodzą) | 962 | 319 |
+| `near1` / `lin1` (jedna tekstura 256×256, 1 teksel na piksel) | 2029 | 151 |
+| `lin4mip` (jedna tekstura, pomniejszenie, poziom 64×64) | 1412 | 218 |
+| `lm` (dwie tekstury, bez Z) | 3343 | 92 |
+
+- Bez tekstury układ rysuje 259–319 Mpix/s. Zegar rdzenia wynosi według broszur najwyżej
+  166 MHz (w Tecrze niezmierzony), więc układ robi co najmniej dwa piksele na takt: ma co
+  najmniej dwa potoki (pewne przy zegarze ≤ 166 MHz). Zgadza się z publicznymi danymi
+  (`docs/01`: 2 potoki, 332 Mpix/s).
+- Test `z` zapisuje kolor oraz czyta i zapisuje Z, czyli ok. 6 B na piksel: 319 Mpix/s to
+  ok. 1,9 GB/s. To więcej niż szyna 64-bitowa SDR przy 100–133 MHz (0,8–1,06 GB/s), więc
+  szyna jest prawdopodobnie 128-bitowa albo układ ma pamięć podręczną Z (do sprawdzenia;
+  zegarów nie zmieniamy ani nie mierzymy zapisem).
+- Z teksturą przepustowość spada do ok. połowy (151 Mpix/s przy 256×256, 218 przy 64×64),
+  z dwiema teksturami do ok. 92 Mpix/s. Granicą w Quake 3 jest więc teksturowanie
+  (pobieranie tekseli i pamięć podręczna tekstur), nie liczba potoków (prawdopodobne).
+- Porównanie z TNT2 (`work/outnv208/`, sterownik 2.08): TNT2 też ma dwa potoki i szynę
+  128-bitową, ale teksturuje bez spadku do połowy (według publicznych danych ok. 300
+  Mtex/s przy jednej teksturze). Różnica w 1024×768 to tempo teksturowania układu, a nie
+  coś, co sterownik TNT2 robi inaczej: domyślnie też kopiuje obraz na ekran
+  (`EnableBufferFlipping` = 0), nie czeka na odświeżenie (`EnableVBlankWait` = 0), ma bufor
+  komend 256 KB z uruchomieniem od ok. 9,5 KB, tekstury także w AGP.
