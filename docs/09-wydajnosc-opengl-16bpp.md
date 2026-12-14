@@ -722,3 +722,36 @@ mały.
 
 Odrzucone przy okazji: przedłużanie listy od razu o całe duże żądanie (zamiast o `listkb`)
 bez zmiany (48,8 fps), wycofane.
+
+## 1024×768: Flip zamiast kopii na ekran (14.12.2026)
+
+Pomiar diagnostyczny (tymczasowy przełącznik, usunięty): Quake 3 `demo001` 1024×768×16 w
+pełnym ekranie bez kopii na ekran (obraz stoi, liczy się tylko praca):
+
+| | z kopią | bez kopii |
+| --- | ---: | ---: |
+| `lazyfinish=0` | 23,4 | 23,7 |
+| `lazyfinish=1` | 23,6 | 27,2 |
+
+Bez `lazyfinish` kopia mieści się w przerwie po SwapBuffers, w której układ i tak czeka. Z
+`lazyfinish` układ pracuje bez przerw, a kopia 1024×768×16 (1,5 MB odczytu i 1,5 MB zapisu
+silnikiem 2D) kosztuje go ok. 5,6 ms na klatkę (ok. 280 MB/s w każdą stronę, prawdopodobne).
+W 640×480 Flip z 13.12 nic nie dał, bo wtedy (bez `lazyfinish`) kopia też szła w przerwie.
+
+Flip z `git stash` przeniesiony na obecny kod jako opcja `flip=1` (domyślnie 0, opis w
+`docs/07`). Zmiana względem wersji z 13.12: zapis 0x216C kończy listę klatki (bez
+przedłużania), a znacznik czekania na przyjęcie zmiany (0x2120 bit 2) ustawia się przy
+faktycznym uruchomieniu tej listy, także z wątku `lazyfinish`. Następna klatka idzie w nowej
+liście, uruchamianej dopiero po przyjęciu zmiany, więc nigdy nie rysuje do bufora jeszcze
+na ekranie. Przy `lazyfinish` zamknięta lista ogranicza też wyprzedzenie do jednej klatki.
+
+| Quake 3 `demo001`, 16 bpp | domyślnie | `lazyfinish=1` | `flip=1` | `flip=1`, `lazyfinish=1` |
+| --- | ---: | ---: | ---: | ---: |
+| 1024×768 pełny ekran | 23,4 | 23,6 | 23,8 | 27,3 |
+| 640×480 pełny ekran | 48,9 | 57,0 | — | 57,0 |
+| 640×480 okno (Flip się nie włącza) | 46,2 | 54,0 | — | 53,8 |
+
+Flipów 1379 na przebieg, przekroczeń limitów czekania 0, `GLBENCH z` 9 z 9 identycznych
+ze wzorcem z `flip=1` i `lazyfinish=1` (okno, więc bez Flipa) i bez opcji. Czekanie na
+przyjęcie zmiany: 15 µs na klatkę w 1024×768, 414 µs w 640×480 (tam CPU szybciej dochodzi do
+następnej listy). W 640×480 granicą jest CPU, więc Flip nic nie zmienia.

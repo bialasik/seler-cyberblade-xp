@@ -199,6 +199,7 @@ void tgl_hw_leave(void)
 
 struct tgl_list tgl_list;
 DWORD tgl_list_epoch, tgl_done_epoch;
+volatile int tgl_flip_wait;
 struct tgl_prof tgl_prof;
 
 static struct {
@@ -209,6 +210,9 @@ static struct {
     DWORD gen;
     int cur;
     int busy[LIST_SEGS];            /* uruchomiony, koniec niepotwierdzony */
+    int cut;                        /* lista zamknięta (Flip): bez przedłużania, następny zapis
+                                     * dopiero po jej uruchomieniu */
+    int flip_in;                    /* w zapisywanej liście jest zapis 0x216C */
     DWORD kicks, timeouts;
 } ls;
 
@@ -252,6 +256,14 @@ static int list_idle(DWORD ms)
     /* Skończone są listy już uruchomione, nie ta, którą właśnie zapisujemy: list_flush
      * czeka tu przed jej uruchomieniem, a jej tekstury są już oznaczone. */
     tgl_done_epoch = tgl_list_epoch;
+    /* Zapis 0x216C z listy wykonany; bufor schodzący z ekranu wolny dopiero po przyjęciu
+     * zmiany (bez synchronizacji pionowej ok. 0,1 ms, docs/06). */
+    if (tgl_flip_wait) {
+        unsigned long long t1 = tgl_tsc();
+        hw_wait(TRIDICD_R_STATUS, 4u, 4u, 50);
+        tgl_flip_wait = 0;
+        TP_ADD(TP_FLIPWAIT, t1);
+    }
     return 0;
 }
 
@@ -300,6 +312,7 @@ static void seg_begin(void)
     tgl_list.fresh = 1;
     tgl_list.owner = NULL;
     tgl_list.serial++;
+    ls.cut = 0;
 }
 
 /* Diagnostyka: prędkość zapisu procesora do bufora list AGP (drugi odcinek, jeszcze nie
@@ -470,6 +483,8 @@ static int list_flush(void)
         tgl_prof.kick_idle++;
         tgl_list.p = base;
         tgl_list.end = base + (DWORD)tgl_cfg.listkb * 256u;
+        ls.cut = 0;
+        ls.flip_in = 0;
         tgl_list.fresh = 1;
         tgl_list.owner = NULL;
         tgl_list_epoch++;
@@ -518,12 +533,18 @@ static int list_flush(void)
     tgl_hw_leave();
     ls.kicks++;
     tgl_list_epoch++;
+    if (ls.flip_in) {
+        tgl_flip_wait = 1;                  /* następna lista dopiero po przyjęciu zmiany */
+        ls.flip_in = 0;
+    }
     ls.busy[ls.cur] = 1;
     ls.cur = (ls.cur + 1) % ls.n;
     seg_begin();
     return TGL_HW_OK;
 drop:
     /* Lista przepada (układ niedostępny): zaczynamy ją od nowa w tym samym odcinku. */
+    ls.flip_in = 0;
+    ls.cut = 0;
     tgl_list.p = base;
     tgl_list.fresh = 1;
     tgl_list.owner = NULL;
@@ -595,7 +616,7 @@ void tgl_prof_log(void)
 {
     static const char *const name[TP_N] = {
         "swap", "present", "preswait", "clear", "fill", "flush", "kickwait", "xferwait", "enter",
-        "segwait", "sync", "update", "texload", "finish", "frontend"
+        "segwait", "sync", "update", "texload", "finish", "frontend", "flipwait"
     };
     DWORD f = tgl_prof.frames > 1 ? tgl_prof.frames - 1 : 0, i;
     unsigned long long per = hw.cyc_ms ? hw.cyc_ms / 1000 : 0;
@@ -652,7 +673,7 @@ int tgl_list_room(DWORD words)
     tgl_list_take();
     if (tgl_list.p + words <= tgl_list.end)
         return TGL_HW_OK;
-    if (tgl_cfg.lazy && tgl_list.ok && tgl_list.end < tgl_list.cap && !engine_idle()) {
+    if (tgl_cfg.lazy && tgl_list.ok && !ls.cut && tgl_list.end < tgl_list.cap && !engine_idle()) {
         DWORD step = (DWORD)tgl_cfg.listkb * 256u;
         tgl_list.end = (DWORD)(tgl_list.cap - tgl_list.end) > step ? tgl_list.end + step
                                                                    : tgl_list.cap;
@@ -661,6 +682,13 @@ int tgl_list_room(DWORD words)
             return TGL_HW_OK;
     }
     return tgl_list_flush();
+}
+
+void tgl_list_cut_flip(void)
+{
+    ls.flip_in = 1;
+    ls.cut = 1;
+    tgl_list.end = tgl_list.p;
 }
 
 int tgl_list_kick_idle(void)
@@ -760,6 +788,72 @@ static void kq_stop(void)
     kq_thr = kq_ev = NULL;
     kq_quit = 0;
 
+}
+
+/* CRTC: lustro portów VGA w MMIO, gdy G+0x62 bit 26 (jak w HAL-u), inaczej porty.
+ * Para indeks/dane pod Win16Mutex, jak GDI i HAL. */
+static BYTE crtc_rd(BYTE idx)
+{
+    BYTE v;
+
+    if (*(volatile DWORD *)(hw.g + 0x62) & 0x04000000u) {
+        *(volatile BYTE *)(hw.mmio + 0x3D4) = idx;
+        return *(volatile BYTE *)(hw.mmio + 0x3D5);
+    }
+    __asm__ __volatile__("outb %0, %1" : : "a"(idx), "Nd"((WORD)0x3D4));
+    __asm__ __volatile__("inb %1, %0" : "=a"(v) : "Nd"((WORD)0x3D5));
+    return v;
+}
+
+static void crtc_wr(BYTE idx, BYTE v)
+{
+    if (*(volatile DWORD *)(hw.g + 0x62) & 0x04000000u) {
+        *(volatile BYTE *)(hw.mmio + 0x3D4) = idx;
+        *(volatile BYTE *)(hw.mmio + 0x3D5) = v;
+        return;
+    }
+    __asm__ __volatile__("outb %0, %1" : : "a"(idx), "Nd"((WORD)0x3D4));
+    __asm__ __volatile__("outb %0, %1" : : "a"(v), "Nd"((WORD)0x3D5));
+}
+
+/* NOVSYNC (CR51 bit 2, docs/06): nowy początek obrazu od razu, nie przy odświeżeniu.
+ * Kopia na ekran też nie czeka na odświeżenie, więc obraz zachowuje się tak samo. */
+static int cr51_saved = -1;
+
+int tgl_hw_novsync(int on)
+{
+    BYTE cr;
+
+    if (!hw.mmio || !hw.g || tgl_hw_enter() != TGL_HW_OK)
+        return 0;
+    cr = crtc_rd(0x51);
+    if (on) {
+        if (cr51_saved < 0)
+            cr51_saved = cr;
+        if (!(cr & 4))
+            crtc_wr(0x51, (BYTE)(cr | 4));
+    } else if (cr51_saved >= 0) {
+        if (cr != (BYTE)cr51_saved)
+            crtc_wr(0x51, (BYTE)cr51_saved);
+        cr51_saved = -1;
+    }
+    tgl_hw_leave();
+    return 1;
+}
+
+/* Początek obrazu przez MMIO (wartość jak w Flipie HAL-a: offset | bity 25 i 26) i czekanie
+ * na przyjęcie. Wołający zapewnia, że listy ICD się skończyły. */
+int tgl_hw_set_start(DWORD off)
+{
+    int r;
+
+    if (!hw.mmio || tgl_hw_enter() != TGL_HW_OK)
+        return 0;
+    tgl_hw_wr(0x216C, (off & 0x01FFFFFCu) | 0x06000000u);
+    r = hw_wait(TRIDICD_R_STATUS, 4u, 4u, 50) == 0;
+    tgl_hw_leave();
+    tgl_flip_wait = 0;
+    return r;
 }
 
 DWORD tgl_hw_cmd2d_extra(void)

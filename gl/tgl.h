@@ -53,6 +53,7 @@ struct tgl_cfg {
     int lazyfinish; /* glFlush, glFinish i kopia na ekran bez czekania na układ, ICD najwyżej
                      * klatkę przed układem, zaległą listę uruchamia wątek, gdy układ stanie
                      * (odstępstwo od specyfikacji glFinish, domyślnie 0) */
+    int flip;       /* 1 = SwapBuffers w pełnym ekranie przez zmianę początku obrazu (G5) */
     int sqclip;     /* 1 = obcinanie trójkątów do kwadratu tekstury z czarnym brzegiem przy
                      * mieszaniu, w którym czerń nic nie zmienia (światła dynamiczne, docs/09) */
 };
@@ -82,6 +83,7 @@ void tgl_forget_window(HWND hwnd);
 void  tgl_surf_init(void);                  /* DllMain */
 int   tgl_dd_acquire(void);
 void  tgl_dd_release(void);
+void  tgl_surf_flip_off(void);              /* koniec procesu: ekran z powrotem na pulpit */
 
 /* hw.c: dostęp do układu przez blok TRIDICD naszego HAL-a (hal/tridicd.h) */
 #define TGL_HW_OK       0
@@ -99,6 +101,11 @@ void  tgl_hw_wr(DWORD reg, DWORD v);
 int   tgl_hw_fb(DWORD *base, DWORD *size);  /* adres liniowy i rozmiar pamięci karty */
 unsigned long long tgl_cyc_ms(void);         /* cykle RDTSC na milisekundę (0: nieznane) */
 DWORD tgl_hw_cmd2d_extra(void);             /* bity 16 i 17 słowa komendy 2D (z G+0x5E) */
+/* Flip w pełnym ekranie (G5, surf.c). tgl_flip_wait: zapis 0x216C z listy uruchomiony, przed
+ * następną listą tgl_list_idle czeka na 0x2120 bit 2 (zmiana przyjęta). */
+extern volatile int tgl_flip_wait;
+int   tgl_hw_novsync(int on);               /* CR51 bit 2: 1 włącza (zapamiętuje stan), 0 przywraca */
+int   tgl_hw_set_start(DWORD off);          /* początek obrazu przez MMIO i czekanie na przyjęcie */
 
 /* hw.c: listy komend ICD w buforach AGP oryginału (G4, docs/07). Lista jest jedna na proces:
  * tgl_list.p to miejsce następnego słowa, tgl_list.end granica (z zapasem). Kto zaczyna
@@ -125,7 +132,8 @@ void  tgl_list_after_clear(void);
 int   tgl_list_flush(void);                 /* uruchamia zapisaną część; TGL_HW_* */
 int   tgl_list_idle(DWORD ms);              /* czeka na koniec list, 2D i kolejki; 0 = bezczynny */
 int   tgl_list_room(DWORD words);           /* miejsce na words słów, w razie potrzeby flush */
-int   tgl_list_kick_idle(void);             /* uruchamia zapisaną część tylko w bezczynny układ */
+int   tgl_list_kick_idle(void);
+void  tgl_list_cut_flip(void);              /* w liście jest zapis 0x216C: koniec listy */             /* uruchamia zapisaną część tylko w bezczynny układ */
 /* lazyfinish: po SwapBuffers lista przechodzi do wątku, który uruchomi ją, gdy układ stanie.
  * Każde wejście do kodu, który czyta albo pisze tgl_list, zabiera ją najpierw z powrotem. */
 extern volatile LONG tgl_kq;                /* 0 lista u wątku gry, 1 u wątku uruchamiającego, 2 uruchamia */
@@ -162,6 +170,7 @@ enum {
     TP_TEXLOAD,     /* kopia poziomów tekstur do pamięci karty */
     TP_FINISH,      /* czekanie na bezczynność po opróżnieniu w glFinish */
     TP_GAP,         /* od końca SwapBuffers do pierwszego Clear albo trójkąta (front-end gry) */
+    TP_FLIPWAIT,    /* czekanie na przyjęcie nowego początku obrazu (Flip) */
     TP_N
 };
 struct tgl_prof {

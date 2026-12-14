@@ -164,13 +164,16 @@ struct tgl_vrb {
     int cpp;
     int sysmem;                     /* powierzchnia w pamięci systemowej */
     int hwok;                       /* hwoff sprawdzony: układ może tu rysować (G4) */
-    DWORD hwoff;                    /* przesunięcie w pamięci karty w bajtach */
+    DWORD hwoff;                    /* przesunięcie celu rysowania w pamięci karty w bajtach */
+    DWORD surf_off;                 /* przesunięcie samej powierzchni (różne od hwoff przy Flipie) */
 };
 
 static inline struct tgl_vrb *vrb(struct gl_renderbuffer *rb)
 {
     return (struct tgl_vrb *)rb;
 }
+
+static void flip_leave(struct tgl_vrb *v, const char *why);
 
 static inline BYTE *row(struct tgl_vrb *v, GLint y)
 {
@@ -526,6 +529,7 @@ static GLboolean vrb_storage(GLcontext *ctx, struct gl_renderbuffer *rb, GLenum 
     HRESULT r;
     (void)ctx; (void)ifmt;
 
+    flip_leave(v, "zmiana rozmiaru");
     surf_free(v);
     if (!w)
         w = 1;
@@ -595,6 +599,7 @@ static void hw_locate(struct tgl_vrb *v)
         return;
     wsprintfA(what, "bufor %d", v->kind);
     v->hwok = vid_offset(v->surf, v->mem, &v->hwoff, what);
+    v->surf_off = v->hwoff;
 }
 
 int tgl_vrb_hw(struct gl_renderbuffer *rb, DWORD *off, DWORD *pitch)
@@ -623,6 +628,8 @@ int tgl_vrb_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD v
 
     if (!tgl_vrb_is(rb) || !v->surf || w <= 0 || h <= 0)
         return 0;
+    if (v->surf_off != v->hwoff)
+        return 0;                           /* Flip: rysujemy do pamięci ekranu, nie do v->surf */
     ZeroMemory(&fx, sizeof fx);
     fx.dwSize = sizeof fx;
     if (v->kind == TGL_VRB_Z16 || v->kind == TGL_VRB_Z24S8) {
@@ -649,6 +656,7 @@ int tgl_vrb_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD v
 
 static void vrb_delete(struct gl_renderbuffer *rb)
 {
+    flip_leave(vrb(rb), "usunięcie bufora");
     surf_free(vrb(rb));
     free(rb);
     tgl_dd_release();
@@ -754,6 +762,7 @@ int tgl_vrb_validate(struct gl_renderbuffer *rb)
     if (IDirectDrawSurface7_IsLost(v->surf) != DDERR_SURFACELOST)
         return 0;
     tgl_log("surf: bufor %d utracony, odtwarzam", v->kind);
+    flip_leave(v, "utrata powierzchni");
     tgl_surf_lost_gen++;
     v->mem = NULL;
     if (IDirectDrawSurface7_Restore(v->surf) != DD_OK || !surf_addr(v))
@@ -822,6 +831,139 @@ static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG 
     return 1;
 }
 
+/*
+ * Flip w pełnym ekranie (G5, docs/09). Gdy okno zajmuje cały ekran, jest na pierwszym planie
+ * i nic go nie zasłania, SwapBuffers nie kopiuje obrazu: na końcu listy klatki idzie zapis
+ * początku obrazu (0x216C) na bufor, do którego rysowaliśmy, a następna klatka rysuje do
+ * drugiego. Dwa bufory: A = pamięć ekranu (powierzchnia główna), B = powierzchnia bufora
+ * tylnego. Renderbuffer zostaje ten sam, zmienia się tylko jego cel (hwoff, mem); hwtri
+ * czyta cel przy każdym przeliczeniu stanu (swap woła hwtri_update po present).
+ *
+ * Przed rysowaniem do bufora, który schodzi z ekranu, tgl_list_idle czeka na przyjęcie
+ * zmiany (0x2120 bit 2). Działa przy NOVSYNC (CR51 bit 2), więc obraz zachowuje się jak
+ * przy kopii bez synchronizacji pionowej. Przy wyjściu z trybu (okno już nie na cały
+ * ekran, zmiana rozmiaru, utrata powierzchni, usunięcie bufora, koniec procesu) ekran
+ * wraca na A, a CR51 do stanu sprzed Flipa.
+ */
+static struct {
+    struct tgl_vrb *v;              /* bufor w trybie Flip, NULL: kopia */
+    int shown;                      /* 1: na ekranie B, rysujemy do A */
+    DWORD a_off, b_off;
+    BYTE *a_mem, *b_mem;
+    DWORD flips;
+} fl;
+
+static void flip_target(int to_a)
+{
+    fl.v->hwoff = to_a ? fl.a_off : fl.b_off;
+    fl.v->mem = to_a ? fl.a_mem : fl.b_mem;
+}
+
+/* Wyjście z trybu Flip dla bufora v (NULL: dla każdego): ekran wraca na A, cel na B. */
+static void flip_leave(struct tgl_vrb *v, const char *why)
+{
+    int shown;
+
+    if (!fl.v || (v && fl.v != v))
+        return;
+    shown = fl.shown;
+    if (tgl_list.ok) {
+        tgl_list_flush();
+        tgl_list_idle(1000);
+    }
+    if (shown)
+        tgl_hw_set_start(fl.a_off);
+    tgl_flip_wait = 0;
+    tgl_hw_novsync(0);
+    flip_target(0);
+    tgl_log("surf: Flip wyłączony (%s), Flipów %lu, na ekranie był %s", why, fl.flips,
+            shown ? "B" : "A");
+    fl.v = NULL;
+    fl.shown = 0;
+    fl.flips = 0;
+}
+
+void tgl_surf_flip_off(void)
+{
+    flip_leave(NULL, "koniec procesu");
+}
+
+static int full_clip(LPDIRECTDRAWCLIPPER c, LONG w, LONG h)
+{
+    struct { RGNDATAHEADER h; RECT r[4]; } rd;
+    DWORD size = sizeof rd;
+    RECT win;
+
+    SetRect(&win, 0, 0, w, h);
+    if (IDirectDrawClipper_GetClipList(c, &win, (LPRGNDATA)&rd, &size) != DD_OK
+        || rd.h.iType != RDH_RECTANGLES || rd.h.nCount != 1)
+        return 0;
+    return rd.r[0].left <= 0 && rd.r[0].top <= 0 && rd.r[0].right >= w && rd.r[0].bottom >= h;
+}
+
+/* 1: obraz pokazany Flipem (albo już na ekranie przy wyjściu z trybu), 0: trzeba kopii. */
+static int present_flip(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, HWND hwnd, POINT p, LONG w,
+                        LONG h)
+{
+    LPDDRAWI_DDRAWSURFACE_GBL pg;
+    DWORD fb, fbsize, poff = 0, *q;
+    int ok;
+
+    ok = tgl_cfg.flip && tgl_list.ok && v->hwok && v->kind == TGL_VRB_RGB565
+        && g.ppf.dwRGBBitCount == 16 && tgl_hw_fb(&fb, &fbsize)
+        && p.x == 0 && p.y == 0 && w == GetSystemMetrics(SM_CXSCREEN)
+        && h == GetSystemMetrics(SM_CYSCREEN)
+        && (LONG)v->base.Width == w && (LONG)v->base.Height == h
+        && GetForegroundWindow() == GetAncestor(hwnd, GA_ROOT);
+    if (ok) {
+        pg = ((LPDDRAWI_DDRAWSURFACE_INT)g.primary)->lpLcl->lpGbl;
+        poff = (DWORD)pg->fpVidMem - fb;
+        ok = poff < fbsize && !(poff & 15) && pg->lPitch == v->pitch
+            && poff + (DWORD)pg->lPitch * (DWORD)h <= fbsize
+            && (!fl.v || (fl.v == v && fl.a_off == poff)) && full_clip(c, w, h);
+    }
+    if (!ok) {
+        if (fl.v == v) {
+            int shown = fl.shown;
+            flip_leave(v, "okno nie na cały ekran");
+            RedrawWindow(NULL, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+            return shown;                   /* ostatnia klatka narysowana do A, już na ekranie */
+        }
+        if (fl.v)
+            flip_leave(NULL, "inny bufor");
+        return 0;
+    }
+    if (!fl.v) {
+        fl.v = v;
+        fl.b_off = v->hwoff;
+        fl.b_mem = v->mem;
+        fl.a_off = poff;
+        fl.a_mem = (BYTE *)pg->fpVidMem;
+        fl.shown = 0;
+        fl.flips = 0;
+        tgl_hw_novsync(1);
+        tgl_log("surf: Flip włączony: A %06lx, B %06lx, pitch %ld, %ldx%ld", fl.a_off, fl.b_off,
+                (long)v->pitch, (long)w, (long)h);
+    }
+    if (tgl_list_room(2) != TGL_HW_OK || !tgl_list.ok)
+        return 0;
+    q = tgl_list.p;
+    *q++ = TGL_REG(0x216C);
+    *q++ = (v->hwoff & 0x01FFFFFCu) | 0x06000000u;
+    tgl_list.p = q;
+    /* Lista kończy się na zmianie początku obrazu: następna klatka (rysowana do bufora, który
+     * schodzi z ekranu) idzie w nowej liście, uruchamianej po przyjęciu zmiany. */
+    tgl_list_cut_flip();
+    if (tgl_cfg.lazyfinish)
+        tgl_list_kick_idle();               /* resztę uruchomi wątek (tgl_list_handoff) */
+    else if (tgl_list_flush() != TGL_HW_OK)
+        return 1;                           /* lista przepadła: ekran bez zmian */
+    fl.shown = !fl.shown;
+    flip_target(fl.shown);
+    fl.flips++;
+    return 1;
+}
+
 int tgl_vrb_present(struct gl_renderbuffer *rb, HWND hwnd, void **clipper)
 {
     struct tgl_vrb *v = vrb(rb);
@@ -852,7 +994,7 @@ int tgl_vrb_present(struct gl_renderbuffer *rb, HWND hwnd, void **clipper)
         IDirectDrawSurface7_Restore(g.primary);
     {
         unsigned long long t0 = tgl_tsc();
-        int ok = present_list(v, c, p, w, h);
+        int ok = present_flip(v, c, hwnd, p, w, h) || present_list(v, c, p, w, h);
         TP_ADD(TP_PRESENT, t0);
         if (ok)
             return 1;
