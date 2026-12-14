@@ -109,6 +109,66 @@ Opisy w `docs/09`, kod nieudanych prób w `git stash`:
 5. **Nierozstrzygnięte w rejestrach** (`docs/08`, koniec): m.in. blok 0x2A00–0x2AAC
    (prawdopodobnie gniazda wierzchołków), 0x2F40–0x2F50, ukryty 0x2F10 (Flip z kontekstem D3D).
 
+## Rady dla prac nad `VertexBufEnable` (ścieżka C, pakiety 0x7FD0–0x7FD5)
+
+Stan: `docs/12` (GEOPROBE: żaden wariant 7FDx nie dał obrazu, część słów pakietu układ
+czytał jako współrzędne), `docs/03` (format pakietu z kodu HAL-a, pomiar 11,7 ms zamiast
+1 ms i zawieszenie 7 s z `VertexBufEnable`=1), `docs/05` (pomiar). Rady z 14.12.2026:
+
+**Najpierw rozstrzygnąć, czy ścieżka C w ogóle działa na tym układzie.**
+- Objaw z GEOPROBE (słowa 0x7FD5… czytane jako X, Y, Z) wygląda tak, jakby dekoder listy
+  nie znał tych pakietów w obecnym stanie silnika. Prawdopodobnie brakuje ustawienia, które
+  oryginał robi tylko z `VertexBufEnable`=1 (rejestr przez MMIO przy `DriverInit` albo przy
+  tworzeniu kontekstu, nie w liście). Do sprawdzenia w `work/out/trid9910.dll.c`: gdzie
+  czytana jest flaga z `tConfig` i które zapisy MMIO i pola kontekstu od niej zależą
+  (`docs/03`: pole +0x4E8, tablica +0x41C…+0x420). To tańsze i bezpieczniejsze niż kolejne
+  próby na ślepo.
+- Zapis list oryginału już istnieje: pośrednik z `[hal] capture=KB`
+  (`tecractl.py hal-new --capture 512`), `CAPDUMP.EXE`, `tools/tecra/capdec.py` (`docs/05`, D1).
+  Jeden przebieg `D3DBENCH` z `VertexBufEnable`=1 da rzeczywistą listę z 7FDx. Porównać
+  słowo w słowo z listą z GEOPROBE: kolejność, oba słowa `0xFF80…` (komenda i format),
+  indeksy w osobnych słowach, terminator `0x7FD04210`, dopełnienie do 16 B.
+- Dopóki zapis nie pokaże działającej listy, nie wnioskować z braku obrazu.
+
+**Czy to się w ogóle opłaci (bez tego nie integrować z ICD).**
+- Quake 3 przez nasz ICD: w 640×480 z `lazyfinish=1` granicą jest CPU (ok. 17,5 ms na
+  klatkę), a cała ścieżka sprzętowa ICD (kopia wierzchołków, stan, listy) kosztuje ok. 4 ms
+  CPU. `vreuse` już wysyła jeden wierzchołek na trójkąt w paskach i wachlarzach. Pobieranie
+  przez układ oszczędzi tylko część kopii (5–9 słów na wierzchołek), więc realnie kilka
+  procent w 640×480 i nic w 1024×768 (tam granicą jest wypełnianie, `docs/09`).
+- Warunek wejścia: w syntetycznej liście z małymi trójkątami (bez kosztu wypełnienia)
+  pobieranie musi kosztować układ nie więcej niż kopia przez CPU, czyli ok. 23 ns na słowo
+  listy (`LISTTEST`). Oryginał był 10 razy wolniejszy, więc to nie jest oczywiste. Warto
+  porównać bufor wierzchołków w AGP i w pamięci karty: układ może czytać AGP pojedynczymi,
+  drogimi odczytami na każdy indeks.
+
+**Bezpieczeństwo Tecry i innych prac.**
+- `VertexBufEnable` zmienia w HAL-u podział pamięci AGP na listy. Nasz ICD pożycza od
+  oryginału 2 z 4 buforów list (`hw: listy:` i `hw:   bufor N` w `C:\TRIDTEST\TRIDGL.LOG`).
+  Po każdej próbie: usunąć wartość z `tConfig`, sprawdzić eksportem rejestru, że jej nie ma,
+  zrestartować Tecrę i sprawdzić w logu ICD, że są 4 bufory po 3072 KB i 2 wolne, zanim
+  ktokolwiek zmierzy OpenGL.
+- Program, który zapisuje rejestr, powinien przywracać wartość w każdej ścieżce wyjścia;
+  na wypadek zawieszenia trzymać na Tecrze plik `.reg` z poprawnym stanem.
+- Na Tecrze pracuje naraz jeden agent. Przed uruchomieniem czegokolwiek zapytać użytkownika,
+  czy nie trwa inny pomiar (`pgrep -fl tecractl` pokazuje tylko własne procesy na tym Macu).
+- Zawieszenie układu = twardy restart przez użytkownika. Przed próbą 7FDx: obraz kontrolny,
+  krótki limit czekania (np. 200 ms) i wyjście bez dalszych list po przekroczeniu.
+
+**Gdyby jednak działało i się opłacało: wejście do ICD.**
+- Tylko jako opcja `TRIDGL.INI`, domyślnie wyłączona, z pomiarem `GLBENCH z` (9 obrazów
+  identycznych ze wzorcem) i Quake 3 przed i po.
+- Listy ICD: każde wejście przez `tgl_list_room`, a w kodzie, który czyta albo pisze
+  `tgl_list`, najpierw `tgl_list_take()` (wątek `lazyfinish` może trzymać listę, `gl/hw.c`).
+  Bufor wierzchołków nie może być nadpisany, zanim układ skończy listę, która go czyta:
+  śledzić to numerem listy, jak tekstury (`used_epoch` w `gl/hwtex.c`, `tgl_done_epoch`).
+- Miejsce w kodzie: emisja wierzchołków w `gl/hwtri.c` (funkcje z `vw` słów na wierzchołek
+  i ścieżka `vreuse`).
+- Własne pliki (`docs/12`, `geoprobe.c`, `tlprobe.c`, `tnlcaps.c`, `vbbench.h`,
+  `agplist.h`, `tools/tnlcompare.py`, zmiany w `d3dbench.c`, `listtest.c`, Makefile,
+  `docs/01`, `docs/03`, akapit w `docs/07`) scommitować osobno, po pytaniu użytkownika.
+  Opisy pakietów własnymi słowami, bez kodu Tridenta (`CLAUDE.md`).
+
 ## Gdzie czego szukać
 
 | Temat | Dokument / plik |
