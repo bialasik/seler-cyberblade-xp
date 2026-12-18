@@ -25,7 +25,7 @@ Zasady:
 
 Uzupełnia `docs/03` o szczegóły potrzebne do podmiany. Adresy dotyczą HAL-a 6.50.6046.
 
-**Tryb pracy.** Każdy callback silnika zaczyna od wyboru: lista komend albo MMIO. Lista komend jest wybierana, gdy jest przydział AGP (G+0x5A bit 8), nie ma `AGPCmdListOff` (G+0x56 bit 18) i nie istnieją powierzchnie kompensacji ruchu (G+0x5A bit 7 i bit 29). Na Tecrze pracuje lista komend (pewne: pomiary pokazują trwający transfer w 0x2370).
+**Tryb pracy.** Wybór list komend wymaga przydziału AGP (G+0x5A bit 8), wyłączonego `AGPCmdListOff` (G+0x56 bit 18) i zgaszonych bitów 7 i 29 w G+0x5A. Bit 7 jest związany z kompensacją ruchu. Odpowiednik bitu 29 w 6077 ustawia ICD przy przejęciu list ([13](13-architektura-i-wydajnosc.md)). Na Tecrze pomiary potwierdziły trwający transfer w 0x2370.
 
 **Blt (0xB00BBD90).**
 
@@ -36,7 +36,7 @@ Uzupełnia `docs/03` o szczegóły potrzebne do podmiany. Adresy dotyczą HAL-a 
 - Bez kontekstu D3D, a także z kontekstem w oknie (pole +0x284 = 0), po każdym blicie zamyka bufor. Kolejny bufor uruchamia dopiero wtedy, gdy skończył się transfer poprzedniego, i przedtem czeka na bezczynność układu (0xB00BE9A4). W praktyce w locie jest najwyżej jeden blit, a CPU czeka na poprzedni (pewne co do kodu, zgodne z pomiarem `DDTEST`: callback trwa tyle, ile blit).
 - Z kontekstem w oknie przed blitem dodatkowo opróżnia cały potok, chyba że blit używa klucza koloru (pewne).
 - **Kodowanie** (pewne co do kodu):
-  - 0x2150 i 0x2154: offset od początku framebuffera (G+0x20) / 16 i pitch / 16 << 22. Powierzchnie w AGP (przy G+0x5E bit 3, adres ≥ G+0x10D) mają offset liczony od G+0x10D i dodatkowe bity w 0x2128: bity 0–1 dla kopii, wartość 3 dla wypełnienia.
+  - 0x2150 i 0x2154 kodują offset od początku framebuffera (G+0x20) / 16 i pitch / 16 << 22. Powierzchnie w opcjonalnym obszarze „dual port” (przy G+0x5E bit 3, adres ≥ G+0x10D) mają offset liczony od G+0x10D i dodatkowe bity w 0x2128 (bity 0–1 dla kopii, wartość 3 dla wypełnienia).
   - 0x2128: bazowo 4; 0x1000 to klucz źródła (wartość w 0x2130), 0x10000 klucz celu (wartość w 0x2134), 0x4000 wypełnienie.
   - 0x2124: bajt 0 = 1 dla kopii, 2 dla wypełnienia; bajt 1 = kod formatu z tablicy według bpp; bajt 3 = ROP (z `dwROP` kopia, 0xF0 dla wypełnienia); bit 16 i bit 17 zależą od ustawień globalnych.
   - Kolor wypełnienia trafia do 0x2158, a 0x215C dostaje 0xFFFF.

@@ -15,8 +15,9 @@ zrozumieć sprzęt (interoperacyjność).
 - 16 MB zewnętrznej SDRAM, AGP 4x, chipset Intel 815EM.
 - Desktopowe Blade XP/T16/T64 mają ten sam ID 0x9910 (X.org rozróżnia je po
   subsystemie, bicie 0 SR5D i CR1F/CRC1).
-- Brak sprzętowego T&L (brak kodu w sterowniku, caps = 0; plotka o
-  „wyłączonym T&L” nie ma pokrycia w źródłach).
+- Trident deklaruje podział T&L z CPU dla osobnego CyberBlade XP. Badane
+  HAL-e 9910 nie wystawiają HW T&L. Zakres sprzętowy w rewizji 0x63
+  pozostaje otwarty (docs/12 i docs/17).
 
 ## Zasady prawne (obowiązkowe)
 

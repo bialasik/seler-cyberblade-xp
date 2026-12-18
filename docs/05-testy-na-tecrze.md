@@ -178,6 +178,11 @@ Pośrednik przy włączonych zdarzeniach zapisuje też rejestry 0x2120, 0x2370 i
 
 ### `VertexBufEnable` = 1 (12.12.2026)
 
+**Korekta 19.12.2026.** [Zapis list z 6046](25-tnl-vertexbufenable-6046.md)
+pokazał, że samo włączenie opcji nie dowodzi wykonania ścieżki C.
+Czasy poniżej dotyczą ustawienia. Przypisanie ich konkretnym pakietom
+i założenie o poprawności wszystkich klatek pozostają niepotwierdzone.
+
 Wartość „1” w `Display\0001\tCONFIG` (napis; HAL czyta ją przy `DriverInit`, więc potrzebny restart). Pełny ekran bez vsync:
 
 | Test | domyślnie | `VertexBufEnable` = 1 |
@@ -188,7 +193,7 @@ Wartość „1” w `Display\0001\tCONFIG` (napis; HAL czyta ją przy `DriverIni
 | vb | 4,2 ms | 29,3 ms |
 | state | 11,1 ms | 26,1 ms |
 
-- Ścieżka C działa tylko dla wierzchołków z bufora (flagi 0x08 i 0x0C), więc tris i itris się nie zmieniają (pewne). Tam, gdzie działa, jest wolniejsza od kopiowania przez CPU: `DrawPrimitives2` z 6000 wierzchołkami trwa 11,7 ms zamiast 1 ms, w teście state 10,4 ms zamiast 1,4 ms.
+- Po włączeniu opcji tris i itris się nie zmieniają. Dla vb `DrawPrimitives2` z 6000 wierzchołkami trwa 11,7 ms zamiast 1 ms, w teście state 10,4 ms zamiast 1,4 ms.
 - W każdym z trzech przebiegów raz zawiesił się układ, w teście fill: jedno wywołanie `DrawPrimitives2` albo Flip trwało ok. 7 s. To limit pętli czekania 0xB00BE9D9 (5 mln odczytów), po którym HAL resetuje silnik przez ukryte rejestry 0x2F40–0x2F50 (pewne co do kodu; że zadziałał właśnie ten limit, prawdopodobne). Obraz po zawieszeniu jest poprawny: zrzuty wszystkich ośmiu testów są identyczne co do bajtu ze zrzutami bez tej wartości.
 - Wniosek: ścieżka C oryginału nie jest gotowym zyskiem. Nowy sterownik musi ją zaprojektować od nowa; zanim się na niej oprze, trzeba ustalić, dlaczego pobieranie przez układ jest tak wolne (gdzie leży bufor, jaki tryb AGP) i co zawiesza układ przy dużych trójkątach.
 - Pole czasu w zdarzeniu `CALL` ma 32 bity, więc wywołania dłuższe niż ok. 5,07 s są obcięte; `calls` oznacza je znakiem „≥”, a pełną sumę mają liczniki `stats`.

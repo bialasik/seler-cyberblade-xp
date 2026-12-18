@@ -23,8 +23,8 @@ Twój egzemplarz to `PCI\VEN_1023&DEV_9910&SUBSYS_00011179&REV_63`. Ten sam iden
 | --- | --- | --- | --- | --- |
 | 1023:9910 | CyberBlade/XP | CyberBladeXPm8 | BLADEXP → „CyberBladeXP”, gdy subsystem vendor ≠ 0x1023 | Twój układ (rev 63) |
 | 1023:9930 | CyberBlade/XPm | CyberBladeXPm16 | brak | wariant mobilny, mało danych |
-| 1023:9960 | CyberBlade XP2 | brak | brak | np. Satellite A25, pamięć współdzielona |
-| 1023:8820 | CyberBlade XPAi1 | CyberBladeXPAi1 | CYBERBLADEXPAI1 | wersja zintegrowana, np. Portégé 2000 |
+| 1023:9960 | CyberBlade XP2 | brak | brak | potwierdzony w INF Toshiby dla XP2 |
+| 1023:8820 | CyberBlade XPAi1 | CyberBladeXPAi1 | CYBERBLADEXPAI1 | wersja zintegrowana, także [VBIOS Satellite A20/A25 z M1672](18-xp2-i-viewport-6077.md) |
 | 1023:2100 | CyberBlade XP4m32 | brak | CYBERBLADEXP4 (EXA) | inna generacja (XP4, DX8) |
 | 1023:2200 | XGI Volari XP5 | brak | XP5 (EXA) | następca XP4 |
 
@@ -68,19 +68,19 @@ Uwagi praktyczne:
 
 ## Specyfikacja i architektura
 
-Publiczne dane o CyberBlade XP są skąpe. Najpełniejszy opis rdzenia 0x9910 to broszura Blade T64 z listopada 2001. Sterownik X.org obsługuje T64 tym samym kodem co CyberBlade XP. Wartości z katalogów traktuj jako orientacyjne, dopóki nie zmierzysz ich na swoim egzemplarzu.
+Dla osobnego mobilnego XP mamy [broszurę Tridenta z listopada 2001](12-tnl.md) (`cyberbladexp.pdf`, s. 1–2). Dotyczy rodziny układów. Nie podaje rewizji ani konfiguracji konkretnej Tecry. Poniższe wartości katalogowe dla XP pochodzą z tej broszury, o ile nie podano innego źródła.
 
 | Parametr | CyberBlade XP (mobilny) | Blade XP (desktop) | Blade T64 (desktop) |
 | --- | --- | --- | --- |
-| Proces | 180 nm ([vgamuseum](https://www.vgamuseum.info/index.php/cpu/item/977-trident-cyberblade-xp)) | 0,25 µm ([Tom's Hardware, 2001](https://www.tomshardware.com/reviews/computex-2001-exclusive,335-4.html)) | 0,18 µm, 1,8 mln bramek ([broszura](https://vgamuseum.info/images/doc/trident/bladet64_specs.pdf)) |
-| Zegar rdzenia | 166 MHz (vgamuseum, w Tecrze niezmierzony) | 166 MHz (Tom's, [iXBT](https://www.ixbt.com/video/0701i-video-bladexp.html)) | 143 MHz (Tom's); broszura: do 166 MHz |
-| Szyna pamięci | 128-bit (vgamuseum) albo 64-bit (Toshiba) | 128-bit | 64-bit, do 166 MHz |
-| Pamięć | 16 MB SDRAM (Tecra) | 16 lub 32 MB SDRAM; iXBT: 32 MB, 6 ns, 166 MHz | do 32 MB SDRAM/SGRAM |
-| Potoki / jednostki tekstur | 2 / 4 (vgamuseum) | brak danych | 2 niezależne potoki 128-bit |
-| Fill rate | brak danych | 333 Mpix/s (iXBT) | 332 Mpix/s, 1328 Mtex/s |
-| API | DX6 (vgamuseum); Toshiba: Direct3D i OpenGL | brak OpenGL w VI 2001 (Tom's) | sprzętowy interfejs DX7, OpenGL ICD 1.0/1.2 |
-| RAMDAC | brak danych; `tridentfb` przyjmuje 350 MHz | 300 MHz (Tom's) | 230 MHz |
-| T&L | niepotwierdzone (forum VOGONS); sterowniki 6046 i 6077 go nie programują (`docs/03`) | brak danych | „adaptacyjny podział T&L z CPU” |
+| Proces | 180 nm, 1,8 mln bramek | 0,25 µm ([Tom's Hardware, 2001](https://www.tomshardware.com/reviews/computex-2001-exclusive,335-4.html)) | 0,18 µm, 1,8 mln bramek ([broszura](https://vgamuseum.info/images/doc/trident/bladet64_specs.pdf)) |
+| Zegar rdzenia | do 166 MHz, w Tecrze niezmierzony | 166 MHz (Tom's, [iXBT](https://www.ixbt.com/video/0701i-video-bladexp.html)) | 143 MHz (Tom's); broszura: do 166 MHz |
+| Szyna pamięci | 64 lub 128 bitów, do 166 MHz | 128-bit | 64-bit, do 166 MHz |
+| Pamięć | do 32 MB, w Tecrze 16 MB SDRAM | 16 lub 32 MB SDRAM; iXBT: 32 MB, 6 ns, 166 MHz | do 32 MB SDRAM/SGRAM |
+| Potoki / teksturowanie | 2 niezależne potoki 128-bit, do 4 tekstur na takt według producenta | brak danych | 2 niezależne potoki 128-bit |
+| Fill rate | 332 Mpix/s, 1328 mln dostępów do tekseli/s | 333 Mpix/s (iXBT) | 332 Mpix/s, 1328 Mtex/s |
+| API | interfejs sprzętowy DX7, programowy DX8, OpenGL ICD 1.0/1.2 | brak OpenGL w VI 2001 (Tom's) | sprzętowy interfejs DX7, OpenGL ICD 1.0/1.2 |
+| RAMDAC | 270 MHz, `tridentfb` przyjmuje 350 MHz | 300 MHz (Tom's) | 230 MHz |
+| T&L | Trident deklaruje adaptacyjny podział z CPU, badane HAL-e 9910 nie wystawiają HW T&L ([docs/12](12-tnl.md)) | brak danych | „adaptacyjny podział T&L z CPU” |
 | Wideo | MPEG-2/DVD, konwersja YUV, skalowanie | MC (Tom's) | MC/IDCT, DXVA, YUV planar |
 
 Broszura T64 obiecuje też Z/W 16/24/32-bit, 8-bitowy stencil, filtrowanie trójliniowe i anizotropowe, kompresję tekstur oraz cube mapping. To marketing jednego członka rodziny, nie pomiar CyberBlade XP.
@@ -228,7 +228,7 @@ Fakt, że 2D XP używa układu w stylu TGUI zamiast rejestrów i1, sugeruje, że
 
 ### Co sprawdzić w Windows przed reverse engineeringiem
 
-- Capabilities Direct3D (DXCapsViewer): HW T&L, liczba tekstur na przebieg, formaty tekstur i Z, filtrowanie. Forum VOGONS twierdzi bez dowodu, że CyberBlade XP ma sprzętowe T&L ([wątek](https://www.vogons.org/viewtopic.php?p=850383)), a broszura T64 mówi tylko o „adaptacyjnym podziale z CPU”.
+- Capabilities Direct3D obejmują HW T&L, liczbę tekstur na przebieg, formaty tekstur i Z oraz filtrowanie. O rozbieżności między broszurą XP a HAL-em piszemy w [dokumencie 12](12-tnl.md).
 - Rozszerzenia i wersję OpenGL z ICD (`glGetString`).
 
 ## Wideo: overlay i DVD
@@ -307,11 +307,11 @@ Te odpowiedzi zmieniają plan, a większość da się zmierzyć na Twoim egzempl
 - [ ] Szerokość szyny pamięci: 64 czy 128 bitów?
 - [ ] Zegar pamięci (CR28 bity 0–2) i zegar rdzenia.
 - [ ] Panel XGA czy SXGA+ (GR52 bity 4–5, naklejka na matrycy)?
-- [ ] Capabilities Direct3D: HW T&L, tekstury na przebieg, formaty Z i tekstur.
+- [x] Capabilities Direct3D, w tym test T&L przez `TNLCAPS` ([docs/12](12-tnl.md)) i formaty ([docs/03](03-analiza-sterownika-win98.md)).
 - [x] Czy XP ma kolejkę komend lub DMA (odpowiedniki I/O 0x2300–0x23B0 z i1)? Tak: listy komend przez bus master od 0x2300 jak w i1, a kolejka zapisów w pamięci karty z i1 (0x23B0/0x23B4) w XP siedzi pod 0x2F00–0x2F08 z bitem 22 rejestru 0x2C04 (`docs/03`, `docs/05`, 12.12.2026).
 - [ ] Znaczenie 0x2125 bit 6, 0x2126 oraz 0x2150/0x2154.
 - [ ] Gdzie jest port danych dla color-expand: 0x2160, 0x8580 czy 0x10000?
-- [ ] Wersja VBIOS (zrzut C000:0000) i obecność VBE 2.0/3.0.
+- [ ] Porównać wersję VBIOS w RAM Tecry (C000:0000) z [obrazem z aktualizacji systemowej 1.60](17-tnl-sterownik-i-vbios.md). W pakiecie jest VBIOS 1.70 deklarujący VBE 2.0 przy zapytaniu VBE2.
 
 ## Źródła
 

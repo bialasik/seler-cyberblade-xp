@@ -3,6 +3,28 @@
 Dokument dla kolejnego agenta. Zasady prawne i bezpieczeństwa są w `CLAUDE.md`; tutaj jest to,
 czego nie widać w kodzie: stan stanowiska, sposób pracy, wyniki, ślepe uliczki i otwarte tematy.
 
+**Plan prac wydajnościowych 19.12.2026:** [docs/27](27-plan-wydajnosci.md) (etapy W0–W5
+na podstawie listy z docs/15, z weryfikacją i korektami). Uwaga: w `git stash` są dziś
+dwa wpisy (`{0}` DXT1, `{1}` cacheattrs/kickdraw), nie trzy jak niżej.
+
+**Aktualizacja 19.12.2026.** [VBTRACE](24-tnl-pomiary-9910.md)
+i [przechwycenie 7FDx z 6046](25-tnl-vertexbufenable-6046.md).
+Sprawdzać również pierwszą klatkę. W małych partiach pierwsza była
+uszkodzona, druga poprawna po przejściu na dane bezpośrednie.
+Nie włączać VertexBufEnable w konfiguracji roboczej.
+[Kontrole KY i KM](26-tnl-wybor-wierzcholka.md) wyjaśniają wybór XYZ
+w 2A00h. W H i J stan DMA po klatce dotyczy już odcinka z Flip.
+
+**Aktualizacja 16.12.2026.** [OpenGL, Mesa i koszt klatki](14-opengl-mesa-i-koszt-klatki.md)
+opisuje ścieżkę tablic w Mesie, Tridencie i TNT, duże warstwy z mieszaniem
+oraz tło po Clear. Zawiera nowy przekrój istniejących danych 1024×768.
+Propozycje pozostają niezaimplementowane. Nie było nowych testów.
+
+**Aktualizacja 15.12.2026.** [Analiza architektury i wydajności](13-architektura-i-wydajnosc.md)
+obejmuje DirectDraw, D3D i OpenGL w różnych aplikacjach. Zawiera porównanie 6046,
+6077 i TNT, protokół przydziału list, korekty mapy rejestrów i propozycje dalszych prac.
+Priorytetem jest wydajność przy zachowaniu zgodności w wielu programach.
+
 ## Jak pracujemy z użytkownikiem
 
 - Rozmowa i dokumentacja po polsku. Pewność wniosków: pewne / prawdopodobne / do sprawdzenia.
@@ -11,7 +33,7 @@ czego nie widać w kodzie: stan stanowiska, sposób pracy, wyniki, ślepe uliczk
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Przed uruchomieniem czegoś na Tecrze napisać, co pojawi się na jej ekranie i jak długo potrwa
   (użytkownik patrzy na laptopa).
-- Wydajność mierzymy **bez ditheringu** (`dither=0`, domyślne w ICD).
+- Wszystkie testy wykonujemy **bez ditheringu** (`dither=0`, domyślne w ICD).
 - **Nie zmieniamy taktowania pamięci ani układu** (MCLK, zegar silnika, timingi), także na próbę.
 - Opcje zmieniające obraz tylko jako opcje w `TRIDGL.INI`, domyślnie wyłączone, opisane
   w `docs/07` (sekcja „Opcje zmieniające obraz”).
@@ -30,7 +52,7 @@ czego nie widać w kodzie: stan stanowiska, sposób pracy, wyniki, ślepe uliczk
     `blt lock flip status queue` włączone (nie zmieniany w ostatnich sesjach).
   - `C:\WINDOWS\SYSTEM\TRIDGL.DLL`: ICD z opcjami `lazyfinish` i `flip` (obie domyślnie
     wyłączone; dla Quake 3 najszybciej obie naraz, `docs/07`), 14.12.2026.
-  - `C:\TRIDTEST\TRIDGL.INI`: tylko `[gl] log=1` (log do `C:\TRIDTEST\TRIDGL.LOG`).
+  - `C:\TRIDTEST\TRIDGL.INI`: `[gl] log=1`, `null=0`, `vram=1`, `zalways=1` (log do `C:\TRIDTEST\TRIDGL.LOG`).
   - Quake 3 Arena Demo 1.11 w `C:\Q3ADEMO` (uruchamiać z `--cwd C:\Q3ADEMO`, inaczej brak
     `default.cfg`). W `DEMOQ3\SCREENSHOTS` i `C:\TRIDTEST\Q3G0` leżą stare zrzuty do usunięcia.
   - Programy testowe w `C:\TRIDTEST` (`GLBENCH.EXE` z opcjami `z`, `p`, `m`, `l`, `MMIOSCAN.EXE`, ...).
@@ -55,7 +77,7 @@ i go ignoruje (tak powstał błędny pomiar „1024×768” w 640×480). Pary cv
 osobne argumenty. Starsze wyniki leżą w `work/results/g5/` (tam pisały wcześniejsze wersje skryptów).
 
 Narzędzia profilu w ICD (`TRIDGL.INI`): `log=1` (profil klatki przy zamknięciu kontekstu),
-`frametimes=1` + `tools/tecra/frametimes.py`, `coverage=1|2` + `tools/tecra/glcoverage.py`,
+`frametimes=1` + `tools/tecra/frametimes.py`, `coverage=1|2|3` + `tools/tecra/glcoverage.py`,
 `nokick=1` (cała praca CPU bez układu, obraz pusty).
 
 ## Wyniki (Quake 3 `demo001`, 16 bpp, `dither=0`)
@@ -66,16 +88,25 @@ Narzędzia profilu w ICD (`TRIDGL.INI`): `log=1` (profil klatki przy zamknięciu
 | 640×480 okno | ok. 45 | |
 | 1024×768 pełny ekran | 23,4 | z `sqclip=1` (bez: 22,7); sama praca CPU (`nokick`) 58,2 |
 | granica CPU (G0, tryb null) | 77,7 | gra + rdzeń Mesy bez rysowania |
+| 1024×768 pełny ekran, `flip=1` i `lazyfinish=1` | 27,3 | powtórzone 14.12, pełne efekty, odstępstwo od glFinish |
+| 1024×768 pełny ekran, `frontsort=1`, `flip=1`, `lazyfinish=1` | 27,9 | eksperymentalne, pełne efekty, ocena obrazu w docs/09 |
+| 1024×768 pełny ekran, dodatkowo `alphaclip=1` z `frontsort=1`, `flip=1`, `lazyfinish=1` | 28,2 | q35-aclip, dither=0, bez redukcji efektów |
+| 640×480 pełny ekran, `lazyfinish=1` | 57,0 | także z Flipem |
 
-Granicą jest wypełnianie pikseli przez układ (z teksturą ok. 150 Mpix/s, `docs/09`, „Potoki pikseli”): w 640×480 układ
-pracuje ok. 21 ms na klatkę prawie bez przerwy, w 1024×768 ok. 44 ms. Przy wybuchach koszt
-rośnie przez światła dynamiczne (już obcinane, `sqclip`) i dym/krew (sprite'y SRC_ALPHA,
-geometria pokrywa się z teksturą). Szczegóły i budżet układu: `docs/09`.
+**Cel 35 fps przy zachowaniu wyglądu gry.** Z `frontsort=1` i `alphaclip=1` brakuje ok. 6,91 ms z 35,48 ms na klatkę.
+Po tym przebiegu zmieniono przygotowanie rejestrów tekstur i obcinanie wielokątów,
+dodano opcjonalne `sqclip=2`. Te zmiany sprawdzono tylko na hoście. Na Tecrze
+przywrócono bibliotekę z poprawką wyjścia i wcześniejszy INI.
+W 1024×768 układ ogranicza zarówno rysowanie świata z dwiema teksturami i Z,
+jak i nakładanie efektów przy wybuchach. W 640×480 z `lazyfinish=1` rośnie znaczenie CPU.
+Wyniki, korekta pomiaru Z i propozycje są na końcu [docs/09](09-wydajnosc-opengl-16bpp.md).
+Do porównania scen służy `tools/tecra/q3/impact.py`. Przed kolejną serią sprawdzić
+bieżący INI na Tecrze. W serii `goal35` zastano także `zalways=1`.
 
 ## Sprawdzone i odrzucone (nie powtarzać bez nowego pomysłu)
 
 Opisy w `docs/09`, kod nieudanych prób w `git stash`:
-- `stash@{0}` Flip w pełnym ekranie zamiast kopii: działa, 0 zysku (kopia 2D nie wydłuża klatki).
+- `stash@{0}` Starsza próba Flipa bez `lazyfinish` w 640×480. Obecny Flip w połączeniu z `lazyfinish` pomaga w 1024×768.
 - `stash@{1}` tekstury DXT1 w karcie: teksturowanie 2× wolniejsze, przy dwóch jednostkach
   zawieszenie układu (twardy restart).
 - `stash@{2}` `cacheattrs` i `kickdraw`: bez zysku; razem gra się zamknęła.
@@ -99,10 +130,10 @@ Opisy w `docs/09`, kod nieudanych prób w `git stash`:
    użytkownika przy Tecrze.
 2. **32 bpp:** dziś bufory 32-bitowe rysuje procesor (`eval_buffers` w `gl/hwtri.c` przyjmuje
    tylko 565). Kodowanie celu 32-bitowego jest w `docs/08`.
-3. **Wydajność 1024×768:** zostały głównie opcje zmieniające obraz. Bez zmiany obrazu można
-   jeszcze sprawdzić overdraw świata (piksele odrzucane przez Z też kosztują: 8 warstw
-   odrzuconych 9,6 ms w 640×480) i porównać klatki Quake 3 z `sqclip=1` i bez (dotąd tylko
-   `GLBENCH`).
+3. **Wydajność 1024×768:** `coverage=3` zmierzył ok. 325 tys. nadpisań
+   świata na klatkę i 0,6 tys. pikseli powtórnego Clear bez użycia. Patrz koniec
+   docs/09. Na Tecrze jest ICD z poprawką powrotu na pulpit po Flipie
+   (zweryfikowane w `goal35-exit`, 0x216C = 0x06000000 po zamknięciu gry).
 4. **Tryb `new` HAL-a** (`docs/06`): N2/N3 (własne listy i `DrawPrimitives2` dla D3D) dają
    w pełnym ekranie najwyżej kilka procent; E1 (`e1=1`, D3D w oknie bez opróżniania) czeka na
    test przełączania na DOS.

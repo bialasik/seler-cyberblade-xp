@@ -101,7 +101,7 @@ orientację; drugą da się uzyskać zamianą kolejności wierzchołków (do spr
 | Rejestr | Zawartość | Pewność |
 | --- | --- | --- |
 | 0x2C50 | adres celu w pamięci karty (bajty) | pewne |
-| 0x2C54 | bity 0–15 = pitch celu w bajtach; 0x0C11 w bitach 16–31 przy celu 565 (bity 24–27 = ROP2, `docs/03`) | pewne dla 565 |
+| 0x2C54 | pitch celu w bajtach, przy wymianie pitch oba sterowniki czyszczą bity 0–12. Przy COPY w bitach 16–31 jest 0x0C11 dla 565, 0x0C32 dla XRGB8888 i 0x0C33 dla ARGB8888 | 565 z pomiaru, 32 bpp z [analizy 6046 i 6077](13-architektura-i-wydajnosc.md) |
 | 0x2C80 | prostokąt obcinania w pionie: bity 0–10 = dół (wiersz za prostokątem), 16–26 = góra, bit 15 = 1; oryginał wpisuje dół = wysokość celu, góra = 0 | pewne (G1; góra z ICD Tridenta 6077, nożyczki w `GLBENCH x`) |
 | 0x2C84 | prostokąt obcinania w poziomie: bity 0–10 = prawa (kolumna za prostokątem), 16–26 = lewa, bit 29 = 1 | pewne (jw.) |
 | 0x2C94 | maska zapisu koloru w układzie bitów ARGB 8888 także przy celu 565 (0x00FF0000 = R, 0x0000FF00 = G, 0x000000FF = B; 0 = bez zapisu koloru) | pewne (`GLBENCH x`, 13.12.2026: maska 0xF800 zapisała G) |
@@ -175,8 +175,10 @@ bity 0–15 = współczynnik celu, ten sam kod w obu połówkach.
 
 Wzór: bity 5 i 6 wybierają piksel (0x20 źródło, 0x40 cel), bity 10, 11, 12 wybierają składową
 (kolor źródła, alfa źródła, kolor celu), a „1 −” dokłada 0x4100 (prawdopodobne). Cel 565 nie ma
-alfy, więc oryginał zamienia alfę celu na jedynkę (0x4100), a 1 − alfa celu na zero. Kodu alfy celu
-nie widać; do sprawdzenia przy celu 32 bit (przypuszczalnie 0x2040). D3D BOTHSRCALPHA i
+alfy, więc oryginał zamienia alfę celu na jedynkę (0x4100), a 1 − alfa celu na zero.
+ICD i HAL 6077 zawierają 0x0C40 dla alfy celu, 0x4D40 dla jej dopełnienia
+i 0x1500 dla SRC_ALPHA_SATURATE ([13](13-architektura-i-wydajnosc.md)).
+Wynik na celu z alfą wymaga potwierdzenia na Tecrze. D3D BOTHSRCALPHA i
 BOTHINVSRCALPHA to złożenie dwóch kodów.
 
 ## Mgła
@@ -378,10 +380,11 @@ port wierzchołka 0x2820–0x286F). Tylko odczyt.
   jako 0: rejestry stanu są tylko do zapisu (pewne). Odczytem nie da się więc znaleźć ukrytych
   rejestrów w dziurach tego obszaru.
 - **0x2A00–0x2AAC (nowe, żaden sterownik tam nie pisze):** liczby zmiennoprzecinkowe i kolory
-  ostatniego wierzchołka: 0x2A00 = 319,5, 0x2A04 = 31,5, dalej 0,3125, 0,4375, 0,447, 0,385, 1,0,
-  kolor 0xFF7F7F7F. 0x2A40–0x2A78 to samo, 0x2A80–0x2AAC inny układ pól. Prawdopodobnie zatrzaski
-  gniazd wierzchołków układu (S0–S2) po ostatnim trójkącie, czyli wejście ustawiania trójkąta,
-  w przestrzeni ekranu (prawdopodobne).
+  jednego wierzchołka. W tym zapisie 0x2A00 = 319,5, 0x2A04 = 31,5, dalej 0,3125, 0,4375, 0,447, 0,385, 1,0,
+  kolor 0xFF7F7F7F. 0x2A40–0x2A78 to samo, 0x2A80–0x2AAC inny układ pól.
+  [Kontrole KY i KM](26-tnl-wybor-wierzcholka.md) wskazują w obu kopiach XYZ
+  górny punkt ostatniego trójkąta, przy remisie lewy. Wybór pozostaje taki
+  sam po permutacji kolejności wejścia. Nie przypisujemy kopii do konkretnych gniazd.
 
 Wniosek dla T&L: nie ma czytelnego bloku na macierze, światła ani wierzchołki nieprzekształcone;
 jedyny nieznany blok trzyma wierzchołek już w pikselach ekranu. Ukrytych rejestrów tylko do zapisu

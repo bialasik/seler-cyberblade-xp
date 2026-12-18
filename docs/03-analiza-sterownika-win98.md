@@ -42,7 +42,8 @@ G leży w segmencie danych `trid9910.drv` (DGROUP:0x652A, 0x127 B); szczegóły 
 | +0x72 | wskaźnik 16:16 do danych DirectDraw (P): `DDHALINFO` (0x1CC B na urządzenie) i tabele callbacków |
 | +0x88 | bajt „silnik zajęty”: 0xFF na czas pracy z układem; ustawiają go `.drv` i HAL, a mini-VDD rejestruje go w VDD jako flagę wstrzymującą przełączanie ekranu (sekcja o mini-VDD) |
 | +0xD9 | callback runtime’u `D3dParseUnknownCommand` |
-| +0xDD…+0x10D | opis obszaru AGP wypełniany przez HAL (m.in. +0xE1, +0xE9, +0xF1); +0x10D to liniowy początek obszaru AGP, od którego `.drv` opisuje w `DDHALINFO` stertę nielokalną 16 MB. Wcześniejszy opis „bufory listy komend dla `.drv`” był błędny |
+| +0xDD…+0x109 | blok list AGP udostępniany przez escape 0x1100/0x69. +0xDD wskazuje drugi opis, +0xE1 i +0xE9 wyznaczają zakres liniowy, +0xF1 zawiera adres GPU ([13](13-architektura-i-wydajnosc.md)) |
+| +0x10D | baza opcjonalnego obszaru „dual port” przy G+0x5E bit 3, FB + 16 MiB. Na Tecrze bit jest zgaszony |
 
 Po mapowaniu `DriverInit` wypełnia tabele callbacków w P. Sterownik 16-bitowy wkłada je do `DDHALINFO`.
 
@@ -82,25 +83,28 @@ Sterownik to klasyczny HAL DirectX 7 bez sprzętowego T&L: całą geometrię lic
 | Głębia renderowania i Z | 16 i 32 bit | `dwDeviceRenderBitDepth` = `dwDeviceZBufferBitDepth` = 0x500 |
 
 **Czy układ ma T&L, którego sterownik nie używa? (13.12.2026, pliki z `work/tecra/bak6077/`)**
-Żaden znany sterownik go nie programuje:
+W badanych ścieżkach dla 9910 nie znaleziono programowania T&L. Porównanie z wersjami NT,
+XP Ai1, XP2 i XP4 oraz pomiar na Tecrze zawiera [docs/12](12-tnl.md).
 - HAL Toshiby 6046 zeruje `D3DHAL_D3DEXTENDEDCAPS` i nie ustawia świateł ani przetwarzania
   wierzchołków (pewne, z kodu).
 - Nowszy HAL Tridenta 6077 ma tę strukturę jako stałą: `dwVertexProcessingCaps` = 0,
   `wMaxVertexBlendMatrices` = 0, za to `dwMaxActiveLights` = 0xFFFFFFFF i 6 płaszczyzn obcinania
-  użytkownika. Bez `dwVertexProcessingCaps` runtime DX7 nie wybiera urządzenia T&L, więc
-  te wartości prawdopodobnie tylko powielają liczby z przetwarzania programowego (prawdopodobne).
+  użytkownika. W obu wersjach `D3DDEVICEDESC_V1.dwDevCaps` = 0x0002BE51 bez bitu
+  `HWTRANSFORMANDLIGHT`. Przy enumeracji na Tecrze zwykły HAL i RGB Emulation zwracają
+  te same możliwości przetwarzania wierzchołków (0x3F), bez osobnego TnL HAL.
 - Oba HAL-e zapisują pakietami ten sam zestaw 66 rejestrów (2D, początek obrazu, 3D
   0x2C00–0x2DD8, 0x2F10, 0x2F60). Nie ma rejestrów na macierze, światła ani wierzchołki
   nieprzekształcone; port wierzchołka i formaty z G1 przyjmują tylko x, y, z, 1/w po
   przekształceniu (pewne co do sterowników).
 - ICD OpenGL Tridenta `TRIDICDF.DLL` (6077) ma ścieżkę geometrii na CPU („Generic/MMX”,
   zmienna `__GL_FORCE_MMX`), bez śladu geometrii w układzie.
-- Broszura Blade T64 mówi o „adaptacyjnym podziale T&L z CPU”, czyli o geometrii liczonej przez
-  procesor, przy 1,8 mln bramek (`docs/01`); to za mało na osobny układ geometrii (prawdopodobne).
+- Broszura Blade T64 wspomina o podziale pracy z CPU bez szczegółów. Z liczby bramek
+  nie można wywnioskować, jakie etapy geometrii zaimplementowano.
 
-Nieużywanego T&L w krzemie nie da się wykluczyć bez dokumentacji, ale nic na nie nie wskazuje.
-Dla OpenGL nie miałoby to znaczenia: w Quake 3 granicą jest wypełnianie pikseli przez układ,
-a CPU ma zapas (1024×768: 58 fps z samą pracą CPU wobec 23 fps z układem, `docs/09`).
+W broszurze M1644 jest deklaracja sprzętowego T&L dla zintegrowanego rdzenia XP.
+Dla osobnego 9910 pozostaje to niepotwierdzone. W Quake 3 przy 1024×768 głównym
+ograniczeniem jest wypełnianie pikseli (58 fps z samą pracą CPU wobec 23 fps
+z układem, `docs/09`).
 
 Formaty tekstur (18; dla niektórych gier sterownik celowo zgłasza mniej):
 
@@ -122,6 +126,13 @@ DrawPrimitives2 (0xB00F2140, ok. 21 KB kodu) ma trzy ścieżki wysyłania trójk
 | A. Bezpośrednie MMIO | CPU zapisuje format wierzchołka (0x2818), komendę prymitywu (0x281C) i wartości wierzchołków do portu 0x2820–0x2864 | wywołanie funkcji na trójkąt i na wierzchołek, zapisy do niebuforowanego MMIO |
 | B. Lista komend, wierzchołki z CPU | to samo, ale zakodowane w buforze AGP (słowa 0xFF80… plus dane wierzchołków) | kopiowanie wierzchołków przez CPU |
 | C. Lista komend, pobieranie przez układ | pakiet 0x7FD0–0x7FD5 z adresem bufora wierzchołków, opisem układu składowych i trzema 16-bitowymi indeksami | nagłówek 8 słów na wywołanie, potem 3 słowa na trójkąt listy albo 2 słowa na kolejny wierzchołek paska; 12 słów na trójkąt tylko w trybach wypełnienia „punkty” i „siatka” |
+
+**Status ścieżki C na 9910.** Format 7FDx odtworzono z kodu HAL-a.
+W [próbach GEOPROBE](12-tnl.md) część nagłówków trafiła do pól
+wierzchołka. [Zapis oryginału z 19.12.2026](25-tnl-vertexbufenable-6046.md)
+potwierdził emisję 7FDx i uszkodzenie pierwszego obrazu.
+Nie potwierdzono poprawnego pobrania z AGP. Poniższe opisy
+ścieżki C dotyczą zamierzonego działania sterownika.
 
 **Ścieżka C jest domyślnie wyłączona.** Włącza ją wartość `VertexBufEnable` = 1 w podkluczu `tConfig`, a INF jej nie ustawia. Nawet po włączeniu działa tylko dla buforów wierzchołków leżących w pamięci karty lub AGP. Wierzchołki z pamięci aplikacji, typowe dla gier DX5 i DX6, zawsze kopiuje CPU (ścieżka B). Bez listy komend zostaje ścieżka A.
 
@@ -357,7 +368,7 @@ Stan sterownika trzymany w słowach flag, wybór (pewne z kodu, nazwy moje):
 Sterownik obsługuje polecenia DCI, którymi DirectDraw w Windows 98 rozmawia ze sterownikiem ekranu (escape w `CONTROL`, funkcja 1008:A5F6; pewne):
 
 - `DDGET32BITDRIVERNAME` zwraca nazwę `TRID9910.DLL`, wejście `DriverInit` i wskaźnik 16:16 na G jako kontekst. Zaraz potem `.drv` zapamiętuje rejestr GR2A i gasi jego bit 0.
-- `DDCREATEDRIVEROBJECT` buduje `DDHALINFO` (1008:DC4E) i zwraca jego adres. Stertę pamięci nielokalnej opisuje od adresu z G+0x10D na 16 MB, więc HAL musi wypełnić to pole w `DriverInit`, zanim to polecenie przyjdzie (prawdopodobne: tak wynika z kolejności poleceń DCI).
+- `DDCREATEDRIVEROBJECT` buduje `DDHALINFO` (1008:DC4E) i zwraca jego adres. Warunkowa sterta 16 MiB od G+0x10D (1008:DFA8–E055) i sterta AGP o rozmiarze z P+0x547 (1008:E093–E0D5) mają osobne warunki aktywacji.
 - `DestroyDriver` to 16-bitowy callback `.drv` (1008:DB62) wpisany do `DDHAL_DDCALLBACKS`.
 
 **Wejście w tryb DirectDraw.** Utworzenie obiektu sterownika (1008:DABA, wołane też po zmianie trybu) robi kolejno (pewne):
@@ -430,7 +441,7 @@ W locie jest więc najwyżej jedna lista. `DIBTODEVICE` i `STRETCHDIBITS` czekaj
 1. Gdy działa DirectDraw, `.drv` przed każdym dostępem do układu czeka na koniec transferu listy i bezczynność silników. Nowy HAL może więc wracać z wywołań z listą w trakcie wykonywania, tak jak oryginał (pewne).
 2. `.drv` nie wie o buforach, które HAL wstawił do kolejki, ale jeszcze nie wystartował. Nowy HAL nie może ich startować poza swoimi wywołaniami (np. z timera ani przerwania), bo zbiegnie się to z zapisem rejestrów 2D przez GDI. Runtime DirectX trzyma Win16Mutex w czasie wywołań HAL-a, które dotykają układu, więc wyścigu z GDI nie ma (pewne, pomiar 13.12.2026, `docs/06`).
 3. W aplikacjach w oknie każda operacja GDI czeka na całą pracę układu, więc im dłuższa kolejka HAL-a, tym dłużej stoi GDI. W grach pełnoekranowych GDI prawie nie pracuje.
-4. Nowy HAL musi wypełniać G+0x10D przed `DDCREATEDRIVEROBJECT` i ustawiać bajt G+0x88 na czas pracy z układem. Od tego bajtu zależy, czy VDD przełączy ekran (np. na DOS) w trakcie zapisu do rejestrów (sekcja o mini-VDD).
+4. Nowy HAL powinien wypełniać G+0x10D tylko dla aktywnego obszaru „dual port” i ustawiać bajt G+0x88 na czas pracy z układem. Od tego bajtu zależy, czy VDD przełączy ekran (np. na DOS) w trakcie zapisu do rejestrów (sekcja o mini-VDD).
 5. `2DAGPCmdListOn` nie pomoże grom, bo lista 2D jest wyłączana, gdy działa DirectDraw. Na pulpicie daje najwyżej jedną listę w locie.
 
 ## Mini-VDD `tvdd9910.vxd`
@@ -549,7 +560,7 @@ Punkty 1–7 to wnioski z kodu, 8–10 z pomiarów. Punkty 1 i 2 sprawdziły pom
 | --- | --- | --- | --- |
 | 1 | **Każdy Lock opróżnia cały potok.** Lock zamyka bufor komend i czeka na koniec transferu oraz bezczynność 3D, bez względu na to, którą powierzchnię blokuje aplikacja. Zmierzone na Tecrze (`docs/05`): poza D3D Lock trwa w HAL-u ok. 15 µs nawet przy bezczynnym układzie i zwraca „nie obsłużone” (adres powierzchni wylicza DirectDraw), więc cały ten czas to czekanie (naprawione w N1). Przy D3D w pełnym ekranie Lock tekstury kosztuje 0,2–0,8 ms na klatkę, tak samo dla tekstury nieużywanej; Lock tylnego bufora 1,3 ms. Wcześniejszy pomiar „Lock tekstury 15 ms, równo 60 fps” był błędem testu: trójkąty w tej klatce rysowały się z teksturą 256×256 zmniejszoną do 10×10 px, co daje ok. 16 ms pracy układu (poprawione 13.12.2026). Czekanie na 0x2120 bit 2 w Locku nic nie kosztuje (eksperyment E2, `docs/05`). | W pełnym ekranie D3D: zapis tekstury w trakcie klatki zatrzymuje CPU do końca pracy układu, kilka procent czasu klatki. | Śledzić, które powierzchnie są używane przez wysłane bufory (licznik zakończonych buforów), i czekać tylko na nie; zysk mały, chyba że aplikacja blokuje wiele powierzchni na klatkę. |
 | 2 | **Clear opróżnia potok** przed wpisaniem wypełnienia do listy komend i po nim, ale tylko w kontekście, którego cel rysowania nie ma rozmiaru ekranu, czyli w oknie (punkt 8; pewne, kod i pomiar). W pełnym ekranie `DrawPrimitives2` z samym Clear trwa 67 µs. Blt wpisuje blit do listy, ale bez kontekstu D3D albo w oknie zamyka bufor po każdym blicie i przed uruchomieniem kolejnego czeka na bezczynność; po wypełnieniu (a po kopii przy D3D) dokłada dwa blity 1×1 (`docs/06`). Zmierzone: blit 256×256 w pamięci karty czeka w HAL-u na swój koniec (wypełnienie 162 µs, kopia 497 µs w aplikacji, prawie cały ten czas w callbacku Blt). W `D3DBENCH` w oknie Blt na ekran 640×480 trwa 2,2 ms, cały w HAL-u. | Na początku każdej klatki CPU i GPU przestają pracować równolegle. | Wpisywać Clear i Blt do listy komend bez czekania; puste blity zachować, dopóki test nie pokaże, że są zbędne. |
-| 3 | **Pobieranie wierzchołków przez układ jest domyślnie wyłączone**, a dla wierzchołków z pamięci aplikacji w ogóle niedostępne. Zmierzone z `VertexBufEnable` = 1 (`docs/05`): ścieżka C jest wolniejsza od kopiowania przez CPU (6000 wierzchołków: 11,7 ms zamiast 1 ms) i raz na przebieg zawiesza układ na ok. 7 s, aż HAL go zresetuje. | CPU kopiuje każdy wierzchołek, wołając funkcję przez wskaźnik dla każdego trójkąta. | Kopiować wierzchołki z pamięci aplikacji do własnego bufora AGP partiami i rysować z niego przez pobieranie (indeksy zamiast danych). |
+| 3 | **Pobieranie wierzchołków przez układ jest domyślnie wyłączone**, a dla wierzchołków z pamięci aplikacji w ogóle niedostępne. Zmierzone z `VertexBufEnable` = 1 (`docs/05`): w teście vb 11,7 ms zamiast 1 ms, w fill zastój ok. 7 s. Brak przypisania tych czasów do konkretnego pakietu. | CPU kopiuje każdy wierzchołek, wołając funkcję przez wskaźnik dla każdego trójkąta. | Kopiować wierzchołki z pamięci aplikacji do własnego bufora AGP partiami i rysować z niego przez pobieranie (indeksy zamiast danych). |
 | 4 | **Czekanie przez aktywne odpytywanie MMIO.** Wszystkie pętle czytają rejestry stanu bez przerwy, z limitem do 5 mln odczytów. | CPU nie robi nic użytecznego w tym czasie, a każdy odczyt przez magistralę trwa długo. | Czekać rzadziej (punkt 1), a gdzie się musi, sprawdzać licznik w pamięci zamiast rejestru, jeśli układ potrafi go zapisać. |
 | 5 | **Renderowanie wieloprzebiegowe** wysyła całą geometrię ponownie dla każdego przebiegu. | W ścieżce B oznacza to podwójne kopiowanie wierzchołków. | Przy pobieraniu przez układ drugi przebieg kosztuje tylko indeksy. |
 | 6 | **Brak OpenGL ICD w Windows 98.** | Gry OpenGL działają programowo albo wcale. | Osobny etap: własny ICD, np. na bazie Mesy z końcówką dla tego układu. |
