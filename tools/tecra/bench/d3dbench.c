@@ -2,7 +2,10 @@
  * D3DBENCH.EXE: test Direct3D 7 dla stanowiska na Tecrze (docs/05-testy-na-tecrze.md).
  *
  *   D3DBENCH [plik_wyników] [opcje]
+ *   D3DBENCH plik vb0|vb1|sb0|sb1 [plik_TCAP]  osobna seria VB na Tecrze (docs/05)
  *
+ *   sb0/sb1: po dwa trójkąty na wywołanie, wyłącznie z zapisem TCAP.
+ *   D3DBENCH plik vbcheck   odczyt VertexBufEnable bez uruchamiania DirectDraw.
  * Wyniki domyślnie w C:\TRIDTEST\D3DBENCH.TXT. Opcje to jedno słowo z liter:
  *   w   w oknie 640x480 na pulpicie (domyślnie pełny ekran 640x480x16 z Flip);
  *   s   zrzut ostatniej klatki każdego testu do C:\TRIDTEST\D3Dn.BMP; w oknie dodatkowo po
@@ -302,6 +305,9 @@ static void build_geometry(void)
     }
 }
 
+static int vb_trace;
+static int vb_state(const char *stage);
+
 static int init(void)
 {
     WNDCLASSA wc;
@@ -379,8 +385,12 @@ static int init(void)
         out("pierwszy plan przy tworzeniu urzadzenia: %s (%s)\r\n", cls[0] ? cls : "-",
             fg == g_hwnd ? "nasze okno" : "inne okno");
     }
+    if (vb_trace && vb_state("before-device") < 0)
+        return -1;
     CHECK(6, IDirect3D7_CreateDevice(g_d3d, &IID_IDirect3DHALDevice, g_back, &g_dev));
 
+    if (vb_trace && vb_state("after-device") < 0)
+        return -1;
     ZeroMemory(&caps, sizeof caps);
     CHECK(7, IDirect3DDevice7_GetCaps(g_dev, &caps));
     out("urzadzenie: HAL, DevCaps %08lx, tekstury do %lux%lu, rasteryzacja %08lx\r\n",
@@ -883,6 +893,8 @@ static int run_all(DWORD mult)
     return 0;
 }
 
+#include "vbbench.h"
+
 void WinMainCRTStartup(void)
 {
     char *p = bench_args(), *a, *path = "C:\\TRIDTEST\\D3DBENCH.TXT";
@@ -891,7 +903,27 @@ void WinMainCRTStartup(void)
 
     if ((a = next_arg(&p)))
         path = a;
-    if ((a = next_arg(&p)))
+    a = next_arg(&p);
+    if (a && !lstrcmpA(a, "vbcheck")) {
+        if (bench_open(path) < 0)
+            ExitProcess(255);
+        code = vb_check();
+        bench_close();
+        ExitProcess(code);
+    }
+    if (a && (!lstrcmpA(a, "vb0") || !lstrcmpA(a, "vb1") ||
+              !lstrcmpA(a, "sb0") || !lstrcmpA(a, "sb1"))) {
+        char *capture = next_arg(&p);
+        vb_small = a[0] == 's';
+        if (vb_small && !capture)
+            ExitProcess(254);
+        if (bench_open(path) < 0)
+            ExitProcess(255);
+        code = vb_suite(a[2] == '1', capture);
+        bench_close();
+        ExitProcess(code);
+    }
+    if (a)
         for (; *a; a++) {
             if (*a == 'w')
                 g_windowed = 1;

@@ -27,9 +27,14 @@ LIBS    := -lddraw -ldxguid -lopengl32 -lgdi32 -luser32 -lkernel32 -lgcc
 
 EXES    := build/ddtest.exe build/d3dbench.exe build/engtest.exe build/fliptest.exe \
            build/gdistres.exe build/capdump.exe build/listtest.exe build/glbench.exe \
-           build/stateswp.exe build/w16test.exe build/mmioscan.exe
+           build/stateswp.exe build/w16test.exe build/mmioscan.exe build/tnlcaps.exe build/tlprobe.exe build/geoprobe.exe build/vbtrace.exe
 
 all: $(EXES) check
+
+build/d3dbench.o: vbbench.h
+build/d3dbench.exe: LIBS += -ladvapi32
+build/listtest.o build/tlprobe.o build/geoprobe.o build/vbtrace.o: agplist.h
+build/geoprobe.o build/vbtrace.o: geotarget.h
 
 build/%.o: %.c bench.h ../tridev.h ../tridcap.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<

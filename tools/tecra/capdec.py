@@ -10,6 +10,8 @@ Pakiety (docs/03, tabela pakietów list; pewność opisana tam):
   0xFF80_0000 | v        zapis rejestru wierzchołków: v z bitem 0 to komenda trójkąta (0x281C;
                          bit 0x8000 = trzy nowe wierzchołki, 0x4000 = jeden), bez bitu 0 format
                          (0x2818, liczba słów wierzchołka; młodszy bajt to rodzaj prymitywu)
+  0x7FD0..0x7FD5        opis VB 6046, komenda, format, trójki indeksów, 0x7FD04210
+                         (tylko zaobserwowany układ listy trójkątów, docs/25)
   0x7F88_iiiM            zapis rejestru 0x2000 + 4*iii, maska bajtów M, jedno słowo
   0x7F9x / 0x7FAx        zapis 2 albo 3 rejestrów ((bity 20-21) + 1 słów danych): bity 10-19 to
                          indeks pierwszego rejestru, bity 0-4 młodsze 5 bitów indeksu ostatniego,
@@ -51,13 +53,36 @@ def vertex_words(fmt):
     return 2 + bin(fmt & 0xFF00).count("1")
 
 
+def vb_triangles(ws, i):
+    """Rozpoznaje zapis emitera 6046. Nie przesądza, czy GPU wykonał pobranie."""
+    if len(ws) - i < 12 or any(ws[i+j] >> 16 != 0x7FD0+j for j in range(6)):
+        return None
+    if ws[i+5] != 0x7FD50000 or ws[i+6] != 0xFFE88081 or ws[i+7] != 0xFFC3E020:
+        return None
+    k = i+8
+    while k < len(ws) and ws[k] <= 0xFFFF:
+        k += 1
+    count = k-i-8
+    if not count or count % 3 or k == len(ws) or ws[k] != 0x7FD04210:
+        return None
+    addr = (ws[i+1] & 0xFFFF) | ((ws[i+2] & 0xFFFF) << 16)
+    fields = (ws[i+3] & 0xFFFF) | ((ws[i+4] & 0xFFFF) << 16)
+    stride = (ws[i] >> 11 & 31) * 4
+    note = f"VB={addr:08x} krok={stride} mapa={fields:08x} trójkąty={count//3}"
+    return k+1, note
+
+
 def packets(ws, state):
     """Rozbiór słów na pakiety: lista (rodzaj, nagłówek, dane, uwaga)."""
     i, n = 0, len(ws)
     out = []
     while i < n:
         w = ws[i]
-        if w == 0xFF800000:
+        if w >> 16 == 0x7FD0 and (vb := vb_triangles(ws, i)):
+            end, note = vb
+            out.append(("vbtri", w, ws[i+1:end], note))
+            i = end
+        elif w == 0xFF800000:
             out.append(("nop", w, (), ""))
             i += 1
         elif (w & 0xFF800000) == 0xFF800000:
