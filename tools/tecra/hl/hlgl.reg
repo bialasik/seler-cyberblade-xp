@@ -1,0 +1,11 @@
+REGEDIT4
+
+[HKEY_CURRENT_USER\Software\Valve\HLDemo\Settings]
+"EngineType"=dword:00000002
+"EngineGLDriver"="Default"
+"EngineMode"=dword:00000003
+"EngineModeW"=dword:00000280
+"EngineModeH"=dword:000001e0
+"EngineModeBPP"=dword:00000010
+"EngineModeWindowed"=dword:00000000
+

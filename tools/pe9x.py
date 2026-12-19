@@ -32,8 +32,9 @@ SCN_WRITE = 0x80000000
 # oznaczałyby zależność od CRT, której nie chcemy.
 ALLOWED_DLLS = {"kernel32.dll", "user32.dll", "advapi32.dll", "gdi32.dll", "ddraw.dll", "winmm.dll"}
 REQUIRED_EXPORTS = {"DriverInit"}
-# Programy testowe i agent mogą dodatkowo korzystać z Winsocka 1.1 i OpenGL (GLBENCH).
-ALLOWED_DLLS_EXE = ALLOWED_DLLS | {"wsock32.dll", "opengl32.dll"}
+# Programy testowe i agent mogą dodatkowo korzystać z Winsocka 1.1, OpenGL (GLBENCH) oraz COM
+# i powłoki (MKLINK: CoCreateInstance, SHGetSpecialFolderLocation, są w Win95/98).
+ALLOWED_DLLS_EXE = ALLOWED_DLLS | {"wsock32.dll", "opengl32.dll", "ole32.dll", "shell32.dll"}
 # ICD OpenGL: rdzeń Mesy potrzebuje biblioteki C; msvcrt.dll jest w Win98 (wersja 6.x),
 # zgodność funkcji sprawdza check-imports na kopiach bibliotek z Tecry.
 ALLOWED_DLLS_ICD = ALLOWED_DLLS | {"msvcrt.dll"}

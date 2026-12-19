@@ -811,3 +811,25 @@ wgrywaniu) wymaga kompresora DXT w ICD i zmienia obraz: osobna decyzja.
 | `sgis=1`: fragmenty tekstur | 39,1 |
 | `sgis=1`: fragmenty i kopia w liście | 42,4 (`listkb=4`: 45,9) |
 
+## Half-Life: Uplink (19.12.2026)
+
+**Instalacja.** `hluplink.exe` z archive.org (dwie niezależne kopie, `hluplink` i
+`Half-lifeUplink`, ten sam MD5 `498afa6af130a64ff5966774654b0f18`, 50 872 079 B). To instalator
+Wise: pliki są kolejnymi strumieniami deflate, każdy z CRC32 (po niektórych jeden bajt
+wypełnienia). Rozpakowany na Macu własnym skryptem w Pythonie (bez uruchamiania instalatora), nazwy
+plików ze skryptu instalatora w tej samej kolejności; wszystkie 83 pliki z poprawnym CRC, w
+`work/games/hlx/`. Na Tecrze w `C:\HLDEMO` bez `unwise.exe`; `pak0.pak` (79 MB) w dwóch częściach
+złączonych `copy /b` (agent przyjmuje do 64 MB). W `pak0.pak` nie ma nagranych dem (mapy
+`hldemo1`–`hldemo3` i szkolenie `t0a0*`), więc do `timedemo` demo trzeba nagrać w grze
+(`record NAZWA` … `stop`, plik `valve\NAZWA.dem`).
+
+**Wybór OpenGL.** Opcja `-gl` w tej wersji nie istnieje; silnik i tryb gra bierze z rejestru
+`HKCU\Software\Valve\HLDemo\Settings`: `EngineType` 1 = programowy, 2 = OpenGL (`hw.dll`,
+`opengl32.dll`), `EngineMode` to numer trybu (0 = 320×240, 3 = 640×480; `EngineModeW/H` nie
+decydują). `tools/tecra/hl/hlgl.reg` ustawia OpenGL 640×480×16 w pełnym ekranie, `hlrun.sh` wgrywa
+go przed każdym przebiegiem. Gra pyta tylko o `glColorTableEXT` i `glBindTextureEXT` (bez
+multitekstury), oba ICD ma.
+
+**Skróty na pulpicie** (`MKLINK.EXE`, `IShellLink`): Quake 2 (OpenGL, pełny ekran 640×480),
+Quake 3 Arena Demo, Half-Life Uplink.
+
