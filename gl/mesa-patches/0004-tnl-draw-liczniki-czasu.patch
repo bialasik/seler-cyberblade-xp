@@ -1,0 +1,98 @@
+--- a/src/mesa/tnl/t_draw.c	2026-12-19 17:57:41
++++ b/src/mesa/tnl/t_draw.c	2026-12-19 17:57:41
+@@ -38,10 +38,27 @@
+ 
+ 
+ 
++/* tridgl: diagnostic timers (cpuprof), off unless _tnl_prof_on is set. */
++int _tnl_prof_on;
++unsigned long long _tnl_prof_t[8];
++unsigned _tnl_prof_n[8];
++
++static INLINE unsigned long long tnl_prof_tsc(void)
++{
++   unsigned int lo, hi;
++   __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
++   return ((unsigned long long)hi << 32) | lo;
++}
++
++#define TNL_PROF_BEGIN(v) unsigned long long v = _tnl_prof_on ? tnl_prof_tsc() : 0
++#define TNL_PROF_END(v, i) do { if (_tnl_prof_on) { _tnl_prof_t[i] += tnl_prof_tsc() - (v); _tnl_prof_n[i]++; } } while (0)
++
+ static GLubyte *get_space(GLcontext *ctx, GLuint bytes)
+ {
+    TNLcontext *tnl = TNL_CONTEXT(ctx);
++   TNL_PROF_BEGIN(t0);
+    GLubyte *space = malloc(bytes);
++   TNL_PROF_END(t0, 5);
+    
+    tnl->block[tnl->nr_blocks++] = space;
+    return space;
+@@ -52,8 +69,10 @@
+ {
+    TNLcontext *tnl = TNL_CONTEXT(ctx);
+    GLuint i;
++   TNL_PROF_BEGIN(t0);
+    for (i = 0; i < tnl->nr_blocks; i++)
+       free(tnl->block[i]);
++   TNL_PROF_END(t0, 6);
+    tnl->nr_blocks = 0;
+ }
+ 
+@@ -139,6 +158,7 @@
+    GLuint stride = input->StrideB;
+ 
+    if (input->Type != GL_FLOAT) {
++      TNL_PROF_BEGIN(tc);
+       const GLuint sz = input->Size;
+       GLubyte *buf = get_space(ctx, count * sz * sizeof(GLfloat));
+       GLfloat *fptr = (GLfloat *)buf;
+@@ -181,6 +201,7 @@
+ 
+       ptr = buf;
+       stride = sz * sizeof(GLfloat);
++      TNL_PROF_END(tc, 4);
+    }
+ 
+    VB->AttribPtr[attrib] = &tnl->tmp_inputs[attrib];
+@@ -424,9 +445,11 @@
+    if (min_index) {
+       /* We always translate away calls with min_index != 0. 
+        */
++      TNL_PROF_BEGIN(tr);
+       vbo_rebase_prims( ctx, arrays, prim, nr_prims, ib, 
+ 			min_index, max_index,
+ 			_tnl_vbo_draw_prims );
++      TNL_PROF_END(tr, 3);
+       return;
+    }
+    else if ((GLint)max_index + max_basevertex > max) {
+@@ -470,15 +493,25 @@
+ 	 /* Binding inputs may imply mapping some vertex buffer objects.
+ 	  * They will need to be unmapped below.
+ 	  */
++	 TNL_PROF_BEGIN(t0);
+ 	 bind_prims(ctx, &prim[i], this_nr_prims);
+ 	 bind_inputs(ctx, arrays, max_index + prim[i].basevertex + 1,
+ 		     bo, &nr_bo);
+-	 bind_indices(ctx, ib, bo, &nr_bo);
++	 TNL_PROF_END(t0, 0);
++	 {
++	    TNL_PROF_BEGIN(t1);
++	    bind_indices(ctx, ib, bo, &nr_bo);
++	    TNL_PROF_END(t1, 1);
++	 }
+ 
+ 	 TNL_CONTEXT(ctx)->Driver.RunPipeline(ctx);
+ 
+-	 unmap_vbos(ctx, bo, nr_bo);
+-	 free_space(ctx);
++	 {
++	    TNL_PROF_BEGIN(t2);
++	    unmap_vbos(ctx, bo, nr_bo);
++	    free_space(ctx);
++	    TNL_PROF_END(t2, 2);
++	 }
+ 
+ 	 i += this_nr_prims;
+       }

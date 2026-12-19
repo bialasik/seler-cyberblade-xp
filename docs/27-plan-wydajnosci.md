@@ -221,7 +221,8 @@ najwyżej 2,76 s z potrzebnych 9,30 s. Te zyski częściowo dotyczą tych samych
 **Nie ma podstaw do prognozy 35 fps w profilu Z** (tak samo 14 §7). Realny cel dla W2–W3
 to krótsze p95/p99 i kilka ms średnio. W Z dochodzi przerwa układu po glFinish
 (ok. 5,3 ms na klatkę w 1024×768, sekcja 6). Do 35 fps praca układu musiałaby spaść o ok. 37%.
-W 640×480 granicą jest CPU (W4).
+W 640×480 CPU i układ są blisko równowagi (W4.2): oszczędność CPU w części GL klatki skraca
+klatkę tylko o ok. 30 %, resztę zjada czekanie na układ.
 
 ## 5. Decyzje dla użytkownika
 
@@ -566,3 +567,57 @@ odrzuceniu pikseli różnych już między kontrolami): 0,39 % pikseli, z tego 95
 RGB565 (3–15/255), 3,7 % o 16–63, 1,5 % o 64 i więcej (prawdopodobnie głównie napisy zależne
 od czasu). Użytkownik zdecydował 19.12.2026: domyślnie włączona (`guard=1`, `guard=0`
 wyłącza).
+
+### W4.2 (19.12.2026)
+
+**Szybka akceptacja tła** (`bg_tri`, przy `bgdefer=1`): trójkąt z Z wszystkich wierzchołków
+poniżej `65535 − ZB_MARGIN − ZB_GWRITE/256 − 2` (w jednostkach Z16) nie może zależeć od
+odroczonego tła, więc nie liczy obwiedni. Test bg w `hw_tri` 0,43 → ok. 0,1 ms; Quake 3
+640×480 26,68 / 26,62 s, 1024×768 53,39 / 53,34 s (w szumie wobec W4.1). Obraz: GLBENCH n
+(niebo) 33–42 px w 250–252, tyle co szum między wcześniejszymi przebiegami (`w3def-n` wobec
+`w41g-n`: 26–38 px, max 191/255); x 0 różnic. Zostaje.
+
+**Rozbicie `hw_tri`** (1,9–2,0 ms na klatkę, 4213 wywołań): rezerwacja miejsca w liście 0,96
+(w tym `tgl_list_room` 0,38–0,45, emisja stanu ok. 0,5), zapis wierzchołków do AGP 0,51, test
+tła 0,43 (przed szybką akceptacją). **Rosnące listy z większym krokiem** (`listgrow`, próba):
+`listgrow=2` 640×480 26,88 / 26,89 s, 1024×768 53,47 s; `listgrow=3` 27,18 / 27,25 s. Gorzej
+(układ startuje później), wycofane.
+
+**Import tablic w Mesie** (łatka `0004`, liczniki w `t_draw.c`, 640×480, `cpuprof=1`):
+
+| Część `_tnl_draw_prims` | przed [µs/klatkę] | po `0005` [µs/klatkę] |
+| --- | ---: | ---: |
+| `bind_inputs` razem | 1006 | 587 |
+| — konwersja kolorów ubyte → float (z `get_space`) | 694 | 286 |
+| — `malloc` w `get_space` (117 wywołań, 3,4 µs każde) | 397 | 7 |
+| `free_space` (`free`) | 188 | 14 |
+| `bind_indices` (indeksy GLuint bez kopii) | 18 | 13 |
+| `vbo_rebase_prims` (5 wywołań, razem z ponownym rysowaniem) | 229 | 225 |
+
+`malloc` w `msvcrt.dll` Win98 dla bloków kilku–kilkudziesięciu KB idzie przez `HeapAlloc` i
+kosztuje ok. 3,4 µs. Łatka `0005-tnl-staly-bufor-get-space` daje kontekstowi tnl stały bufor
+(wyrównany do 16 B, zerowany w `free_space`; przy braku miejsca `malloc` jak dawniej, a
+następne `free_space` powiększa bufor do sumy bloków rysowania + 25 %). Wywołania
+zagnieżdżone (`rebase`, `split`) kończą się przed powrotem, więc wspólny bufor jest
+bezpieczny. Obraz bez zmian (GLBENCH z 9/9).
+
+| demo001, profil Z | Suma [s] | p95 / p99 [ms] | ≥ 40 ms |
+| --- | ---: | ---: | ---: |
+| 640×480, przed (`w42-L0`) | 26,68 / 26,62 | 27,6 / 35,8–36,4 | 8 / 8 |
+| 640×480, `0005` | 26,45 / 26,38 | 27,5–27,6 / 35,6–36,4 | 9 / 7 |
+| 1024×768, przed | 53,39 / 53,34 | 58,7–58,9 / 80,5–80,7 | 485 / 484 |
+| 1024×768, `0005` | 53,32 / 53,29 | 58,7–59,0 / 80,6–80,9 | 481 / 481 |
+
+640×480 −0,17 ms na klatkę (ok. +0,4 fps), 1024×768 bez zmian (granica układu). Profil
+pokazał 0,6 ms mniej CPU, ale `finish` urósł z 1,20 do 1,53 ms, a `kickwait` z 1,80 do
+2,12 ms: **w części GL klatki 640×480 CPU i układ są blisko równowagi**, więc oszczędność
+CPU skraca klatkę tylko o ok. 30 %. Przez ok. 5,6 ms na klatkę (gra przed pierwszym
+rysowaniem) układ stoi, bo Quake 3 woła glFinish przed każdą zamianą buforów; w profilu Z
+sterownik tego nie wypełni.
+
+**Zamknięcie W4.** 26 (pętla Mesy i `hw_tri`) i 11 (`update` 1,36 ms, `eval_tex` 0,68 ms z
+`hwtex_validate` 0,31) dałyby przy tym przeliczniku po ok. 0,1 ms na klatkę; 11 wymaga
+pamięci podręcznej stanu tekstur (ryzyko błędów obrazu). 12 i 13 tak samo. Odłożone; dalsze
+zyski w 640×480 zależą też od pracy układu (jak w 1024×768). Stan W4 w Quake 3 640×480
+pełny ekran, profil Z: ok. 49,4 fps przed W4.1 → ok. 50,9 fps.
+

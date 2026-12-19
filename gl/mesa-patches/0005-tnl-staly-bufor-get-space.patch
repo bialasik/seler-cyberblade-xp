@@ -1,0 +1,78 @@
+--- a/src/mesa/tnl/t_context.h	2026-12-19 18:00:56
++++ b/src/mesa/tnl/t_context.h	2026-12-19 18:01:07
+@@ -536,6 +536,15 @@
+    GLubyte *block[VERT_ATTRIB_MAX];
+    GLuint nr_blocks;
+ 
++   /* tridgl: stały bufor dla get_space zamiast malloc/free przy każdym
++    * rysowaniu (HeapAlloc w Win98 kosztuje kilka us).  Zerowany w
++    * free_space; przy braku miejsca malloc jak dawniej, a następne
++    * free_space powiększa bufor.
++    */
++   GLubyte *arena;
++   GLuint arena_size, arena_used;
++   GLuint arena_want;   /* suma bloków bieżącego rysowania */
++
+ } TNLcontext;
+ 
+ 
+--- a/src/mesa/tnl/t_context.c	2026-12-19 18:00:56
++++ b/src/mesa/tnl/t_context.c	2026-12-19 18:01:07
+@@ -96,6 +96,8 @@
+ 
+    _tnl_destroy_pipeline( ctx );
+ 
++   if (tnl->arena)
++      _mesa_align_free(tnl->arena);
+    FREE(tnl);
+    ctx->swtnl_context = NULL;
+ }
+--- a/src/mesa/tnl/t_draw.c	2026-12-19 18:00:56
++++ b/src/mesa/tnl/t_draw.c	2026-12-19 18:01:07
+@@ -56,11 +56,20 @@
+ static GLubyte *get_space(GLcontext *ctx, GLuint bytes)
+ {
+    TNLcontext *tnl = TNL_CONTEXT(ctx);
++   GLubyte *space;
++   GLuint need = (bytes + 15) & ~15u;
+    TNL_PROF_BEGIN(t0);
+-   GLubyte *space = malloc(bytes);
++
++   tnl->arena_want += need;   /* suma bloków tego rysowania */
++   if (need <= tnl->arena_size - tnl->arena_used) {
++      space = tnl->arena + tnl->arena_used;
++      tnl->arena_used += need;
++   }
++   else {
++      space = malloc(bytes);
++      tnl->block[tnl->nr_blocks++] = space;
++   }
+    TNL_PROF_END(t0, 5);
+-   
+-   tnl->block[tnl->nr_blocks++] = space;
+    return space;
+ }
+ 
+@@ -72,8 +81,21 @@
+    TNL_PROF_BEGIN(t0);
+    for (i = 0; i < tnl->nr_blocks; i++)
+       free(tnl->block[i]);
+-   TNL_PROF_END(t0, 6);
+    tnl->nr_blocks = 0;
++   tnl->arena_used = 0;
++   if (tnl->arena_want > tnl->arena_size) {
++      /* Zapas 25 %, żeby rosnąca scena nie powiększała bufora co klatkę. */
++      GLuint size = tnl->arena_want + tnl->arena_want / 4;
++      GLubyte *p = (GLubyte *) _mesa_align_malloc(size, 16);
++      if (p) {
++         if (tnl->arena)
++            _mesa_align_free(tnl->arena);
++         tnl->arena = p;
++         tnl->arena_size = size;
++      }
++   }
++   tnl->arena_want = 0;
++   TNL_PROF_END(t0, 6);
+ }
+ 
+ 

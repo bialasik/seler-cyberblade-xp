@@ -22,6 +22,11 @@
 #include "tnl/t_vertex.h"
 #include "cpuprof.h"
 
+/* Łatka Mesy 0004 (t_draw.c): liczniki czasu w _tnl_draw_prims. */
+extern int _tnl_prof_on;
+extern unsigned long long _tnl_prof_t[8];
+extern unsigned _tnl_prof_n[8];
+
 #define CP_STAGES 12
 #define CP_EMITS 6
 #define CP_BITS 8192
@@ -75,6 +80,8 @@ static void cp_skip(void)
     cp.cpoly_verts = 0;
     memset(cpx_t, 0, sizeof cpx_t);
     memset(cpx_n, 0, sizeof cpx_n);
+    memset(_tnl_prof_t, 0, sizeof _tnl_prof_t);
+    memset(_tnl_prof_n, 0, sizeof _tnl_prof_n);
 }
 
 unsigned long long cpx_t[CPX_N];
@@ -258,6 +265,7 @@ void cpuprof_init(PROC *table, int n, PROC drawel)
     int i;
     cp.draw = _tnl_vbo_draw_prims;
     cp.render = -1;
+    _tnl_prof_on = 1;
     for (i = 0; i < n; i++)
         if (table[i] == drawel) {
             cp.drawel = (void (APIENTRY *)(GLenum, GLsizei, GLenum, const GLvoid *))drawel;
@@ -308,6 +316,14 @@ void cpuprof_log(void)
             if (cpx_n[i])
                 tgl_log("cpuprof:   ICD %-14s %6lu us/klatkę, %5lu wywołań/klatkę", xn[i],
                         US(cpx_t[i]), cpx_n[i] / f);
+    }
+    {
+        static const char *tn[7] = { "bind_inputs", "bind_indices", "unmap+free_space",
+            "rebase", "w bind: konwersje", "w bind: malloc", "w free: free" };
+        for (i = 0; i < 7; i++)
+            if (_tnl_prof_n[i])
+                tgl_log("cpuprof:   tnl %-18s %6lu us/klatkę, %5lu wywołań/klatkę", tn[i],
+                        US(_tnl_prof_t[i]), _tnl_prof_n[i] / f);
     }
     tgl_log("cpuprof: blokad %lu/klatkę, rysowań z blokadą %lu, bez %lu; przesunięć bazy %lu, "
             "podziałów %lu", cp.locks / f, cp.draws_locked / f, cp.draws_unlocked / f, cp.rebase, cp.split);

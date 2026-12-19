@@ -1672,6 +1672,11 @@ static int bg_tri(struct hwtri *h, GLuint e0, GLuint e1, GLuint e2, const GLfloa
         bg_close(BG_STATE);
         return 0;
     }
+    /* Zapas jest najwyżej ZB_MARGIN + ZB_GWRITE/256 + 1 (zb_slack przy G < ZB_GWRITE):
+     * poniżej tego progu wynik jest pewny bez liczenia płaszczyzny (W4.2). */
+    zmax = MAX2(MAX2(v0[2], v1[2]), v2[2]);
+    if (zmax * 65535.0f + (GLfloat)(ZB_MARGIN + (int)(ZB_GWRITE / 256) + 2) < 65535.0f)
+        return 0;
     /* Zapas ponad największe Z wierzchołków. Zwykły trójkąt: błąd interpolacji z GLBENCH q
      * (zb_slack). Zdegenerowany (pole < 0,5 px) i stromy: GLBENCH d, ok. 25 tys. trójkątów
      * z rozstępem Z do 0,41, wynik układu najwyżej 1 jednostkę Z16 ponad wierzchołkami. */
@@ -1680,7 +1685,6 @@ static int bg_tri(struct hwtri *h, GLuint e0, GLuint e1, GLuint e2, const GLfloa
         slack = ZB_MARGIN + 1;
     } else
         slack = zb_slack(g16);
-    zmax = MAX2(MAX2(v0[2], v1[2]), v2[2]);
     if (!(zmax * 65535.0f + (GLfloat)slack < 65535.0f)) {
         bg_close(BG_ZMAX);
         return 0;
