@@ -621,3 +621,15 @@ pamięci podręcznej stanu tekstur (ryzyko błędów obrazu). 12 i 13 tak samo. 
 zyski w 640×480 zależą też od pracy układu (jak w 1024×768). Stan W4 w Quake 3 640×480
 pełny ekran, profil Z: ok. 49,4 fps przed W4.1 → ok. 50,9 fps.
 
+
+### W5.0, Quake 2 i zadanie 01 (19.12.2026)
+
+Quake 2 Demo 3.14 (`tools/tecra/q2/q2run.sh`, szczegóły w docs/07, sekcja „Quake 2”). Pierwszy
+przebieg: 1,2 fps, bo cząstki (punkty wygładzone z tłumieniem) szły do swrast jako koła 40 px.
+Punkty przez układ: 48,9 fps. Zadanie 01 (tekstury zmieniane w trakcie klatki): ładowanie tylko
+zmienionego prostokąta i, gdy tekstura może być w użyciu, kopia 2D z bufora pośredniego w liście
+zamiast czekania na układ (`texstage=1`). Widać to głównie z `GL_SGIS_multitexture`
+(`sgis=1`): 28,1 → 39,1 → 42,4 fps; w dwóch przejściach (domyślnie, bez SGIS) 51,3 fps. Z SGIS
+wąskim gardłem zostaje przeliczanie stanu przy każdej zmianie mapy świateł (zadanie 11), dlatego
+SGIS domyślnie nie jest zgłaszane. Obraz: GLBENCH 220–226 bez zmian, nowe sceny 227 (punkty)
+i 228 (zmiany prostokątów w klatce) zgodne ze swrast z dokładnością do 16 bit.

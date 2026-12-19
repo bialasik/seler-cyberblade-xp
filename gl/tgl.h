@@ -70,6 +70,8 @@ struct tgl_cfg {
     int guard;      /* W4.1: trójkąty wychodzące za boki viewportu bez obcinania (pas ochronny,
                      * domyślnie 1, 0 wyłącza) */
     int guardlim;   /* granica pasa w pikselach: -guardlim … guardlim-1 */
+    int sgis;       /* 1: GL_SGIS_multitexture w GL_EXTENSIONS (wrappery w icd.c są zawsze) */
+    int texstage;   /* 1 (domyślnie): zmiana tekstury w użyciu kopią 2D w liście (hwtex.c), 0: czekanie */
     int bgdefer;    /* W3.1: tło Z=1 po pełnym Clear Z16 zbierane i wysyłane po zasłaniającym świecie
                      * (domyślnie 1, 0 wyłącza) */
     int flip;       /* 1 = SwapBuffers w pełnym ekranie przez zmianę początku obrazu (G5) */

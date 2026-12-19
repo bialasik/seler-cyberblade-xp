@@ -349,6 +349,70 @@ BOOL APIENTRY DrvSwapLayerBuffers(HDC hdc, UINT planes)
     return FALSE;
 }
 
+/*
+ * GL_SGIS_multitexture (Quake 2 3.14, GLQuake, gry na silniku Quake 2): poprzednik
+ * GL_ARB_multitexture. Wybór jednostki dotyczy stanu tekstur i tablic współrzędnych naraz.
+ * Wyliczenia jednostek jak w tych grach (TEXTURE0_SGIS 0x835E, TEXTURE1_SGIS 0x835F);
+ * wartości ARB przechodzą bez zmian. Funkcje to wrappery na wejścia ARB Mesy.
+ */
+typedef void (APIENTRY *PFN_ACT)(unsigned);
+typedef void (APIENTRY *PFN_MTC2F)(unsigned, float, float);
+typedef void (APIENTRY *PFN_MTC2FV)(unsigned, const float *);
+static PFN_ACT sg_active, sg_client;
+static PFN_MTC2F sg_mtc2f;
+static PFN_MTC2FV sg_mtc2fv;
+
+static unsigned sgis_unit(unsigned t)
+{
+    if (t >= 0x835E && t < 0x835E + 2)
+        return 0x84C0u /* GL_TEXTURE0_ARB */ + (t - 0x835E);
+    return t;
+}
+
+static void APIENTRY sgis_select(unsigned t)
+{
+    sg_active(sgis_unit(t));
+    sg_client(sgis_unit(t));
+}
+
+static void APIENTRY sgis_select_coord(unsigned t)
+{
+    sg_client(sgis_unit(t));
+}
+
+static void APIENTRY sgis_mtc2f(unsigned t, float s, float r)
+{
+    sg_mtc2f(sgis_unit(t), s, r);
+}
+
+static void APIENTRY sgis_mtc2fv(unsigned t, const float *v)
+{
+    sg_mtc2fv(sgis_unit(t), v);
+}
+
+static PROC sgis_proc(const char *name)
+{
+    if (!sg_active) {
+        sg_active = (PFN_ACT)_glapi_get_proc_address("mglActiveTextureARB");
+        sg_client = (PFN_ACT)_glapi_get_proc_address("mglClientActiveTextureARB");
+        sg_mtc2f = (PFN_MTC2F)_glapi_get_proc_address("mglMultiTexCoord2fARB");
+        sg_mtc2fv = (PFN_MTC2FV)_glapi_get_proc_address("mglMultiTexCoord2fvARB");
+        if (!sg_active || !sg_client || !sg_mtc2f || !sg_mtc2fv) {
+            sg_active = NULL;
+            return NULL;
+        }
+    }
+    if (!strcmp(name, "glSelectTextureSGIS"))
+        return (PROC)sgis_select;
+    if (!strcmp(name, "glSelectTextureCoordSetSGIS"))
+        return (PROC)sgis_select_coord;
+    if (!strcmp(name, "glMTexCoord2fSGIS") || !strcmp(name, "glMultiTexCoord2fSGIS"))
+        return (PROC)sgis_mtc2f;
+    if (!strcmp(name, "glMTexCoord2fvSGIS") || !strcmp(name, "glMultiTexCoord2fvSGIS"))
+        return (PROC)sgis_mtc2fv;
+    return NULL;
+}
+
 PROC APIENTRY DrvGetProcAddress(LPCSTR name)
 {
     char buf[128];
@@ -361,7 +425,12 @@ PROC APIENTRY DrvGetProcAddress(LPCSTR name)
         for (i = 0; name[i] && i < (int)sizeof(buf) - 2; i++)
             buf[i + 1] = name[i];
         buf[i + 1] = 0;
-        p = (PROC)_glapi_get_proc_address(buf);
+        /* SGIS przed Mesą: _glapi_get_proc_address zwraca dla nieznanej nazwy pusty,
+         * dynamicznie utworzony wpis tablicy zamiast NULL. */
+        if (strstr(name, "SGIS"))
+            p = sgis_proc(name);
+        if (!p)
+            p = (PROC)_glapi_get_proc_address(buf);
     }
     if (name && *name == 'w')
         p = tgl_wgl_proc(name);
@@ -443,6 +512,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.bgdefer = GetPrivateProfileIntA("gl", "bgdefer", 1, TGL_INI);
         tgl_cfg.guard = GetPrivateProfileIntA("gl", "guard", 1, TGL_INI);
         tgl_cfg.guardlim = GetPrivateProfileIntA("gl", "guardlim", 2048, TGL_INI);
+        tgl_cfg.texstage = GetPrivateProfileIntA("gl", "texstage", 1, TGL_INI);
+        tgl_cfg.sgis = GetPrivateProfileIntA("gl", "sgis", 0, TGL_INI);
         tgl_cfg.flip = GetPrivateProfileIntA("gl", "flip", 0, TGL_INI);
         tgl_cfg.zalways = GetPrivateProfileIntA("gl", "zalways", 0, TGL_INI);
         tgl_cfg.zskip = GetPrivateProfileIntA("gl", "zskip", 0, TGL_INI);
@@ -468,10 +539,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             exe[0] = 0;
         tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d vram=%d"
                 " tri=%d dither=%d listkb=%d tex=%d tex32=%d lclear=%d lpresent=%d vreuse=%d lazy=%d"
-                " alphazero=%d earlyclear=%d coverage=%d nokick=%d lodfix=%d sqclip=%d alphacut=%d lazyfinish=%d flip=%d frontsort=%d alphaclip=%d zskip=%d zmargin=%d grid=%d bgdefer=%d guard=%d", exe, tgl_cfg.null, tgl_cfg.hw,
+                " alphazero=%d earlyclear=%d coverage=%d nokick=%d lodfix=%d sqclip=%d alphacut=%d lazyfinish=%d flip=%d frontsort=%d alphaclip=%d zskip=%d zmargin=%d grid=%d bgdefer=%d guard=%d texstage=%d sgis=%d", exe, tgl_cfg.null, tgl_cfg.hw,
                 tgl_cfg.vram, tgl_cfg.tri, tgl_cfg.dither, tgl_cfg.listkb, tgl_cfg.tex, tgl_cfg.tex32,
                 tgl_cfg.lclear, tgl_cfg.lpresent, tgl_cfg.vreuse, tgl_cfg.lazy, tgl_cfg.alphazero,
-                tgl_cfg.earlyclear, tgl_cfg.coverage, tgl_cfg.nokick, tgl_cfg.lodfix, tgl_cfg.sqclip, tgl_cfg.alphacut, tgl_cfg.lazyfinish, tgl_cfg.flip, tgl_cfg.frontsort, tgl_cfg.alphaclip, tgl_cfg.zskip, tgl_cfg.zmargin, tgl_cfg.grid, tgl_cfg.bgdefer, tgl_cfg.guard);
+                tgl_cfg.earlyclear, tgl_cfg.coverage, tgl_cfg.nokick, tgl_cfg.lodfix, tgl_cfg.sqclip, tgl_cfg.alphacut, tgl_cfg.lazyfinish, tgl_cfg.flip, tgl_cfg.frontsort, tgl_cfg.alphaclip, tgl_cfg.zskip, tgl_cfg.zmargin, tgl_cfg.grid, tgl_cfg.bgdefer, tgl_cfg.guard, tgl_cfg.texstage, tgl_cfg.sgis);
     } else if (reason == DLL_PROCESS_DETACH) {
         tgl_log("koniec procesu");
         tgl_surf_flip_off();

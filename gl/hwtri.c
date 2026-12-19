@@ -961,7 +961,7 @@ static void eval_regs(struct hwtri *h)
     h->regs[S2C94] = color_mask(ctx->Color.ColorMask[0]);
     h->unfilled = ctx->Polygon.FrontMode != GL_FILL || ctx->Polygon.BackMode != GL_FILL;
     h->hwlines = !ctx->Line.SmoothFlag && !ctx->Line.StippleFlag;
-    h->hwpoints = !ctx->Point.SmoothFlag && !ctx->Point._Attenuated && !ctx->Point.PointSprite;
+    h->hwpoints = !ctx->Point.PointSprite;
 }
 
 /* x' = x - 0,5 i y' = H - y - 0,5: środki pikseli D3D w liczbach całkowitych, wiersz 0 u góry. */
@@ -1476,12 +1476,13 @@ static void sw_line(struct hwtri *h, const GLfloat *v0, const GLfloat *v1)
     h->swprims++;
 }
 
-static void sw_point(struct hwtri *h, const GLfloat *v)
+static void sw_point(struct hwtri *h, const GLfloat *v, GLfloat size)
 {
     SWvertex s;
 
     sw_begin(h);
     to_sw(h, v, &s);
+    s.pointSize = size;     /* to_sw daje glPointSize; tłumienie liczy etap tnl na wierzchołek */
     _swrast_Point(h->ctx, &s);
     h->swprims++;
 }
@@ -1732,11 +1733,10 @@ static void bg_log(void)
 /* ------------------------------------------------------------- linie, punkty, tryby wielokątów */
 
 /* Czworokąt (a, b, c, d): trójkąt (a, b, c) i (a, c, d) z jednym nowym wierzchołkiem. */
-static void emit_quad(struct hwtri *h, GLfloat q[4][10])
+/* Początek czworokąta albo koła (linie, punkty): koniec odroczeń i przy zskip zapis Z
+ * w obrysie lx..hx, ly..hy (współrzędne układu) z najmniejszym Z prymitywu. */
+static void prim_begin(struct hwtri *h, GLfloat lx, GLfloat ly, GLfloat hx, GLfloat hy, GLfloat z)
 {
-    int vw = h->vw;
-    DWORD *p;
-
     bg_close(BG_STATE);
     asc_restore(h);
     if (tgl_cfg.zskip && h->zrb) {
@@ -1744,19 +1744,27 @@ static void emit_quad(struct hwtri *h, GLfloat q[4][10])
         if ((h->regs[S2C04] & (EN_ZTEST | EN_ZWRITE)) == (EN_ZTEST | EN_ZWRITE)) {
             GLcontext *ctx = h->ctx;
             struct zb_rect r = zs_rect(h);
-            GLfloat lx = q[0][0], hx = q[0][0], ly = q[0][1], hy = q[0][1], z = q[0][2];
-            int i;
-            for (i = 1; i < 4; i++) {
-                lx = MIN2(lx, q[i][0]); hx = MAX2(hx, q[i][0]);
-                ly = MIN2(ly, q[i][1]); hy = MAX2(hy, q[i][1]);
-                z = MIN2(z, q[i][2]);
-            }
             if (ctx->Polygon.OffsetLine || ctx->Polygon.OffsetPoint || ctx->Polygon.OffsetFill)
                 z = 0.0f;
             zb_sync(&zb, h->zrb, h->W, h->H, tgl_surf_lost_gen);
             zb_write_box(&zb, lx, ly, hx, hy, z, &r);
         }
     }
+}
+
+static void emit_quad(struct hwtri *h, GLfloat q[4][10])
+{
+    int vw = h->vw;
+    DWORD *p;
+    GLfloat lx = q[0][0], hx = q[0][0], ly = q[0][1], hy = q[0][1], z = q[0][2];
+    int i;
+
+    for (i = 1; i < 4; i++) {
+        lx = MIN2(lx, q[i][0]); hx = MAX2(hx, q[i][0]);
+        ly = MIN2(ly, q[i][1]); hy = MAX2(hy, q[i][1]);
+        z = MIN2(z, q[i][2]);
+    }
+    prim_begin(h, lx, ly, hx, hy, z);
     p = reserve(h, 2 + 4 * vw);
 
     p[0] = h->cmd;
@@ -1816,21 +1824,38 @@ static void line_emit(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, con
 }
 
 /*
+ * Rozmiar punktu jak w swrast (get_size w s_points.c): z tłumieniem (EXT_point_parameters)
+ * rozmiar wierzchołka z etapu tnl, inaczej glPointSize; potem granice użytkownika
+ * (GL_POINT_SIZE_MIN/MAX) i implementacji.
+ */
+static GLfloat point_size(GLcontext *ctx, GLuint e)
+{
+    GLfloat size = ctx->Point.Size;
+
+    if (ctx->Point._Attenuated) {
+        const GLvector4f *ps = TNL_CONTEXT(ctx)->vb.AttribPtr[_TNL_ATTRIB_POINTSIZE];
+        if (ps && ps->data)
+            size = *(const GLfloat *)((const GLubyte *)ps->data + e * ps->stride);
+    }
+    size = CLAMP(size, ctx->Point.MinSize, ctx->Point.MaxSize);
+    if (ctx->Point.SmoothFlag)
+        return CLAMP(size, ctx->Const.MinPointSizeAA, ctx->Const.MaxPointSizeAA);
+    return CLAMP(size, ctx->Const.MinPointSize, ctx->Const.MaxPointSize);
+}
+
+/*
  * Punkt jako kwadrat o boku round(rozmiar). Środek jak w GL: przy boku nieparzystym w środku
  * piksela, przy parzystym na rogu. Współrzędne sprzętowe: x' = x - 0,5, y' = H - y - 0,5.
  */
-static void point_emit(struct hwtri *h, const GLfloat *v)
+static void point_emit(struct hwtri *h, const GLfloat *v, GLfloat size)
 {
-    GLcontext *ctx = h->ctx;
     GLfloat q[4][10];
-    GLfloat sz = (GLfloat)(int)(ctx->Point.Size + 0.5f), cx, cy, r;
+    GLfloat sz = (GLfloat)(int)(size + 0.5f), cx, cy, r;
     size_t n = h->vw * sizeof(GLfloat);
     int i;
 
     if (sz < 1)
         sz = 1;
-    if (sz > ctx->Const.MaxPointSize)
-        sz = ctx->Const.MaxPointSize;
     if ((int)sz & 1) {
         cx = FLOORF(v[0] + 0.5f);
         cy = CEILF(v[1] + 0.5f) - 1.0f;
@@ -1849,6 +1874,122 @@ static void point_emit(struct hwtri *h, const GLfloat *v)
     h->points++;
 }
 
+/*
+ * Punkt wygładzony (GL_POINT_SMOOTH) jak smooth_point w swrast: koło o promieniu
+ * r = rozmiar/2 wokół pozycji wierzchołka, pokrycie 1 do odległości r - 0,707 i 0 od
+ * r + 0,707 (środki pikseli), pokrycie mnoży alfę. W układzie: wielokąt wewnętrzny
+ * z alfą wierzchołka i pierścień do promienia zewnętrznego z alfą 0; liniowa interpolacja
+ * koloru daje brzeg bliski swrast. Przy małym promieniu wewnętrznym wachlarz ze środka.
+ * Współrzędne układu: środki pikseli w liczbach całkowitych, środek koła (v[0], v[1]).
+ */
+#define DISC_MAX 24
+static const GLfloat *disc_dir(int n)
+{
+    static GLfloat tab[DISC_MAX + 1][DISC_MAX][2];
+    static char ready[DISC_MAX + 1];
+    int i;
+
+    if (!ready[n]) {
+        /* Obrót o pół kroku: bez wierzchołka na osiach (garby w wierszu albo kolumnie
+         * pikseli). Promień między wielokątem wpisanym a opisanym (1/cos(pi/2n)), żeby
+         * środki pikseli przy łuku wypadały po tej samej stronie co w kole. */
+        double k = 1.0 / cos(M_PI / (2.0 * n));
+        for (i = 0; i < n; i++) {
+            double a = 2.0 * M_PI * (i + 0.5) / n;
+            tab[n][i][0] = (GLfloat)(cos(a) * k);
+            tab[n][i][1] = (GLfloat)(sin(a) * k);
+        }
+        ready[n] = 1;
+    }
+    return &tab[n][0][0];
+}
+
+static void disc_emit(struct hwtri *h, const GLfloat *v, GLfloat size)
+{
+    int vw = h->vw, n, i, center;
+    size_t nb = vw * sizeof(GLfloat);
+    GLfloat r = 0.5f * size, rin = r - 0.7071f, rout = r + 0.7071f;
+    GLfloat in[DISC_MAX][10], out[DISC_MAX][10], c[10];
+    const GLfloat *d;
+    DWORD *p;
+
+    /* Boki co ok. 3 px obwodu zewnętrznego; cięciwa odstaje od łuku najwyżej o ok. 0,2 px. */
+    n = (int)(2.0f * (GLfloat)M_PI * rout / 3.0f) + 1;
+    n = CLAMP(n, 12, DISC_MAX);
+    d = disc_dir(n);
+    center = rin < 0.5f;
+    memcpy(c, v, nb);
+    for (i = 0; i < n; i++) {
+        memcpy(out[i], v, nb);
+        out[i][0] = v[0] + rout * d[2 * i];
+        out[i][1] = v[1] + rout * d[2 * i + 1];
+        ((GLubyte *)&out[i][4])[3] = 0;
+        if (!center) {
+            memcpy(in[i], v, nb);
+            in[i][0] = v[0] + rin * d[2 * i];
+            in[i][1] = v[1] + rin * d[2 * i + 1];
+        }
+    }
+    prim_begin(h, v[0] - rout, v[1] - rout, v[0] + rout, v[1] + rout, v[2]);
+    if (center) {
+        /* Wachlarz: środek, out[0..n-1], out[0]. */
+        p = reserve(h, n + (n + 2) * vw);   /* 3 + (n - 1) wierzchołków */
+        p[0] = h->cmd;
+        put_vertex(p + 1, c, vw);
+        put_vertex(p + 1 + vw, out[0], vw);
+        put_vertex(p + 1 + 2 * vw, out[1], vw);
+        p += 1 + 3 * vw;
+        for (i = 2; i <= n; i++) {
+            p[0] = (h->cmd & ~CMD_SLOTS) | CMD_FAN;
+            put_vertex(p + 1, out[i % n], vw);
+            p += 1 + vw;
+        }
+    } else {
+        /* Wnętrze: wachlarz in[0], in[1..n-1]. Pierścień: pasek in0, out0, in1, out1, ...,
+         * in0, out0; w układzie co drugi trójkąt paska to 0x7000, pozostałe 0x3800 (docs/08). */
+        p = reserve(h, 2 + 6 * vw + (3 * n - 4) * (1 + vw));   /* wnętrze n, pierścień 2n + 1 */
+        p[0] = h->cmd;
+        put_vertex(p + 1, in[0], vw);
+        put_vertex(p + 1 + vw, in[1], vw);
+        put_vertex(p + 1 + 2 * vw, in[2], vw);
+        p += 1 + 3 * vw;
+        for (i = 3; i < n; i++) {
+            p[0] = (h->cmd & ~CMD_SLOTS) | CMD_FAN;
+            put_vertex(p + 1, in[i], vw);
+            p += 1 + vw;
+        }
+        p[0] = h->cmd;
+        put_vertex(p + 1, in[0], vw);
+        put_vertex(p + 1 + vw, out[0], vw);
+        put_vertex(p + 1 + 2 * vw, in[1], vw);
+        p += 1 + 3 * vw;
+        for (i = 1; i <= n; i++) {
+            p[0] = (h->cmd & ~CMD_SLOTS) | CMD_STRIP;
+            put_vertex(p + 1, out[i % n], vw);
+            p += 1 + vw;
+            if (i < n) {
+                p[0] = (h->cmd & ~CMD_SLOTS) | CMD_FAN;
+                put_vertex(p + 1, in[(i + 1) % n], vw);
+                p += 1 + vw;
+            }
+        }
+    }
+    tgl_list.p = p;
+    h->sv_p = NULL;
+    h->points++;
+}
+
+static void hw_point(struct hwtri *h, GLuint e)
+{
+    GLcontext *ctx = h->ctx;
+    GLfloat size = point_size(ctx, e);
+
+    if (ctx->Point.SmoothFlag)
+        disc_emit(h, vert(ctx, e), size);
+    else
+        point_emit(h, vert(ctx, e), size);
+}
+
 static void hw_points(GLcontext *ctx, GLuint first, GLuint last)
 {
     struct hwtri *h = H_(ctx);
@@ -1864,9 +2005,9 @@ static void hw_points(GLcontext *ctx, GLuint first, GLuint last)
         if (VB->ClipMask[e])
             continue;
         if (h->hwpoints)
-            point_emit(h, vert(ctx, e));
+            hw_point(h, e);
         else
-            sw_point(h, vert(ctx, e));
+            sw_point(h, vert(ctx, e), point_size(ctx, e));
     }
 }
 
@@ -1933,9 +2074,9 @@ static void unfilled(struct hwtri *h, const GLuint *e, int n, GLfloat cc)
             continue;
         if (mode == GL_POINT) {
             if (h->hwpoints)
-                point_emit(h, vert(ctx, e[i]));
+                hw_point(h, e[i]);
             else
-                sw_point(h, vert(ctx, e[i]));
+                sw_point(h, vert(ctx, e[i]), point_size(ctx, e[i]));
         } else if (h->hwlines) {
             line_emit(h, vert(ctx, e[i]), vert(ctx, e[(i + 1) % n]), flat);
         } else {

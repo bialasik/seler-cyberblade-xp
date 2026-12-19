@@ -80,6 +80,7 @@ struct tgl_ctx {
  */
 static const char *const g_ext_order[] = {
     "GL_ARB_multitexture",
+    "GL_SGIS_multitexture",     /* nasze wrappery w icd.c, gdy jest ARB */
     "GL_EXT_compiled_vertex_array",
     "GL_EXT_texture_env_add",
     "GL_ARB_texture_env_add",
@@ -122,20 +123,33 @@ static const char *const g_ext_off[] = {
     "GL_ARB_shading_language_120",
 };
 
+/* Rozszerzenie włączone: w Mesie albo nasze (wrappery w icd.c). */
+static int ext_on(struct tgl_ctx *c, const char *name)
+{
+    /* Quake 2 3.14 z SGIS: 42,4 fps wobec 51,3 przez dwa przejścia (mapa świateł przy każdej
+     * powierzchni, koszt przeliczenia stanu), więc domyślnie nie zgłaszamy (sgis=1 włącza). */
+    if (!strcmp(name, "GL_SGIS_multitexture")) {
+        if (!tgl_cfg.sgis)
+            return 0;
+        name = "GL_ARB_multitexture";
+    }
+    return _mesa_extension_is_enabled(&c->gl, name);
+}
+
 static const char *build_ext_string(struct tgl_ctx *c)
 {
     size_t len = 1, i;
     char *s;
 
     for (i = 0; i < sizeof(g_ext_order) / sizeof(g_ext_order[0]); i++)
-        if (_mesa_extension_is_enabled(&c->gl, g_ext_order[i]))
+        if (ext_on(c, g_ext_order[i]))
             len += strlen(g_ext_order[i]) + 1;
     s = malloc(len);
     if (!s)
         return "";
     s[0] = 0;
     for (i = 0; i < sizeof(g_ext_order) / sizeof(g_ext_order[0]); i++)
-        if (_mesa_extension_is_enabled(&c->gl, g_ext_order[i])) {
+        if (ext_on(c, g_ext_order[i])) {
             strcat(s, g_ext_order[i]);
             strcat(s, " ");
         }

@@ -48,6 +48,8 @@ struct ttex {
     struct tgl_tsurf lev[HWTEX_MAXLEV];
     DWORD bytes;
     DWORD dirty;                    /* bity poziomów Mesy (numer bezwzględny) do załadowania */
+    DWORD part;                     /* z nich: zmieniony tylko prostokąt rect[] (TexSubImage) */
+    GLushort rect[32][4];           /* x0, y0, x1, y1 (bez x1, y1) zmian od załadowania */
     DWORD lost_gen;
     int used;                       /* trafiła do listy od ostatniego końca pracy układu */
     DWORD used_epoch;               /* numer listy, w której była ostatnio */
@@ -65,7 +67,7 @@ static struct {
     struct ttex *head, *tail;
     DWORD frame;
     DWORD bytes, peak;
-    DWORD loads, load_bytes, evicts, oom, fails;
+    DWORD loads, load_bytes, evicts, oom, fails, parts;
     int logged;
     DWORD shared_gen;               /* zmiany palety wspólnej */
 } tx;
@@ -376,46 +378,87 @@ static int edges_black(const struct gl_texture_image *img, GLuint bpp)
     return 1;
 }
 
+/* Prostokąt do załadowania: cały poziom albo suma zmian z TexSubImage (przycięta). */
+struct trect { GLuint x0, y0, x1, y1; };
+
+static void load_rect(const struct ttex *t, int i, const struct gl_texture_image *img,
+                      struct trect *r)
+{
+    int lev = t->first + i;
+
+    r->x0 = r->y0 = 0;
+    r->x1 = img->Width;
+    r->y1 = img->Height;
+    if (t->part & (1u << lev)) {
+        const GLushort *q = t->rect[lev];
+        r->x0 = MIN2(q[0], img->Width);
+        r->y0 = MIN2(q[1], img->Height);
+        r->x1 = MIN2(q[2], img->Width);
+        r->y1 = MIN2(q[3], img->Height);
+        if (r->x1 < r->x0)
+            r->x1 = r->x0;
+        if (r->y1 < r->y0)
+            r->y1 = r->y0;
+    }
+}
+
+/* Cel zapisu tekseli: teksel (x, y) prostokąta trafia pod mem + (y - oy) * pitch + (x - ox) * bpp.
+ * Poziom w karcie: mem = lev.mem, ox = oy = 0; bufor pośredni: początek przydzielonych wierszy
+ * i lewy górny róg prostokąta. */
+struct tdst { BYTE *mem; LONG pitch; GLuint ox, oy; };
+
 /* Poziom z paletą: indeksy na teksele formatu t->ci_fmt. */
-static void tex_load_ci(struct ttex *t, int i, const struct gl_color_table *pal)
+static void tex_load_ci(struct ttex *t, int i, const struct gl_color_table *pal,
+                        const struct tdst *to)
 {
     struct gl_texture_image *img = t->base.Image[0][t->first + i];
     GLuint bpp = _mesa_get_format_bytes(t->ci_fmt), mask = pal->Size - 1, x, y;
     GLuint lut[256];
-    BYTE *dst = t->lev[i].mem;
-    LONG pitch = t->lev[i].pitch;
+    BYTE *dst;
+    LONG pitch = to->pitch;
+    struct trect r;
 
+    load_rect(t, i, img, &r);
+    dst = to->mem - (LONG)to->oy * pitch - (LONG)(to->ox * bpp);
     palette_texels(pal, t->ci_fmt, lut);
-    for (y = 0; y < img->Height; y++) {
+    for (y = r.y0; y < r.y1; y++) {
         const GLubyte *s = (const GLubyte *)img->Data + (size_t)y * img->RowStride;
         BYTE *d = dst + y * pitch;
         switch (bpp) {
         case 1:
-            for (x = 0; x < img->Width; x++)
+            for (x = r.x0; x < r.x1; x++)
                 d[x] = (BYTE)lut[s[x] & mask];
             break;
         case 2:
-            for (x = 0; x < img->Width; x++)
+            for (x = r.x0; x < r.x1; x++)
                 ((WORD *)d)[x] = (WORD)lut[s[x] & mask];
             break;
         default:
-            for (x = 0; x < img->Width; x++)
+            for (x = r.x0; x < r.x1; x++)
                 ((DWORD *)d)[x] = lut[s[x] & mask];
         }
     }
     t->black &= ~(1u << i);
     tx.loads++;
-    tx.load_bytes += img->Width * bpp * img->Height;
+    if (r.x1 - r.x0 < img->Width || r.y1 - r.y0 < img->Height)
+        tx.parts++;
+    tx.load_bytes += (r.x1 - r.x0) * bpp * (r.y1 - r.y0);
 }
 
-static void tex_load(struct ttex *t, int i)
+static void tex_load(struct ttex *t, int i, const struct tdst *to)
 {
     struct gl_texture_image *img = t->base.Image[0][t->first + i];
     GLuint bpp = _mesa_get_format_bytes(img->TexFormat);
-    GLuint rowb = img->Width * bpp, srcs = img->RowStride * bpp, y;
+    GLuint srcs = img->RowStride * bpp, y, rowb;
     const GLubyte *src = img->Data;
-    BYTE *dst = t->lev[i].mem;
-    LONG pitch = t->lev[i].pitch;
+    LONG pitch = to->pitch;
+    BYTE *dst = to->mem - (LONG)to->oy * pitch - (LONG)(to->ox * bpp);
+    struct trect r;
+
+    /* Metadane (obrysy, czarne brzegi) zawsze z całego poziomu w RAM: po zmianie prostokąta
+     * mogą być inne, a odczyt z RAM jest tani wobec zapisu do karty. */
+    load_rect(t, i, img, &r);
+    rowb = (r.x1 - r.x0) * bpp;
 
     if (!i && tgl_cfg.sqclip == 2) {
         unsigned rgb = img->TexFormat == MESA_FORMAT_RGB565 ? 0xffff :
@@ -437,14 +480,160 @@ static void tex_load(struct ttex *t, int i)
             && img->Width == img->Height && img->Width >= 8)
             corners_scan(&t->corners, img->Width, img->RowStride, (const GLushort *)src);
     }
-    for (y = 0; y < img->Height; y++)
-        memcpy(dst + y * pitch, src + y * srcs, rowb);
+    for (y = r.y0; y < r.y1; y++)
+        memcpy(dst + y * pitch + r.x0 * bpp, src + y * srcs + r.x0 * bpp, rowb);
     if (tgl_cfg.sqclip && edges_black(img, bpp))
         t->black |= 1u << i;
     else
         t->black &= ~(1u << i);
     tx.loads++;
-    tx.load_bytes += rowb * img->Height;
+    if (r.x1 - r.x0 < img->Width || r.y1 - r.y0 < img->Height)
+        tx.parts++;
+    tx.load_bytes += rowb * (r.y1 - r.y0);
+}
+
+/* ------------------------------------------------------------- bufor pośredni */
+
+/*
+ * Zmiana prostokąta tekstury, której układ może jeszcze używać (docs/15, zadanie 01): zamiast
+ * czekać na koniec list, teksele idą do bufora pośredniego w karcie, a do listy kopia 2D do
+ * tekstury, więc układ zmienia ją w kolejności z rysowaniem (mapy świateł Quake 2 przy
+ * światłach dynamicznych: kilkanaście zmian na klatkę). Wiersze bufora przydzielane po kolei;
+ * wiersz wolny, gdy lista z jego kopią jest skończona (epoki list jak przy teksturach).
+ * Silnik 2D kopiuje piksele pulpitu, więc tylko przy pulpicie 16 bpp; teksele 8 i 32 bit
+ * jako pary albo połówki pikseli 16 bit.
+ */
+#define STAGE_W     512             /* pikseli 16 bit w wierszu */
+#define STAGE_H     256
+#define STAGE_REC   64
+static struct {
+    struct tgl_tsurf s;
+    int state;                      /* 0 jeszcze nie, 1 jest, -1 nie da się */
+    int head;                       /* następny wiersz */
+    struct { int y0, y1; DWORD epoch; } rec[STAGE_REC];
+    int nrec;
+    DWORD copies, bytes, waits, fallback;
+} st;
+
+static int desk16(void)
+{
+    static int v = -1;
+    static DWORD gen;
+
+    if (v < 0 || gen != tgl_surf_lost_gen) {
+        HDC dc = GetDC(NULL);
+        v = dc && GetDeviceCaps(dc, BITSPIXEL) == 16;
+        if (dc)
+            ReleaseDC(NULL, dc);
+        gen = tgl_surf_lost_gen;
+    }
+    return v;
+}
+
+static int stage_ready(void)
+{
+    if (st.state == 1 && !tgl_tsurf_alive(&st.s)) {
+        ZeroMemory(&st.s, sizeof st.s);
+        st.state = 0;
+    }
+    if (st.state == 1 && tgl_tsurf_restore(&st.s) < 0) {
+        tgl_tsurf_free(&st.s);
+        st.state = 0;
+    }
+    if (st.state == 0) {
+        st.state = tgl_tsurf_create(&st.s, STAGE_W, STAGE_H, TGL_TF_565) == 0
+                   && !(st.s.off & 15) && !(st.s.pitch & 15) && st.s.pitch <= 0x3FF0 ? 1 : -1;
+        if (st.state < 0)
+            tgl_log("hwtex: bez bufora pośredniego dla zmian tekstur w użyciu");
+        st.head = 0;
+        st.nrec = 0;
+    }
+    return st.state == 1;
+}
+
+/* Pierwszy z h wolnych wierszy bufora; przy zajętym wierszu czekamy na układ. */
+static int stage_rows(int h)
+{
+    int y0, i, j, busy = 0;
+
+    if (st.head + h > STAGE_H)
+        st.head = 0;
+    y0 = st.head;
+    for (i = 0; i < st.nrec; i++)
+        if (st.rec[i].y0 < y0 + h && y0 < st.rec[i].y1
+            && (LONG)(st.rec[i].epoch - tgl_done_epoch) >= 0)
+            busy = 1;
+    if (busy || st.nrec == STAGE_REC) {
+        engine_sync();
+        st.waits++;
+    }
+    for (i = j = 0; i < st.nrec; i++)
+        if ((LONG)(st.rec[i].epoch - tgl_done_epoch) >= 0)
+            st.rec[j++] = st.rec[i];
+    st.nrec = j;
+    st.head = y0 + h;
+    return y0;
+}
+
+/* 1: prostokąt poziomu i jest w liście jako kopia 2D (bez czekania na układ). */
+static int stage_level(struct ttex *t, int i, const struct gl_color_table *pal)
+{
+    struct gl_texture_image *img = t->base.Image[0][t->first + i];
+    gl_format f = pal ? t->ci_fmt : img->TexFormat;
+    GLuint bpp = _mesa_get_format_bytes(f), x0, x1, w16, h;
+    struct tgl_tsurf *lv = &t->lev[i];
+    struct trect r;
+    struct tdst to;
+    int y0;
+
+    if (!(t->part & (1u << (t->first + i))) || !desk16() || (lv->off & 15) || (lv->pitch & 15)
+        || lv->pitch > 0x3FF0)
+        return 0;
+    load_rect(t, i, img, &r);
+    if (r.x1 <= r.x0 || r.y1 <= r.y0)
+        return 1;
+    if (bpp == 1) {                         /* L8: pełne pary tekseli */
+        r.x0 &= ~1u;
+        r.x1 = MIN2((r.x1 + 1) & ~1u, img->Width);
+        if ((r.x1 - r.x0) & 1)
+            return 0;
+    } else if (bpp != 2 && bpp != 4)
+        return 0;
+    x0 = r.x0 * bpp / 2;
+    x1 = r.x1 * bpp / 2;
+    w16 = x1 - x0;
+    h = r.y1 - r.y0;
+    if (w16 > STAGE_W || h > STAGE_H || !stage_ready())
+        return 0;
+    if (tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok)
+        return 0;
+    y0 = stage_rows((int)h);
+    /* Zapis z sumą prostokątów przyciętą jak wyżej (L8: do par). */
+    t->rect[t->first + i][0] = (GLushort)r.x0;
+    t->rect[t->first + i][2] = (GLushort)r.x1;
+    to.mem = st.s.mem + (LONG)y0 * st.s.pitch;
+    to.pitch = st.s.pitch;
+    to.ox = r.x0;
+    to.oy = r.y0;
+    if (pal)
+        tex_load_ci(t, i, pal, &to);
+    else
+        tex_load(t, i, &to);
+    __asm__ __volatile__("lock; addl $0, (%%esp)" ::: "memory");
+    if (!tgl_list_copy2d(TGL_SURF2D(lv->off, lv->pitch), (int)x0, (int)r.y0,
+                         TGL_SURF2D(st.s.off, st.s.pitch), 0, y0, (int)w16, (int)h)) {
+        st.fallback++;
+        return 0;                           /* bufor pośredni zapisany na próżno; ładujemy wprost */
+    }
+    st.rec[st.nrec].y0 = y0;
+    st.rec[st.nrec].y1 = y0 + (int)h;
+    st.rec[st.nrec].epoch = tgl_list_epoch;
+    st.nrec++;
+    st.copies++;
+    st.bytes += w16 * 2 * h;
+    t->used = 1;
+    t->used_epoch = tgl_list_epoch;
+    return 1;
 }
 
 /* ------------------------------------------------------------- zewnętrzne */
@@ -485,7 +674,7 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
         if (t->pal_key != key) {
             t->pal_key = key;
             t->ci_fmt = palette_format(pal);
-            t->dirty = ~0u;
+            t->dirty = ~0u, t->part = 0;
         }
         tf = mesa_to_tf(t->ci_fmt, &code);
     } else
@@ -526,7 +715,7 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
                 break;
             }
             if (r > 0)
-                t->dirty = ~0u;
+                t->dirty = ~0u, t->part = 0;
         }
     }
     if (!t->nlev) {
@@ -548,7 +737,7 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
             }
             return 0;
         }
-        t->dirty = ~0u;
+        t->dirty = ~0u, t->part = 0;
         tex_layout(t);
     } else if (t->lost_gen != tgl_surf_lost_gen) {
         /* DirectDraw mógł zmienić adresy i odstępy wierszy. */
@@ -558,25 +747,37 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
     mask = (n >= 32 ? ~0u : (1u << n) - 1) << first;
     if (t->dirty & mask) {
         hwtri_bg_flush(1);
-        if (maybe_busy(t) && !synced) {
-            CPX_BEGIN(ts);
-            engine_sync();
-            CPX_END(ts, CPX_TEXSYNC);
-            synced = 1;
-        }
         for (i = 0; i < n; i++)
             if (t->dirty & (1u << (first + i)))
             {
                 unsigned long long t0 = tgl_tsc();
+                struct tdst to;
+                if (!synced && maybe_busy(t)) {
+                    if (tgl_cfg.texstage && stage_level(t, i, pal)) {
+                        TP_ADD(TP_TEXLOAD, t0);
+                        continue;
+                    }
+                    {
+                        CPX_BEGIN(ts);
+                        engine_sync();
+                        CPX_END(ts, CPX_TEXSYNC);
+                    }
+                    synced = 1;
+                    t0 = tgl_tsc();
+                }
+                to.mem = t->lev[i].mem;
+                to.pitch = t->lev[i].pitch;
+                to.ox = to.oy = 0;
                 if (pal)
-                    tex_load_ci(t, i, pal);
+                    tex_load_ci(t, i, pal, &to);
                 else
-                    tex_load(t, i);
+                    tex_load(t, i, &to);
                 TP_ADD(TP_TEXLOAD, t0);
             }
         __asm__ __volatile__("lock; addl $0, (%%esp)" ::: "memory");
     }
     t->dirty = 0;
+    t->part = 0;
     t->frame = tx.frame;
     lru_front(t);
 
@@ -636,9 +837,14 @@ void hwtex_frame(void)
 
 void hwtex_log_stats(void)
 {
-    tgl_log("hwtex: w karcie %lu KB (szczyt %lu KB), załadowań poziomów %lu (%lu KB), usunięć %lu,"
-            " braków pamięci %lu, tekstur poza kartą %lu", tx.bytes >> 10, tx.peak >> 10, tx.loads,
-            tx.load_bytes >> 10, tx.evicts, tx.oom, tx.fails);
+    tgl_log("hwtex: w karcie %lu KB (szczyt %lu KB), załadowań poziomów %lu (%lu KB, w tym"
+            " fragmentów %lu), usunięć %lu, braków pamięci %lu, tekstur poza kartą %lu",
+            tx.bytes >> 10, tx.peak >> 10, tx.loads, tx.load_bytes >> 10, tx.parts, tx.evicts,
+            tx.oom, tx.fails);
+    if (st.copies || st.state)
+        tgl_log("hwtex: zmiany tekstur w użyciu przez kopię 2D w liście: %lu (%lu KB), czekań na"
+                " wolne wiersze %lu, kopii nieudanych %lu, bufor %s", st.copies, st.bytes >> 10,
+                st.waits, st.fallback, st.state > 0 ? "jest" : st.state < 0 ? "niedostępny" : "nieużyty");
 }
 
 /* ------------------------------------------------------------- funkcje Mesy */
@@ -736,8 +942,38 @@ static inline void mark(struct gl_texture_object *obj, GLint level)
 {
     if (obj == mirror_tex)
         mirror_tex = NULL;
-    if (obj && level >= 0 && level < 32)
+    if (obj && level >= 0 && level < 32) {
         T_(obj)->dirty |= 1u << level;
+        T_(obj)->part &= ~(1u << level);
+    }
+}
+
+/* Zmiana prostokąta (glTexSubImage2D): przy następnym ładowaniu tylko suma prostokątów,
+ * chyba że poziom jest już do załadowania w całości. */
+static inline void mark_rect(struct gl_texture_object *obj, GLint level, GLint x, GLint y,
+                             GLsizei w, GLsizei h)
+{
+    struct ttex *t = T_(obj);
+    DWORD bit;
+    GLushort *r;
+
+    if (!obj || level < 0 || level >= 32 || w <= 0 || h <= 0 || x < 0 || y < 0
+        || x + w > 0xFFFF || y + h > 0xFFFF) {
+        mark(obj, level);
+        return;
+    }
+    if (obj == mirror_tex)
+        mirror_tex = NULL;
+    bit = 1u << level;
+    r = t->rect[level];
+    if (!(t->dirty & bit)) {
+        t->dirty |= bit;
+        t->part |= bit;
+        r[0] = (GLushort)x; r[1] = (GLushort)y; r[2] = (GLushort)(x + w); r[3] = (GLushort)(y + h);
+    } else if (t->part & bit) {
+        r[0] = MIN2(r[0], (GLushort)x); r[1] = MIN2(r[1], (GLushort)y);
+        r[2] = MAX2(r[2], (GLushort)(x + w)); r[3] = MAX2(r[3], (GLushort)(y + h));
+    }
 }
 
 /* Mesa już przycięła oba prostokąty. RAM pbuffer ma bajty RGBA,
@@ -798,7 +1034,7 @@ static void tex_subimage2d(GLcontext *ctx, GLenum target, GLint level, GLint x, 
 {
     _mesa_store_texsubimage2d(ctx, target, level, x, y, w, h, format, type, pixels, packing,
                               obj, img);
-    mark(obj, level);
+    mark_rect(obj, level, x + (GLint)img->Border, y + (GLint)img->Border, w, h);
 }
 
 /* Zmiana palety obiektu albo wspólnej (obj == NULL): tekstury z paletą do ponownego ładowania. */
@@ -816,7 +1052,7 @@ static void tex_gen_mipmap(GLcontext *ctx, GLenum target, struct gl_texture_obje
     if (obj == mirror_tex)
         mirror_tex = NULL;
     _mesa_generate_mipmap(ctx, target, obj);
-    T_(obj)->dirty = ~0u;
+    T_(obj)->dirty = ~0u, T_(obj)->part = 0;
 }
 
 void hwtex_init_functions(struct dd_function_table *f)

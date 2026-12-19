@@ -50,6 +50,8 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 | `sqclip` | 1 | włączone | Światła dynamiczne obcięte do kwadratu tekstury z czarnym brzegiem | 1024×768 22,7 → 23,4 fps |
 | `lazyfinish` | 0 | wyłączone | `glFlush`, `glFinish` i kopia bez czekania na układ; **odstępstwo od specyfikacji** `glFinish` (profil E, docs/27) | 640×480 48,9 → 57,0 fps |
 | `flip` | 0 | wyłączone | W pełnym ekranie zmiana początku obrazu zamiast kopii | zysk głównie z `lazyfinish=1` (1024×768 23,6 → 27,3 fps) |
+| `texstage` | 1 | włączone | Zmiana tekstury w użyciu przez bufor pośredni i kopię 2D w liście, bez czekania na układ (pulpit 16 bpp) | Quake 2 z `sgis=1` 39,1 → 42,4 fps |
+| `sgis` | 0 | wyłączone | `GL_SGIS_multitexture` w `GL_EXTENSIONS` | Quake 2 3.14 z nim 42,4 fps, bez 51,3 |
 | `zskip=1`/`2` | 0 | wyłączone | Granice Z w RAM; 2 zdejmuje test Z dla udowodnionych trójkątów | 1024×768 −0,33 ms, 640×480 +1,9 ms CPU |
 
 ## 3. Diagnostyka (bez wpływu na obraz)

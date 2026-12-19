@@ -28,7 +28,9 @@
  *       (rysowanie i Clear), 222 linie i punkty (kierunki, szerokości, cieniowanie płaskie,
  *       współrzędne całkowite i środki pikseli), 223 glPolygonMode LINE/POINT, 224 mgła
  *       (liniowa, EXP, EXP2) i kolor zwierciadlany, 225 szablon (REPLACE, INCR, EQUAL, Clear
- *       z nożyczkami; wymaga formatu z szablonem, x włącza s), 226 Clear Z 24 bit i test Z;
+ *       z nożyczkami; wymaga formatu z szablonem, x włącza s), 226 Clear Z 24 bit i test Z,
+ *       227 punkty wygładzone i z tłumieniem (EXT_point_parameters jak cząstki Quake 2),
+ *       228 glTexSubImage2D między rysowaniami w klatce (mapy świateł Quake 2, docs/15 01);
  *       potem czas 20000 linii i 20000 punktów na klatkę. Porównanie: [gl] tri=0 (swrast)
  *   a   zamiast testów: bramka W2.0 (docs/27). 8 warstw tekstury RGBA z mieszaniem
  *       SRC_ALPHA, ONE_MINUS_SRC_ALPHA (jak P16) albo ONE, ONE. Z: test LEQUAL bez zapisu
@@ -1459,6 +1461,164 @@ static void ft_depth(void)
     ft_frame(226);
 }
 
+/* 227: punkty wygładzone i z tłumieniem. Górna połowa w rzucie 2D: wygładzone o stałym
+ * rozmiarze 1..12 (z mieszaniem i bez), z ułamkowym położeniem. Dolna w perspektywie: cząstki
+ * jak w Quake 2 (rozmiar 40, min 2, max 40, tłumienie 0,01 + 0,01 d^2, wygładzanie, mieszanie
+ * SRC_ALPHA, bez zapisu Z, bez tekstury), w odległości 2..400, i ten sam zestaw bez wygładzania. */
+#ifndef GL_POINT_SIZE_MIN_EXT
+#define GL_POINT_SIZE_MIN_EXT       0x8126
+#define GL_POINT_SIZE_MAX_EXT       0x8127
+#define GL_DISTANCE_ATTENUATION_EXT 0x8129
+#endif
+static void ft_points(void)
+{
+    typedef void (APIENTRY *PFN_PPF)(GLenum, GLfloat);
+    typedef void (APIENTRY *PFN_PPFV)(GLenum, const GLfloat *);
+    PFN_PPF ppf = (PFN_PPF)(void (*)(void))wglGetProcAddress("glPointParameterfEXT");
+    PFN_PPFV ppfv = (PFN_PPFV)(void (*)(void))wglGetProcAddress("glPointParameterfvEXT");
+    static const GLfloat att[3] = { 0.01f, 0.0f, 0.01f }, one[3] = { 1, 0, 0 };
+    int i, k, pass;
+
+    glClearColor(0.15f, 0.15f, 0.2f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_POINT_SMOOTH);
+    for (pass = 0; pass < 2; pass++) {
+        if (pass) {
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
+        for (i = 1; i <= 12; i++) {
+            glPointSize((float)i);
+            glBegin(GL_POINTS);
+            for (k = 0; k < 4; k++) {
+                glColor4ub(255, (BYTE)(i * 20), (BYTE)(k * 60), (BYTE)(255 - k * 50));
+                glVertex2f(20.0f + i * 25 + pass * 320 + (k & 1) * 0.3f,
+                           30.0f + k * 40 + (k & 2) * 0.2f);
+            }
+            glEnd();
+        }
+        glDisable(GL_BLEND);
+    }
+    if (ppf && ppfv) {
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadIdentity();
+        glFrustum(-1, 1, -0.75, 0.75, 1, 1000);
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadIdentity();
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        ppf(GL_POINT_SIZE_MIN_EXT, 2);
+        ppf(GL_POINT_SIZE_MAX_EXT, 40);
+        ppfv(GL_DISTANCE_ATTENUATION_EXT, att);
+        glPointSize(40);
+        for (pass = 0; pass < 2; pass++) {
+            if (pass)
+                glDisable(GL_POINT_SMOOTH);
+            glBegin(GL_POINTS);
+            for (i = 0; i < 40; i++) {
+                float d = 2.0f + i * i * 0.25f;            /* 2..392 */
+                glColor4ub((BYTE)(255 - i * 5), (BYTE)(i * 6), 64, (BYTE)(255 - i * 3));
+                glVertex3f((-0.9f + i * 0.045f) * d, (pass ? -0.55f : -0.2f) * d, -d);
+            }
+            glEnd();
+        }
+        ppfv(GL_DISTANCE_ATTENUATION_EXT, one);
+        ppf(GL_POINT_SIZE_MIN_EXT, 0);
+        ppf(GL_POINT_SIZE_MAX_EXT, 64);
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+        glMatrixMode(GL_MODELVIEW);
+    }
+    glDisable(GL_POINT_SMOOTH);
+    glPointSize(1);
+    ft_frame(227);
+}
+
+/* 228: tekstura 64x64 zmieniana prostokątami 16x16 między rysowaniami w jednej klatce, jak
+ * mapy świateł Quake 2 przy światłach dynamicznych. Czworokąt k pokazuje całą teksturę po
+ * k + 1 zmianach (schodki); układ musi rysować go ze stanem tekstury z chwili rysowania.
+ * Wiersze: RGB (565 w karcie), RGBA (4444), RGB na drugiej jednostce z teksturą bazową. */
+static void ft_subimage(void)
+{
+    static GLubyte img[64 * 64 * 4], blk[16 * 16 * 4];
+    GLuint tex[3];
+    int row, k, i;
+
+    glClearColor(0.1f, 0.1f, 0.1f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glGenTextures(3, tex);
+    for (i = 0; i < 64 * 64; i++) {
+        img[4 * i] = (GLubyte)(i & 63) * 4;
+        img[4 * i + 1] = (GLubyte)(i >> 6) * 4;
+        img[4 * i + 2] = 64;
+        img[4 * i + 3] = 255;
+    }
+    for (row = 0; row < 3; row++) {
+        glBindTexture(GL_TEXTURE_2D, tex[row]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, row == 1 ? GL_RGBA : GL_RGB, 64, 64, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, img);
+    }
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    for (row = 0; row < 3; row++) {
+        int multi = row == 2 && p_active && p_mtc;
+        if (row == 2 && !multi)
+            break;
+        if (multi) {
+            glBindTexture(GL_TEXTURE_2D, g_tex);            /* baza na jednostce 0 */
+            p_active(GL_TEXTURE1_ARB);
+            glEnable(GL_TEXTURE_2D);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        }
+        glBindTexture(GL_TEXTURE_2D, tex[row]);
+        for (k = 0; k < 8; k++) {
+            float x = 10.0f + k * 78, y = 20.0f + row * 150;
+            for (i = 0; i < 16 * 16; i++) {
+                blk[4 * i] = (GLubyte)(k & 1 ? 255 : 40 + k * 25);
+                blk[4 * i + 1] = (GLubyte)(k & 2 ? 230 : 30);
+                blk[4 * i + 2] = (GLubyte)(k & 4 ? 255 : 20 + (i & 15) * 8);
+                blk[4 * i + 3] = (GLubyte)(row == 1 ? 60 + k * 24 : 255);
+            }
+            /* Prostokąty po przekątnej i obok: suma zmian w kilku miejscach tekstury. */
+            glTexSubImage2D(GL_TEXTURE_2D, 0, (k & 3) * 16, (k >> 1) * 8 + (k & 1) * 4, 16, 16,
+                            GL_RGBA, GL_UNSIGNED_BYTE, blk);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, (k * 7) & 63, 60 - k * 4, 3, 4, GL_RGBA,
+                            GL_UNSIGNED_BYTE, blk);
+            glBegin(GL_QUADS);
+            glColor3ub(255, 255, 255);
+            if (multi) {
+                glTexCoord2f(0, 0); p_mtc(GL_TEXTURE1_ARB, 0, 0); glVertex2f(x, y);
+                glTexCoord2f(1, 0); p_mtc(GL_TEXTURE1_ARB, 1, 0); glVertex2f(x + 72, y);
+                glTexCoord2f(1, 1); p_mtc(GL_TEXTURE1_ARB, 1, 1); glVertex2f(x + 72, y + 128);
+                glTexCoord2f(0, 1); p_mtc(GL_TEXTURE1_ARB, 0, 1); glVertex2f(x, y + 128);
+            } else {
+                glTexCoord2f(0, 0); glVertex2f(x, y);
+                glTexCoord2f(1, 0); glVertex2f(x + 72, y);
+                glTexCoord2f(1, 1); glVertex2f(x + 72, y + 128);
+                glTexCoord2f(0, 1); glVertex2f(x, y + 128);
+            }
+            glEnd();
+        }
+        if (multi) {
+            glDisable(GL_TEXTURE_2D);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+            p_active(GL_TEXTURE0_ARB);
+        }
+    }
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glDisable(GL_TEXTURE_2D);
+    glDeleteTextures(3, tex);
+    ft_frame(228);
+}
+
 static int run_feat(void)
 {
     LONGLONG t0;
@@ -1474,6 +1634,8 @@ static int run_feat(void)
     if (g_stencil)
         ft_stencil();
     ft_depth();
+    ft_points();
+    ft_subimage();
     CHECK(20, glGetError() == GL_NO_ERROR);
     glFinish();
     t0 = now();

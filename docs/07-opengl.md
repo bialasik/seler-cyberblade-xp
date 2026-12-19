@@ -112,6 +112,8 @@ obrazu albo odstępstwa od specyfikacji i są domyślnie wyłączone; ustawia si
 | `cpuprof=1` | 0 (wyłączone) | Diagnostyka W4.0 (docs/27), tylko przy `log=1` (`gl/cpuprof.c`): czas `glDrawElements` (z walidacją stanu Mesy), `draw_prims`, `RunPipeline`, każdego etapu potoku tnl i budowy wierzchołków; liczba blokad `glLockArraysEXT`, rysowań z blokadą i bez, wierzchołków liczonych przez TNL i powtórzonych w tej samej blokadzie z tą samą pozycją i macierzą, przesunięć bazy i podziałów, wybrany wariant emisji `t_vertex`; wiersze `cpuprof:   tnl …` z liczników łatki Mesy `0004-tnl-draw-liczniki-czasu` (wiązanie tablic, indeksów, konwersje typów, `get_space`, `free_space`, `vbo_rebase_prims` razem z ponownym rysowaniem). Obraz bez zmian. |
 | `guard=1` | **1 (domyślne od 19.12.2026)** | W4.1 (docs/27). `guard=0` wyłącza. Pas ochronny: indeksowany trójkąt, który Mesa musiałaby obciąć tylko do boków viewportu, idzie do układu bez obcinania, gdy wszystkie wierzchołki mieszczą się w `-guardlim`…`guardlim-1` px (domyślnie 2048, jak D3D HAL-a, docs/03), a viewport obejmuje prostokąt nożyczek. Wymaga łatki Mesy 0003 (`Driver.Render.ClipTri` przed `clip_tri_4` w `clip_elt_triangles`). Quake 3 profil Z: 640×480 27,21 → 26,69 s, 1024×768 54,21 → 53,34 s (p95 60,1 → 58,7 ms). Obraz: inna interpolacja w trójkątach przecinających krawędź ekranu (0,1–0,9 % pikseli klatki, wizualnie bez różnic). |
 | `guardlim=N` | 2048 | Granica pasa ochronnego dla `guard=1` (diagnostyka). |
+| `texstage=1` | 1 | Zmiana prostokąta tekstury, której układ może jeszcze używać, przez bufor pośredni w karcie i kopię 2D w liście (bez czekania na układ, sekcja „Quake 2”). `texstage=0`: synchronizacja jak dawniej. Obraz bez zmian (GLBENCH 228). |
+| `sgis=1` | 0 | `GL_SGIS_multitexture` w `GL_EXTENSIONS` (wrappery na funkcje ARB są zawsze). Domyślnie nie, bo Quake 2 3.14 jest z nim wolniejszy (sekcja „Quake 2”). |
 | `bgdefer=1` | **1 (domyślne od 19.12.2026)** | W3.1 (docs/27). `bgdefer=0` wyłącza. Po pełnym Clear Z16 do 0xFFFF (przez układ) trójkąty ze stałym Z=1 (niebo z `glDepthRange(1,1)`), LEQUAL z zapisem Z, bez mieszania, testu alfa, szablonu i przesunięcia, idą do RAM zamiast do listy, z tym samym stanem i tymi samymi pasami wierzchołków. Wysyłane są przed pierwszym rysowaniem, które mogłoby zależeć od koloru tła: mieszanie bez EQUAL, maska koloru, Clear Z, linie i punkty, swrast, kopia na ekran, Flip, Finish, zmiana tekstur. Po drodze dozwolone tylko trójkąty nieprzezroczyste z LESS/LEQUAL i zapisem Z oraz trójkąty EQUAL, z Z wierzchołków poniżej 0xFFFF z zapasem (`zmargin` + G/256, dla trójkątów zdegenerowanych i stromych `zmargin`+1 z GLBENCH d). Tło rysuje się wtedy tylko tam, gdzie nic go nie zakryło, z tym samym Z co w oryginale. Quake 3 1024×768 profil Z: 56,04 → 54,22 s (24,0 → 24,8 fps), p95 61,0 → 60,0 ms; 640×480: 27,61 → 27,09 s. Obraz: kolor nieba przy krawędziach zasłon różni się w kilkudziesięciu pikselach na klatkę o 1–2 poziomy (do 9/255), bo układ liczy teksturę inaczej obok pikseli odrzuconych testem Z; to samo daje zmiana kolejności rysowania w samym programie (GLBENCH n, obrazy 255/256). |
 | `flip=1` | 0 (wyłączone) | W pełnym ekranie (okno na cały ekran, na pierwszym planie, niczym niezasłonięte, 16 bpp) SwapBuffers nie kopiuje obrazu, tylko na końcu listy klatki zmienia początek obrazu (0x216C) na bufor, do którego rysowano; następna klatka rysuje do drugiego bufora, dopiero gdy układ przyjmie zmianę. Na czas Flipa CR51 bit 2 (bez czekania na odświeżenie, jak przy kopii); przy wyjściu z pełnego ekranu, zmianie rozmiaru, utracie powierzchni i końcu procesu ekran wraca na pulpit. Obraz bez zmian. Zysk tylko razem z `lazyfinish=1`, gdy granicą jest układ: Quake 3 `demo001` 1024×768×16 23,6 → 27,3 fps, 640×480 bez zmian (57,0) (`docs/09`). |
 
@@ -742,3 +744,70 @@ w grze żadnego rysowania przez swrast.
 | CRT MinGW-w64 a Windows 98 | sprawdzać importy względem bibliotek z Tecry (`tools/pe9x.py`) |
 | SSE na Windows 98 | Mesa sprawdza obsługę SSE przez system w czasie działania; kod kompilowany bez SSE, asembler SSE tylko po wykryciu; test niezamaskowanych wyjątków pominięty łatką (G0) |
 | Koszt rdzenia Mesy na CPU | bramka G0; szybkie ścieżki w sterowniku |
+
+## Quake 2 (19.12.2026)
+
+**Instalacja.** Quake 2 Demo 3.14 (`q2-314-demo-x86.exe` z mirrora Yamagi, MD5
+`4d1cd4618e80a38db59304132ea0856c` jak w dokumentacji Yamagi; `pak0.pak`
+`27d77240466ec4f3253256832b54db8a`). Samorozpakowujący ZIP rozpakowany na Macu (`unzip`, bez
+uruchamiania instalatora) do `work/games/q2x/`; na Tecrę w `C:\Q2DEMO` tylko `QUAKE2.EXE`,
+`REF_GL.DLL`, `REF_SOFT.DLL` i `BASEQ2` (`PAK0.PAK`, `GAMEX86.DLL`, `PLAYERS`). Nagrane demo
+`demos/q2demo1.dm2` jest w `pak0.pak`.
+
+**Pomiar.** `tools/tecra/q2/q2run.sh NAZWA [cvar wartość ...]`: `timedemo` w oknie 640×480 przez
+renderer OpenGL. Komendy po `map` Quake 2 odkłada do wejścia klienta do gry, którego przy demie
+nie ma, więc gra po demie zostaje w konsoli. Uruchamia ją `LOGWAIT.EXE`
+(`tools/tecra/bench/logwait.c`): czyta `QCONSOLE.LOG` (`logfile 2`) i po wyniku wpisuje do okna
+gry `quit` jako komunikaty klawiszy; zabija proces dopiero, gdy gra nie wyjdzie (kod 4).
+Quake 2 zapisuje cvary w `config.cfg`, więc skrypt zawsze ustawia `gl_ext_multitexture 1`.
+
+**Punkty (cząstki).** Quake 2 rysuje cząstki jako punkty z `GL_EXT_point_parameters`
+(rozmiar 40, min 2, max 40, tłumienie 0,01 + 0,01 d²) i `GL_POINT_SMOOTH`. ICD wysyłał takie
+punkty do swrast (`hwpoints` wykluczało wygładzanie i tłumienie), a `to_sw` podawał stały
+rozmiar zamiast rozmiaru wierzchołka: każda cząstka była kołem 40 px rysowanym programowo
+(1,2 fps, 65 247 punktów przez swrast). Teraz rozmiar jak `get_size` w swrast (rozmiar
+wierzchołka z etapu tnl, granice użytkownika i implementacji), punkt bez wygładzania jako
+kwadrat, wygładzony jako koło: wielokąt wewnętrzny (promień r − 0,707) z alfą wierzchołka
+i pierścień do r + 0,707 z alfą 0 (pokrycie mnoży alfę jak w `smooth_point` swrast), 12–24
+boków obróconych o pół kroku, promień między wielokątem wpisanym a opisanym. Przy małym
+promieniu wewnętrznym wachlarz ze środka. GLBENCH 227 (`x`): duże koła, kwadraty z tłumieniem
+i brzegi z mieszaniem prawie jak swrast; najmniejsze punkty (1–3 px) mają trochę inny kształt.
+Sprite'y punktowe (`PointSprite`) dalej przez swrast.
+
+**Tekstury zmieniane w trakcie klatki** (docs/15, zadanie 01). Z multiteksturą Quake 2 przy
+światłach dynamicznych zmienia mapę świateł (`glTexSubImage2D`, np. 16×16 w 128×128)
+przed każdą oświetloną powierzchnią. ICD ładował wtedy cały poziom i przedtem czekał na koniec
+pracy układu: 20 685 załadowań (638 MB) w demie, `texload` 6,9 ms na klatkę, 14 synchronizacji
+i ponad 100 uruchomień list na klatkę.
+- `hwtex.c` pamięta sumę zmienionych prostokątów poziomu (`part`, `rect`) i ładuje tylko ją
+  (metadane `sqclip`/`alphaclip` liczone dalej z całego poziomu w RAM): 5,4 MB zamiast 638 MB.
+- Gdy tekstura może być w użyciu (`texstage=1`), teksele idą do bufora pośredniego w karcie
+  (512×256 w 16 bpp, wiersze przydzielane po kolei, wolne po skończeniu listy z kopią), a do
+  listy trafia kopia 2D do tekstury (`tgl_list_copy2d`), więc zmiana następuje w kolejności
+  z rysowaniem. Tylko przy pulpicie 16 bpp (silnik 2D kopiuje piksele pulpitu); teksele 8 i 32
+  bit jako połówki albo pary pikseli 16 bit. GLBENCH 228 (zmiany prostokątów między
+  rysowaniami w klatce, 565, 4444, dwie jednostki): ten sam obraz co przy synchronizacji,
+  różnice wobec swrast tylko z zaokrąglenia 16 bit; pamięć podręczna tekstur układu nie
+  pokazała starych tekseli.
+
+**Rozszerzenia z logu gry.** `GL_SGIS_multitexture` (Quake 2 3.14 nie zna ARB): wrappery
+`glSelectTextureSGIS`, `glSelectTextureCoordSetSGIS`, `glMTexCoord2fSGIS` (też
+`glMultiTexCoord2fSGIS` i wersje `fv`) na funkcje ARB, jednostki jak w grach id
+(0x835E, 0x835F). Nazwy SGIS ICD sprawdza przed Mesą, bo `_glapi_get_proc_address` zwraca dla
+nieznanej nazwy pusty wpis zamiast NULL (pierwsza wersja wywaliła grę). Z SGIS Quake 2 wymienia
+mapę świateł przy każdej powierzchni (410 przeliczeń stanu na klatkę zamiast 80, ok. 5,4 µs
+każde) i jest wolniejszy niż w dwóch przejściach, więc nazwa w `GL_EXTENSIONS` tylko przy
+`sgis=1`. `WGL_EXT_swap_control` (Quake 2 i Quake 3 pytają o `wglSwapIntervalEXT`) do zrobienia;
+`WGL_EXT_gamma_control` i `WGL_3DFX_gamma_control` zbędne (Quake 3: „GAMMA: hardware” przez
+`SetDeviceGammaRamp`, Quake 2 przelicza tekstury). `GL_S3_s3tc` (Quake 3, kompresja przy
+wgrywaniu) wymaga kompresora DXT w ICD i zmienia obraz: osobna decyzja.
+
+| `q2demo1.dm2`, okno 640×480 | fps |
+| --- | ---: |
+| przed (punkty przez swrast) | 1,2 |
+| punkty przez układ | 48,9 |
+| z tym oraz fragmentami tekstur i kopią w liście, dwa przejścia (domyślnie) | 51,3 |
+| `sgis=1`: tylko punkty | 28,1 |
+| `sgis=1`: fragmenty tekstur | 39,1 |
+| `sgis=1`: fragmenty i kopia w liście | 42,4 (`listkb=4`: 45,9) |
+
