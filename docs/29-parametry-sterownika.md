@@ -85,3 +85,23 @@ Włączone i zmieniające obraz: `guard=1`, `bgdefer=1`, `alphaclip=2`, `lodfix=
 OpenGL), oraz `dither=0` i `tex32=0` (wybory jakości 16 bpp). Profil zgodny z `glFinish`
 (`lazyfinish=0`), bez `flip`. Pomiary Quake 3 w docs/27 dodają do domyślnych `dither=0`,
 `flip=1`, `frametimes=1`.
+
+## 6. Zakładka „3D Driver” we właściwościach ekranu
+
+`TRIDCFG.DLL` (`cfg/`, `make` w tym katalogu) dodaje zakładkę „3D Driver” w Właściwości:
+Ekran → Ustawienia → Zaawansowane, obok zakładki Tridenta „Refresh Rate Control”. Rejestracja
+jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
+`Display\0001\shellex\PropertySheetHandlers\3D Driver` (`cfg/tridcfg.reg`, wyrejestrowanie
+`cfg/untridcfg.reg`). Napisy po angielsku (decyzja użytkownika, 19.12.2026).
+
+- Pola wyboru: 14 opcji OpenGL z `TRIDGL.INI` [gl] (`guard`, `bgdefer`, `alphaclip=2`, `lodfix`,
+  `dither`, `tex32`, `sqclip`, `alphazero`, `earlyclear`, `texstage`, `lazyfinish`, `flip`,
+  `sgis`, `log`) i 8 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
+  `status`, `queue`, `e1`). Pole „Description” pokazuje opis zaznaczonej opcji.
+- „Zastosuj” zapisuje do INI tylko wartości inne niż domyślne (domyślną usuwa). Zmiany OpenGL
+  działają od następnego startu programu, HAL-a po restarcie Windows (zakładka o tym informuje).
+- „Defaults” ustawia wartości domyślne z tego dokumentu, z nowym HAL-em włączonym (`mode=new`),
+  czyli wyłącza też `novsync`.
+- Instalacja na Tecrze: `TRIDCFG.DLL` do `C:\WINDOWS\SYSTEM`, `regedit /s TRIDCFG.REG`. Okno
+  właściwości ekranu trzyma bibliotekę, więc przed podmianą trzeba je zamknąć.
+- Sprawdzone na Tecrze 19.12.2026: zakładka widoczna, napisy mieszczą się w polach.

@@ -15,6 +15,10 @@
                         w procesie aplikacji, bez SHARED; tylko prawo zapisu dla sekcji z IAT
   pe9x.py check-icd PLIK  wymagania Win98 dla ICD: baza poniżej 0x80000000, bez SHARED,
                         importy także z msvcrt.dll, eksporty Drv*
+  pe9x.py fixup-cfg PLIK, check-cfg PLIK
+                        to samo dla zakładki właściwości ekranu (cfg/tridcfg.dll): prywatna
+                        biblioteka, importy także z comctl32.dll, eksporty DllGetClassObject
+                        i DllCanUnloadNow
   pe9x.py check-imports PLIK KATALOG
                         czy każda importowana funkcja istnieje w bibliotece o tej nazwie
                         w KATALOGU (np. kopie KERNEL32.DLL, MSVCRT.DLL z Tecry)
@@ -38,6 +42,10 @@ ALLOWED_DLLS_EXE = ALLOWED_DLLS | {"wsock32.dll", "opengl32.dll", "ole32.dll", "
 # ICD OpenGL: rdzeń Mesy potrzebuje biblioteki C; msvcrt.dll jest w Win98 (wersja 6.x),
 # zgodność funkcji sprawdza check-imports na kopiach bibliotek z Tecry.
 ALLOWED_DLLS_ICD = ALLOWED_DLLS | {"msvcrt.dll"}
+# Zakładka właściwości ekranu (cfg/tridcfg.dll): rozszerzenie powłoki w procesie panelu
+# sterowania, strony arkusza z comctl32.dll.
+ALLOWED_DLLS_CFG = ALLOWED_DLLS | {"comctl32.dll"}
+REQUIRED_EXPORTS_CFG = {"DllGetClassObject", "DllCanUnloadNow"}
 REQUIRED_EXPORTS_ICD = {"DrvCopyContext", "DrvCreateContext", "DrvCreateLayerContext",
                         "DrvDeleteContext", "DrvDescribeLayerPlane", "DrvDescribePixelFormat",
                         "DrvGetLayerPaletteEntries", "DrvGetProcAddress", "DrvReleaseContext",
@@ -173,7 +181,7 @@ def cmd_check(path, kind="hal"):
     if kind == "hal":
         need(0x80000000 <= pe.base and pe.base + pe.size_image <= 0xC0000000,
              "baza %#x+%#x poza wspólnym obszarem 0x80000000-0xBFFFFFFF" % (pe.base, pe.size_image))
-    elif kind == "icd":
+    elif kind in ("icd", "cfg"):
         need(0x00400000 <= pe.base and pe.base + pe.size_image <= 0x80000000,
              "baza %#x+%#x poza prywatnym obszarem procesu" % (pe.base, pe.size_image))
     need(pe.salign == 0x1000, "wyrównanie sekcji %#x (oczekiwane 0x1000)" % pe.salign)
@@ -186,15 +194,17 @@ def cmd_check(path, kind="hal"):
     for s in pe.sections:
         if not s["chars"] & SCN_DISCARDABLE and kind == "hal":
             need(s["chars"] & SCN_SHARED, "sekcja %s bez flagi SHARED" % s["name"])
-        if kind == "icd":
+        if kind in ("icd", "cfg"):
             need(not s["chars"] & SCN_SHARED, "sekcja %s współdzielona między procesami" % s["name"])
         need(s["rsize"] % pe.falign == 0, "sekcja %s: rozmiar w pliku niewyrównany" % s["name"])
-    allowed = {"hal": ALLOWED_DLLS, "exe": ALLOWED_DLLS_EXE, "icd": ALLOWED_DLLS_ICD}[kind]
+    allowed = {"hal": ALLOWED_DLLS, "exe": ALLOWED_DLLS_EXE, "icd": ALLOWED_DLLS_ICD,
+               "cfg": ALLOWED_DLLS_CFG}[kind]
     imps = pe.imports()
     for dll in imps:
         need(dll.lower() in allowed, "import z %s (dozwolone: %s)" % (dll, ", ".join(sorted(allowed))))
     exps = set(pe.exports())
-    required = {"hal": REQUIRED_EXPORTS, "exe": set(), "icd": REQUIRED_EXPORTS_ICD}[kind]
+    required = {"hal": REQUIRED_EXPORTS, "exe": set(), "icd": REQUIRED_EXPORTS_ICD,
+                "cfg": REQUIRED_EXPORTS_CFG}[kind]
     for name in sorted(required):
         need(name in exps, "brak eksportu %s" % name)
 
@@ -237,7 +247,8 @@ def main(argv):
     if len(argv) == 4 and argv[1] == "check-imports":
         return cmd_check_imports(argv[2], argv[3])
     modes = {"fixup": ("fixup", "hal"), "fixup-exe": ("fixup", "exe"), "fixup-icd": ("fixup", "icd"),
-             "check": ("check", "hal"), "check-exe": ("check", "exe"), "check-icd": ("check", "icd")}
+             "fixup-cfg": ("fixup", "cfg"), "check": ("check", "hal"), "check-exe": ("check", "exe"),
+             "check-icd": ("check", "icd"), "check-cfg": ("check", "cfg")}
     if len(argv) != 3 or argv[1] not in modes:
         print(__doc__)
         return 2

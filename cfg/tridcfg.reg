@@ -1,0 +1,18 @@
+REGEDIT4
+
+; TRIDCFG.DLL (cfg/tridcfg.c): "3D Driver" tab in Display Properties (Advanced).
+; Registered like Trident's own tab (TDisPlus.dll): a CLSID with InProcServer32 and an entry in
+; the display device key. Display\0001 is the Trident CyberBlade XP key on the Tecra.
+; The first line removes the tab's earlier Polish name.
+
+[-HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\Class\Display\0001\shellex\PropertySheetHandlers\Sterownik 3D]
+
+[HKEY_CLASSES_ROOT\CLSID\{D5E78A86-66B1-4374-8E41-E5184092E057}]
+@="3D Driver (tridcfg)"
+
+[HKEY_CLASSES_ROOT\CLSID\{D5E78A86-66B1-4374-8E41-E5184092E057}\InProcServer32]
+@="TRIDCFG.DLL"
+"ThreadingModel"="Apartment"
+
+[HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\Class\Display\0001\shellex\PropertySheetHandlers\3D Driver]
+@="{D5E78A86-66B1-4374-8E41-E5184092E057}"

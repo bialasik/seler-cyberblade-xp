@@ -1,0 +1,9 @@
+REGEDIT4
+
+; Unregisters TRIDCFG.DLL (reverse of tridcfg.reg), including the earlier Polish tab name.
+
+[-HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\Class\Display\0001\shellex\PropertySheetHandlers\3D Driver]
+
+[-HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\Class\Display\0001\shellex\PropertySheetHandlers\Sterownik 3D]
+
+[-HKEY_CLASSES_ROOT\CLSID\{D5E78A86-66B1-4374-8E41-E5184092E057}]
