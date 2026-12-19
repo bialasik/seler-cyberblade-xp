@@ -1,0 +1,84 @@
+# Parametry sterownika: TRIDGL.INI i HAL.INI
+
+19.12.2026. Wszystkie przełączniki ICD OpenGL (`tridgl.dll`) i naszego HAL-a (`trid9910.dll`)
+z wartościami domyślnymi i wpływem na obraz. Źródło: `gl/icd.c` (odczyt INI), `hal/proxy.c`,
+`hal/newhal.c`, `hal/capture.c`; szczegóły i pomiary w docs/07, docs/09 i docs/27.
+
+**Jak ustawiać.** ICD czyta `C:\TRIDTEST\TRIDGL.INI`, sekcja `[gl]`, liczby całkowite (oprócz
+`fullshot`), raz przy załadowaniu DLL do procesu: zmiana działa od następnego uruchomienia
+programu. Brak wpisu oznacza wartość domyślną z tabel. Na Tecrze plik zawiera tylko `log=1`
+(`tools/tecra/q3/glini.sh` bez argumentów przywraca ten stan). HAL czyta `C:\TRIDTEST\HAL.INI`
+przy `DriverInit`.
+
+**„Zmienia obraz”** znaczy: obraz inny niż przy wyłączonym parametrze, ponad różnice między
+dwoma przebiegami bez zmian (szum układu i gry, docs/27 W3.1). Wszystkie domyślne zmiany są
+wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkownik.
+
+## 1. Zmieniają obraz
+
+| Parametr | Domyślnie | Stan domyślny | Co zmienia w obrazie | Zysk |
+| --- | --- | --- | --- | --- |
+| `guard` | 1 | **włączone** (od 19.12.2026) | Trójkąty przecinające krawędź ekranu rysowane bez obcinania (pas ochronny układu): inna interpolacja w tych trójkątach, ok. 0,4 % pikseli klatki, 95 % z nich o 1–2 stopnie RGB565 | Quake 3: 640×480 +1,0 fps, 1024×768 +0,4 fps |
+| `bgdefer` | 1 | **włączone** (od 19.12.2026) | Niebo (Z=1) rysowane po zasłaniającym świecie: kolor nieba przy krawędziach zasłon, kilkadziesiąt pikseli na klatkę o 1–2 poziomy (do 9/255) | 1024×768 24,0 → 24,8 fps |
+| `alphaclip` | 2 | **włączone** (tryb 2, od 19.12.2026) | Duże sprite'y z mieszaniem rysowane z nożyczkami do obrysu niezerowej alfy: 49–163 px w GLBENCH v, do 15/255, jak sam `glScissor` | 1024×768 23,8 → 24,0 fps, p95 63,1 → 60,7 ms |
+| `dither` | 0 | **dithering wyłączony** | Bez sprzętowego ditheringu przy `GL_DITHER` (domyślnie włączonym w OpenGL): w 16 bpp widoczne pasma zamiast rastra; `dither=1` włącza dithering układu i wyłącza wtedy `alphazero` | ok. 0,7 fps (alphazero działa) |
+| `tex32` | 0 | **tekstury w 16 bitach** | Tekstury bez podanego rozmiaru (`GL_RGB`, `GL_RGBA`) w RGB565/ARGB4444 zamiast 8888: mniejsza głębia kolorów tekstur, jak w sterownikach 16 bpp klasy TNT2 | mniej pamięci karty i przepustowości |
+| `lodfix` | 1 | **włączone** | Wybór poziomu mipmapy przesunięty o +2/32…+3/32, żeby progi zgadzały się z regułą OpenGL (układ zaniża lambda o 0–0,086). Obraz bliżej OpenGL niż bez poprawki; GLBENCH z bez zmian | — (poprawność) |
+| `alphaclip=1` | 2 | wyłączone (stara wersja) | Obcinanie dużych sprite'ów do ośmiokąta z nowymi wierzchołkami: 139–487 px w GLBENCH, w grze ponad 150/255 | zastąpione przez tryb 2 |
+| `alphacut=N` | 0 | wyłączone | Pomija fragmenty z alfą ≤ N/255 przy mieszaniu (dym, krew, cząstki); każdy piksel zmienia się najwyżej o N/255 | 1024×768 23,4 → 24,4 fps przy N=32 |
+| `frontsort` | 0 | wyłączone | Sortowanie grup nieprzezroczystych od bliższych: inna kolejność rysowania, efekt jak przy `bgdefer` | przy `bgdefer=1` brak, 640×480 wolniej (W3.2) |
+| `sqclip=2` | 1 | wyłączone (tryb 1 domyślny) | Obcinanie także czarnych narożników dużych świateł bez mipmap; nie sprawdzone na Tecrze | nieznany |
+| `tri=0`, `tex=0`, `hw=0`, `vram=0` | 1 | wyłączone (układ rysuje) | Rysowanie programowe Mesy (swrast) w części albo całości: inne filtrowanie, LOD i zaokrąglenia, wielokrotnie wolniej | — (wzorzec, diagnostyka) |
+| `nokick=1` | 0 | wyłączone | Listy nie trafiają do układu: obraz czarny | — (pomiar kosztu CPU) |
+| `null=1` | 0 | wyłączone | Bez rasteryzacji, Clear i wyświetlania: obraz pusty | — (pomiar granicy CPU) |
+
+## 2. Bez zmiany obrazu: wydajność i zgodność
+
+| Parametr | Domyślnie | Stan domyślny | Co robi | Uwagi |
+| --- | --- | --- | --- | --- |
+| `hw` | 1 | włączone | Dostęp do układu przez blok HAL-a (`TridHalIcd`); wymaga HAL-a w trybie `new` | 0: tylko swrast |
+| `vram` | 1 | włączone | Bufory okien jako powierzchnie DirectDraw w pamięci karty (G3) | |
+| `tri` | 1 | włączone | Trójkąty, linie i punkty rysuje układ z list ICD (G4) | |
+| `tex` | 1 | włączone | Tekstury w pamięci karty, teksturowanie w układzie | |
+| `lclear` | 1 | włączone | Clear silnikiem 2D wprost w liście ICD zamiast Blt HAL-a | |
+| `lpresent` | 1 | włączone | Kopia na ekran (okno) w liście ICD zamiast Blt HAL-a | |
+| `earlyclear` | 1 | włączone | Pełny Clear wysłany od razu do bezczynnego układu | 44,0 → 44,7 fps (okno) |
+| `lazy` | 1 | włączone | Lista rośnie, dopóki układ pracuje | |
+| `listkb=N` | 1 | 1 KB | Co ile KB sprawdzać, czy uruchomić listę | 4 = stare zachowanie |
+| `vreuse` | 1 | włączone | Trójkąt dzielący krawędź z poprzednim wysyła jeden nowy wierzchołek | |
+| `alphazero` | 1 | włączone (tylko bez ditheringu) | Test alfa > 0 przy mieszaniu, w którym przezroczysty fragment nic nie zmienia | przy `dither=1` sam się wyłącza (inaczej zmieniałby obraz) |
+| `sqclip` | 1 | włączone | Światła dynamiczne obcięte do kwadratu tekstury z czarnym brzegiem | 1024×768 22,7 → 23,4 fps |
+| `lazyfinish` | 0 | wyłączone | `glFlush`, `glFinish` i kopia bez czekania na układ; **odstępstwo od specyfikacji** `glFinish` (profil E, docs/27) | 640×480 48,9 → 57,0 fps |
+| `flip` | 0 | wyłączone | W pełnym ekranie zmiana początku obrazu zamiast kopii | zysk głównie z `lazyfinish=1` (1024×768 23,6 → 27,3 fps) |
+| `zskip=1`/`2` | 0 | wyłączone | Granice Z w RAM; 2 zdejmuje test Z dla udowodnionych trójkątów | 1024×768 −0,33 ms, 640×480 +1,9 ms CPU |
+
+## 3. Diagnostyka (bez wpływu na obraz)
+
+| Parametr | Domyślnie | Co robi |
+| --- | --- | --- |
+| `log` | 1 | Log `C:\TRIDTEST\TRIDGL.LOG`: wywołania `Drv*`, liczniki, profil `prof:` przy końcu kontekstu |
+| `frametimes` | 0 | Czasy między SwapBuffers do logu (wymaga `log=1`) |
+| `coverage=1`/`2`/`3` | 0 | Profil pola, narożników UV, próbek Z16 (wymaga `log=1`, włącza `frametimes`) |
+| `cpuprof` | 0 | Profil CPU ścieżki tablic, W4.0 (wymaga `log=1`, narzut ok. 0,5 ms na klatkę) |
+| `grid` | 0 | 32×32 próbki tylnego bufora przy każdym SwapBuffers do `GRID.BIN` (czeka na układ) |
+| `fullshot=N,N,…` | puste | Przy `grid=1`: pełne zrzuty wskazanych klatek do `Fnnnnn.RAW` |
+| `delayus=N` | 0 | Czekanie N µs przy SwapBuffers (wyrównanie szybkości przebiegów) |
+| `guardlim=N` | 2048 | Granica pasa ochronnego `guard` w pikselach |
+| `zmargin=N` | 8 | Zapas Z (jednostki Z16) dla `zskip` i `bgdefer` |
+| `zalways` | 0 | Test Z ALWAYS bez zapisu zamiast wyłączonego testu (próba G5) |
+
+## 4. HAL.INI (`trid9910.dll`)
+
+| Sekcja i parametr | Domyślnie | Co robi | Obraz |
+| --- | --- | --- | --- |
+| `[hal] mode` | `orig` | `orig`: tylko oryginał; `measure`: liczniki i zdarzenia; `new`: nasze callbacki (docs/06). ICD rysuje układem tylko w `new` | bez zmian |
+| `[hal] capture=KB` | 0 | Zapis list komend oryginału do pamięci współdzielonej (CAPDUMP) | bez zmian |
+| `[new] blt`, `lock`, `flip`, `status`, `queue` | 1 | Grupy podmian N1 (Blt, Lock, Flip, statusy, kolejka zapisów 0x2F00) | bez zmian |
+| `[new] e1` | 0 | D3D w oknie bez opróżniania potoku (eksperyment E1) | bez zmian w testach; niesprawdzone przełączanie na DOS |
+
+## 5. Domyślna konfiguracja w skrócie
+
+Włączone i zmieniające obraz: `guard=1`, `bgdefer=1`, `alphaclip=2`, `lodfix=1` (w stronę
+OpenGL), oraz `dither=0` i `tex32=0` (wybory jakości 16 bpp). Profil zgodny z `glFinish`
+(`lazyfinish=0`), bez `flip`. Pomiary Quake 3 w docs/27 dodają do domyślnych `dither=0`,
+`flip=1`, `frametimes=1`.

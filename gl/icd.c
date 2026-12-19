@@ -441,7 +441,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.lazyfinish = GetPrivateProfileIntA("gl", "lazyfinish", 0, TGL_INI);
         tgl_cfg.frontsort = GetPrivateProfileIntA("gl", "frontsort", 0, TGL_INI);
         tgl_cfg.bgdefer = GetPrivateProfileIntA("gl", "bgdefer", 1, TGL_INI);
-        tgl_cfg.guard = GetPrivateProfileIntA("gl", "guard", 0, TGL_INI);
+        tgl_cfg.guard = GetPrivateProfileIntA("gl", "guard", 1, TGL_INI);
         tgl_cfg.guardlim = GetPrivateProfileIntA("gl", "guardlim", 2048, TGL_INI);
         tgl_cfg.flip = GetPrivateProfileIntA("gl", "flip", 0, TGL_INI);
         tgl_cfg.zalways = GetPrivateProfileIntA("gl", "zalways", 0, TGL_INI);

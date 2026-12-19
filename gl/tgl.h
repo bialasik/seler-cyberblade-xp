@@ -67,7 +67,8 @@ struct tgl_cfg {
     int zskip;      /* W2.3: 1 = liczniki dowodów przejścia testu Z (granice w RAM),
                      * 2 = także test Z zdjęty dla udowodnionych trójkątów bez zapisu */
     int frontsort;  /* grupy nieprzezroczyste z dwiema teksturami bliższe najpierw */
-    int guard;      /* W4.1: trójkąty wychodzące za boki viewportu bez obcinania (pas ochronny) */
+    int guard;      /* W4.1: trójkąty wychodzące za boki viewportu bez obcinania (pas ochronny,
+                     * domyślnie 1, 0 wyłącza) */
     int guardlim;   /* granica pasa w pikselach: -guardlim … guardlim-1 */
     int bgdefer;    /* W3.1: tło Z=1 po pełnym Clear Z16 zbierane i wysyłane po zasłaniającym świecie
                      * (domyślnie 1, 0 wyłącza) */

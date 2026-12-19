@@ -561,5 +561,8 @@ wachlarze po obcięciu zamiast jednego trójkąta). W pasie 98 % trójkątów, k
 obcinała (414 784 wobec 8393 poza pasem w przebiegu 640×480). Pełne zrzuty 12 klatek
 1024×768 (`full-w41-i1a` wobec `full-w32-i0a`): 177–7104 różnych pikseli na klatkę
 (kontrole: 0–70), w trójkątach przecinających krawędź (broń gracza, ściany przy bokach) i w
-napisach zależnych od czasu; w powiększeniu bez widocznych różnic. Opcja zmienia obraz, więc
-domyślnie wyłączona do decyzji użytkownika.
+napisach zależnych od czasu; w powiększeniu bez widocznych różnic. Wielkość zmian (po
+odrzuceniu pikseli różnych już między kontrolami): 0,39 % pikseli, z tego 95 % o 1–2 stopnie
+RGB565 (3–15/255), 3,7 % o 16–63, 1,5 % o 64 i więcej (prawdopodobnie głównie napisy zależne
+od czasu). Użytkownik zdecydował 19.12.2026: domyślnie włączona (`guard=1`, `guard=0`
+wyłącza).
