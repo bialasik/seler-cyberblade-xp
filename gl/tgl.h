@@ -55,6 +55,10 @@ struct tgl_cfg {
                      * klatkę przed układem, zaległą listę uruchamia wątek, gdy układ stanie
                      * (odstępstwo od specyfikacji glFinish, domyślnie 0) */
     int zalways;    /* próba: test Z ALWAYS bez zapisu zamiast wyłączonego testu */
+    int zmargin;    /* zskip: zapas Z w jednostkach 1/65535 (domyślnie 8) */
+    int grid;       /* diagnostyka: próbki obrazu przy SwapBuffers do GRID.BIN (surf.c) */
+    int zskip;      /* W2.3: 1 = liczniki dowodów przejścia testu Z (granice w RAM),
+                     * 2 = także test Z zdjęty dla udowodnionych trójkątów bez zapisu */
     int frontsort;  /* grupy nieprzezroczyste z dwiema teksturami bliższe najpierw */
     int flip;       /* 1 = SwapBuffers w pełnym ekranie przez zmianę początku obrazu (G5) */
     int sqclip;     /* 1 = obcinanie trójkątów do kwadratu tekstury z czarnym brzegiem przy
@@ -219,6 +223,11 @@ void  tgl_prof_log(void);
 
 #define FRAME_SAMPLES 2048
 void hwtri_front_flush(void);   /* wypełnienie zarezerwowanego miejsca w AGP */
+void hwtri_front_discard(void); /* listy odebrane: zebrane grupy przepadają */
+void hwtri_zskip_frame(void);   /* zskip: koniec klatki (liczniki) */
+void hwtri_zskip_log(void);
+struct __GLcontextRec;
+void hwtri_zskip_check(struct __GLcontextRec *ctx);   /* zskip=3: granice wobec bufora Z */
 void coverage_tri(int group, DWORD tex, DWORD blend, DWORD width, DWORD height,
                   DWORD flags, float area, int zero);
 void coverage_corners(float area, float fraction);

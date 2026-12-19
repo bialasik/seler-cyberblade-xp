@@ -154,7 +154,9 @@ ciężkich: włączyć domyślnie, `alphaclip` usunąć.
 **W2.2. Pasy (4–8 na trójkąt),** tylko gdy W2.1 dało zysk, a W2.0 pokazało proporcjonalną
 oszczędność. Próg: kilka tysięcy pomijanych pikseli na dodatkową emisję (14 §3).
 
-**W2.3. Zadanie 09,** dolne granice Z regionów w RAM. Tylko po pozytywnej bramce Z z W2.0.
+**W2.3. Zadanie 09,** dolne granice Z regionów w RAM. Tylko po pozytywnej bramce Z z W2.0. *Wykonane 19.12.2026 jako `zskip` (sekcja 6): obraz bez zmian, ale zysk 0,33 ms
+na klatkę w 1024×768 przy koszcie CPU 1,9 ms w 640×480; opcja domyślnie wyłączona, W2.3 i W2.4
+zamknięte do czasu tańszego śledzenia.*
 
 **W2.4. Zadanie 10** (górne granice Z i pomijanie zasłoniętych grup) dopiero po 09.
 Wymaga ścisłej przewagi Z i taniej klasyfikacji.
@@ -173,9 +175,9 @@ EQUAL tylko przy wyraźnym zysku prostego.
 **W3.2. Zadanie 08:** pełna kontrola obrazu `frontsort` (całe klatki zamiast siatki próbek
 w scenach z 09), potem decyzja o domyślnym włączeniu. Znany zysk: 36,70 → 35,86 ms.
 
-**W3.3. Zadanie 16** (ważne w profilu docelowym Z). Najpierw zmierzyć, ile układ stoi po
-glFinish w 1024×768 (w 640×480 było 5,5 ms). Tam mieści się już `earlyclear`. Zysk dają
-tylko prace niezależne od zakończonej klatki, bez łamania semantyki glFinish.
+**W3.3. Zadanie 16.** W profilu Z układ stoi po glFinish ok. 5,3 ms na klatkę w 1024×768
+(W0, sekcja 6). W tej przerwie mieści się już `earlyclear`. Zysk dają tylko prace
+niezależne od zakończonej klatki, bez łamania semantyki glFinish. Niski priorytet.
 
 ### W4. CPU: 640×480 i wiele modeli (15: 05 → 11 → 26 → 12 → 13)
 
@@ -214,11 +216,158 @@ głównie najgorszych scen: 68 najdłuższych odstępów skróconych do 28,57 ms
 najwyżej 2,76 s z potrzebnych 9,30 s. Te zyski częściowo dotyczą tych samych pikseli.
 **Nie ma podstaw do prognozy 35 fps w profilu Z** (tak samo 14 §7). Realny cel dla W2–W3
 to krótsze p95/p99 i kilka ms średnio. W Z dochodzi przerwa układu po glFinish
-(w 640×480 ok. 5,5 ms na klatkę), którą może częściowo wypełnić W3.3. W 640×480 granicą jest CPU (W4).
+(ok. 5,3 ms na klatkę w 1024×768, sekcja 6). Do 35 fps praca układu musiałaby spaść o ok. 37%.
+W 640×480 granicą jest CPU (W4).
 
 ## 5. Decyzje dla użytkownika
 
 1. Profil celu 35 fps: **Z** (zgodny z glFinish), rozstrzygnięte 19.12.2026.
-   Wynika z tego większa waga W3.3 (zadanie 16): w Z układ stoi po glFinish.
+   W Z układ stoi po glFinish ok. 5,3 ms na klatkę (sekcja 6, W0). Tej przerwy nie
+   wypełni praca następnej klatki, więc W3.3 ma ograniczony potencjał.
 2. Commity dokumentów i narzędzi T&L z W0.1 zrobione 19.12.2026. Zmiany ICD w `gl/`
    razem z opisami w `docs/07` i `docs/09` czekają na kontrolę obrazu na Tecrze (W0.3).
+
+## 6. Przebieg
+
+### W0 (19.12.2026)
+
+**Stan Tecry przed serią.** `TRIDGL.INI`: `log=1`, `null=0`, `vram=1`, `zalways=1`.
+HAL bez zmian (`mode=new`, grupy `blt lock flip status queue`). Na Tecrze był ICD
+sprzed zmian lokalnych z 09 (sha256 `649312ed…`), kopia w `C:\TRIDTEST\TRIDGL_W0OLD.DLL`
+i `work/results/w0/tridgl-tecra.dll`. `zalways` opisano w 07 jako opcję diagnostyczną.
+
+**Kontrola obrazu nowego ICD** (sha256 `67303d20…`, bieżące źródła z nowym obcinaniem
+wielokątów i układem tekstur). Wszystko przy `dither=0`.
+
+| Test | Wynik |
+| --- | --- |
+| `glbz.sh` (GLBENCH z, wzorzec `g4b/vr1`) | 9/9 obrazów bez różnic |
+| `gldl.sh` (światła, `sqclip=1`), stary i nowy ICD | 3/3 bez różnic. Pominiętych trójkątów 4077 zamiast 1812, dodatkowych 19 026 zamiast 21 744. Czas klatki bez zmian (12,7 ms) |
+| `glfx.sh` x (nożyczki, maska, linie, mgła, szablon, Z24) | 7/7 bez różnic, linie 1180 zamiast 1240 ns |
+| `glfx.sh` c (GL_COMBINE, ramka, palety) | 3/3 bez różnic |
+
+Nowy ICD zostaje na Tecrze. `sqclip=2`, `alphaclip` i `frontsort` dalej nie mają
+kontroli obrazu w grze.
+
+**Tabela odniesienia** Quake 3 `demo001`, 16 bpp, `dither=0`, `flip=1`, `frametimes=1`,
+po dwa przebiegi (logi `work/results/q3/w0-*`). Czasy z ostatnich 1345 odstępów.
+
+| Konfiguracja | Profil | fps | p50 ms | p95 ms | p99 ms | ≥40 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1024×768 pełny ekran | Z | 23,8 / 23,8 | 39,5 | 62,9 | 84,8 | 633 |
+| 1024×768 pełny ekran | E | 27,3 / 27,3 | 34,0 | 57,3 | 79,0 | 395 |
+| 640×480 pełny ekran | Z | 48,8 / 48,9 | 19,6 | 29,0 | 36,7 | 11 |
+| 640×480 pełny ekran | E | 56,6 / 56,8 | 17,2 | 23,9 | 32,7 | 0 |
+| 640×480 okno | Z | 46,2 / 46,1 | 20,6 | 30,8 | 39,7 | 14 |
+| 640×480 okno | E | 54,1 / 54,0 | 17,4 | 27,3 | 38,7 | 12 |
+
+Powtórzenia różnią się najwyżej o 0,2 fps. Kryterium W0 spełnione. E zgadza się
+z `goal35-exit` (49,36 s), więc ani `zalways`, ani nowe obcinanie nie zmieniły czasu.
+
+**Grupy scen 1024×768** (`impact.py --lag 2 q35-persp.tridgl goal35-exit.tridgl …`,
+grupy wybrane według `goal35-exit`; nowa grupa „≥2 Mpix” liczy 151 scen z 14 §1).
+
+| Grupa, średnio ms | goal35-exit (E) | w0 E | w0 Z | Z − E |
+| --- | ---: | ---: | ---: | ---: |
+| całość (1343) | 36,73 | 36,74 | 42,08 | 5,34 |
+| szybkie (671) | 28,46 | 28,49 | 34,35 | 5,86 |
+| środek (604) | 42,05 | 42,04 | 47,28 | 5,24 |
+| 68 wolnych | 70,94 | 70,95 | 72,12 | 1,17 |
+| 937–942 | 96,02 | 95,98 | 91,87 | −4,11 |
+| ≥2 Mpix (151) | 58,87 | 58,87 | 63,12 | 4,25 |
+
+**Wniosek dla profilu Z.** glFinish dokłada prawie stałe ok. 5,3 ms na klatkę.
+To przerwa, w której gra liczy następną klatkę, a układ stoi (09: `TP_GAP`).
+W najcięższych scenach Z nie jest wolniejsze, a w 937–942 nawet szybsze, bo
+E i tak czeka tam na układ. Do 35 fps w Z (28,57 ms) brakuje 13,5 ms. Przy przerwie
+ok. 5,3 ms praca układu na klatkę musiałaby spaść z ok. 36,7 do ok. 23 ms, czyli o 37%.
+Zgodnie z zasadą glFinish przerwy nie wypełnimy pracą następnej klatki. Zostaje
+skrócenie pracy układu (W2, W3) i części CPU przed pierwszą listą klatki. W3.3 ma
+w Z mniejszy potencjał, niż zakładała sekcja 5: wcześniejszy Clear już działa,
+a dalsza praca zależy od poleceń gry.
+
+### W1 (19.12.2026)
+
+**Zmiany.**
+
+| Punkt | Co zrobiono | Gdzie |
+| --- | --- | --- |
+| 1, własność list | Jeden autor list ICD na urządzenie: nazwany blok `TridGlListOwner` z PID-em, zajmowany pod Win16Mutex w `tgl_list_open`, zwalniany w `tgl_list_close`. Proces, który nie żyje, nie blokuje. Drugi proces rysuje bez list i przejmuje je po zwolnieniu. HAL bez zmian w bloku `TRIDICD` | `gl/hw.c` (`owner_claim`) |
+| 1, odebranie list | Pokolenie list sprawdzane bez blokady przed każdym przedłużeniem listy, uruchomieniem i uzupełnieniem NOP-ami. Po odebraniu zapisy idą do bufora w RAM (`list_sink`), nigdy do AGP. Wcześniej `reserve` w `hwtri.c` mogło pisać za koniec odcinka, bo nie sprawdza wyniku `tgl_list_room`. Zebrane grupy `frontsort` przepadają | `gl/hw.c`, `hwtri_front_discard` |
+| 1, `list_speed` | Zapis najwyżej długości odcinka | `gl/hw.c` |
+| 2, HAL | Lock i Flip z `DDLOCK_DONOTWAIT` / `DDFLIP_DONOTWAIT` przy zajętej powierzchni zwracają `DDERR_WASSTILLDRAWING`. Blt bez `DDBLT_WAIT` po błędzie `eng_ready` tak samo (z WAIT jak dotąd oryginał). `new_quiesce` zwraca wynik. Po limicie w `new_yield_icd` silnik zostaje przy ICD | `hal/newhal.c` |
+| 3, prezentacja | `present_list` sprawdza wszystkie prostokąty i rezerwuje miejsce przed pierwszą kopią: całe okno albo nic (wtedy Blt). Przy `lazyfinish` `glFlush` wołany przez program przekazuje listę wątkowi. Flush z Finish i SwapBuffers nie, bo dawał 3,8 przekazania na klatkę i 55,2 zamiast 56,7 fps | `gl/surf.c`, `gl/swctx.c`, `gl/hwtri.c` |
+| 4, formaty | Zajętość stałej koloru tekstury osobno od wartości. Obcięcie łańcucha mipmap do 10 gniazd zostaje (inaczej rysowanie programowe każdej tekstury 1024 z mipmapami), z wpisem w logu, gdy obcięty poziom jest osiągalny według MaxLod. DST_ALPHA dla celu 565 już było poprawne (1 i 0); do zmiany przy celach z alfą (04) | `gl/hwtri.c` |
+
+**Kontrola na Tecrze** (HAL i ICD z W1, `dither=0`).
+
+| Test | Wynik |
+| --- | --- |
+| `glbz.sh`, `gldl.sh`, `glfx.sh` x i c | 9/9, 3/3, 7/7, 3/3 bez różnic, limitów 0 |
+| Dwa GLBENCH naraz | Oba kod 0. Drugi: „listy ICD ma inny proces”, 111 przebiegów programowo, potem przejął listy po pierwszym |
+| GLBENCH i D3DBENCH w oknie naraz | Oba kod 0. „HAL zabrał bufory list (pokolenie 12, było 11)”, ICD rysował programowo, po D3D wrócił do list |
+| GDISTRES z GLBENCH | 9248 iteracji GDI, 0 złych pikseli |
+| DDTEST, FLIPTEST | Czasy jak w N1 (np. Lock 2,1 µs, klatka 2D z kluczem 1518 µs), 0 złych pikseli |
+| Quake 3 `demo001` | 1024×768: Z 23,8, E 27,3. 640×480 pełny ekran: Z 48,9, E 56,6. Okno E 53,9. Jak w W0 |
+
+Nie sprawdzono: przełączenia na DOS, Alt+Tab i zmiany trybu w trakcie OpenGL (wymagają
+użytkownika przy Tecrze), `DONOTWAIT` w programie (żaden z testów go nie używa).
+Ograniczenie: zapis do bufora odebranego przez HAL jest możliwy do następnego sprawdzenia
+pokolenia (najwyżej jedno przedłużenie listy). Oryginał dochodzi do tych buforów dopiero po
+zapełnieniu dwóch innych. Pełna wyłączność wymagałaby list w RAM albo przepięcia pierścienia
+oryginału.
+
+### W2.0 i W2.3 (19.12.2026)
+
+**Bramka W2.0** (GLBENCH a, okno 640×480, 8 warstw tekstury RGBA 64×64, czas klatki po
+odjęciu pustej klatki 3624 µs, dwa przebiegi zgodne co do kilku µs, `work/results/w2/gate*.txt`).
+
+| Pomiar | Netto [µs] | Udział pełnego | Wniosek |
+| --- | ---: | ---: | --- |
+| SRC_ALPHA, Z LEQUAL bez zapisu (przechodzi) | 18 688 | 100% | 7,60 ns/px |
+| to samo, test Z wyłączony / ALWAYS | 12 403 / 12 456 | 66% | test Z to 2,55 ns/px, 34% czasu piksela; ALWAYS = brak testu |
+| LEQUAL z zapisem | 30 344 | 162% | |
+| ONE/ONE, LEQUAL / wyłączony | 22 950 / 14 777 | | test Z 2,92 ns/px (14 §3 szacował 3,11) |
+| nożyczki: pas poziomy 50/25/10% | 9370 / 4530 / 1808 | 50 / 24 / 10% | proporcjonalnie do pola |
+| pas pionowy 50/25/10% | 10 168 / 4602 / 1634 | 54 / 25 / 9% | obcięcie w poziomie też |
+| prostokąt na środku 50/25/10% | 10 368 / 5188 / 2056 | 55 / 28 / 11% | |
+| sama geometria pasa pionowego 50/25/10% | 10 396 / 4916 / 1860 | 56 / 26 / 10% | nożyczki nie gorsze od geometrii |
+| 4 pasy pionowe 50/25/10% (4 emisje) | 9714 / 6339 / 2871 | 52 / 34 / 15% | pasy 16–40 px: ok. 100–150 ns na początek wiersza |
+
+Pewne: nożyczki skracają rasteryzację proporcjonalnie do pola (W2.1 ma sens), zdjęcie
+przechodzącego testu Z oszczędza 1/3 czasu piksela przy mieszaniu (bramka 09 dodatnia).
+
+**W2.3: dowód przejścia testu Z** (`zskip`, `gl/zbound.h`, test `tools/tecra/tests/zbound.c`).
+Kolejność zmieniona względem planu, bo bramka Z dała więcej niż obcinanie (alphaclip dał
+ok. 1% czasu dema). Opis opcji w 07.
+
+| Kontrola | Wynik |
+| --- | --- |
+| GLBENCH a, `zskip=2` | `zleq` 16 045 µs = `zoff`; `addleq` 18 413 = `addoff` |
+| GLBENCH az (24 zrzuty), `zskip=0` i `2` | 0 różnic |
+| GLBENCH z, `zskip=2` | 9/9 bez różnic (kandydaci to drugie przejścia na tej samej płaszczyźnie, 0 dowodów) |
+| `zskip=3` w demo001 (86 odczytów bufora Z16) | 0 granic powyżej rzeczywistego minimum kafelka |
+| GLBENCH q (Z układu wobec płaszczyzny, 25,5 mln px) | pokrycie bez błędu, próbka w środku piksela (regresja ≤ 0,01 px). Błąd do 2 jednostek Z16 przy G < 4096, 6 przy < 16 384, 23 przy < 65 536, 70 przy < 262 144, powyżej do 31 090 (cienkie trójkąty, także poza zakresem Z wierzchołków) |
+| siatka próbek gry (`grid=1`, 1024×768, 1,38 mln próbek na przebieg) | Różnice systematyczne wobec pięciu przebiegów wzorca: `zskip=2` 11, kontrola `zskip=1` (obraz z konstrukcji jak 0) 9. Pierwsza wersja z zapasem 8 bez gradientu też miała tylko różnice obecne w kontrolach. Obszar komunikatów różni się z szybkością przebiegu |
+
+Pierwsza wersja (zapas stały 8) udowadniała 339 mln px w demie, wersja z zapasem
+z pomiaru q (8 + G/256, cienkie zapisy zerują granice) 137 mln px. Po kafelkach przechodzi
+754 mln px z 1186 mln px kandydatów, w całych wierszach kafelków 430 mln px.
+
+| demo001, profil Z | Suma 1345 odstępów [s] | p95 / p99 [ms] | fps |
+| --- | ---: | ---: | ---: |
+| 1024×768, w0 | 56,58 / 56,57 | 63,1 / 84,8 | 23,8 |
+| 1024×768, `zskip=2` | 56,11 / 56,15 | 62,2 / 83,9 | 24,0 / 24,0 |
+| 640×480 pełny ekran, w0 | 27,56 | 29,1 / 36,6 | 48,8 |
+| 640×480 pełny ekran, `zskip=2` | 30,24 / 30,05 | 31,3 / 37,5 | 44,5 / 44,8 |
+
+Wniosek: zysk układu ok. 0,33 ms na klatkę w 1024×768, koszt CPU śledzenia ok. 1,9 ms
+na klatkę w 640×480. `zskip` zostaje opcją, domyślnie 0. Górna granica z podziałem trójkątów
+nożyczkami (pole przechodzących kafelków) to ok. 560 tys. px na klatkę, czyli ok. 1,4 ms
+w 1024×768, przy tym samym koszcie CPU. Dalsza praca nad 09/10 ma sens dopiero
+z tańszym śledzeniem (np. sam obrys i zmin dla małych trójkątów, płaszczyzna tylko dla dużych)
+i z podziałem na pasy. Na razie W2.3 i W2.4 zamknięte.
+
+Narzędzia: GLBENCH a (bramka), q (dokładność Z), `grid=1` z `gridcmp.py` i `gridsys.py`.
+Uwaga przy pomiarach: Quake 3 zapisuje cvary z linii poleceń w `q3config.cfg`
+(`cg_draw2D 0` zostało na kolejne przebiegi). Po próbach przywrócić `+set cg_draw2D 1`.

@@ -234,11 +234,11 @@ static int eng_ready(void)
     return eng_drain();
 }
 
-/* Czeka na koniec naszych operacji, zanim silnik dostanie oryginał albo CPU. */
-static void new_quiesce(void)
+/* Czeka na koniec naszych operacji, zanim silnik dostanie oryginał albo CPU. 0: skończone,
+ * -1: limit (g_pending zostaje, następne wywołanie czeka znowu; zdarzenie z eng_wait). */
+static int new_quiesce(void)
 {
-    if (g_pending)
-        eng_drain();
+    return g_pending ? eng_drain() : 0;
 }
 
 /* ---------- kolejka zapisów w pamięci karty ---------- */
@@ -370,10 +370,14 @@ void new_yield_icd(void)
     if (!g_icd)
         return;
     if (g_icd->owner == TRIDICD_OWNER_ICD) {
-        /* Listy ICD: koniec transferu, potem 3D i 2D bezczynne (jak czeka oryginał). */
+        /* Listy ICD: koniec transferu, potem 3D i 2D bezczynne (jak czeka oryginał). Po
+         * limicie silnik zostaje przy ICD: następny callback czeka jeszcze raz, zamiast
+         * uznać niedokończoną pracę ICD za skończoną (docs/27, W1). */
         if (eng_wait(R_LIST, LIST_BUSY, 0, 200)
-            || eng_wait(R_ENGINE, TRIDICD_ENG_IDLE, TRIDICD_ENG_IDLE, 1000))
+            || eng_wait(R_ENGINE, TRIDICD_ENG_IDLE, TRIDICD_ENG_IDLE, 1000)) {
             __atomic_add_fetch(&g_icd->timeouts, 1, __ATOMIC_RELAXED);
+            return;
+        }
         __atomic_add_fetch(&g_icd->hal_yields, 1, __ATOMIC_RELAXED);
     }
     g_icd->owner = TRIDICD_OWNER_HAL;
@@ -571,8 +575,15 @@ static DWORD impl_blt(void *data, CB1 orig)
     if (g_pending && g_q_cost + cost <= Q_MAX_COST && q_on()) {
         ;
     } else {
-        if (eng_ready())
-            return call_orig(orig, data);   /* silnik nie wrócił do bezczynności */
+        if (eng_ready()) {
+            /* Silnik nie wrócił do bezczynności: bez DDBLT_WAIT wraca to do wywołującego,
+             * z WAIT czeka i obsługuje oryginał (ma własny limit i reset silnika). */
+            if (!(f & DDBLT_WAIT)) {
+                b->ddRVal = DDERR_WASSTILLDRAWING;
+                return DDHAL_DRIVER_HANDLED;
+            }
+            return call_orig(orig, data);
+        }
         if (!q_on())
             q_enable(b->lpDD);
     }
@@ -654,10 +665,23 @@ static DWORD impl_lock(void *data, CB1 orig)
     }
     if (special(l->lpDDSurface))
         return call_orig(orig, data);
-    if (flippable(l->lpDDSurface) && !(rd(R_STATUS) & ST_FLIP_DONE))
+    /* DDLOCK_DONOTWAIT (DX7): zajęta powierzchnia wraca od razu do wywołującego. Bez tej
+     * flagi czekamy jak oryginał; po limicie Lock przechodzi dalej jak wcześniej, a nasze
+     * operacje zostają oznaczone jako niedokończone (docs/27, W1). */
+    if (flippable(l->lpDDSurface) && !(rd(R_STATUS) & ST_FLIP_DONE)) {
+        if (l->dwFlags & DDLOCK_DONOTWAIT) {
+            l->ddRVal = DDERR_WASSTILLDRAWING;
+            return DDHAL_DRIVER_HANDLED;
+        }
         eng_wait(R_STATUS, ST_FLIP_DONE, ST_FLIP_DONE, 50);
-    if (busy_with(vid(l->lpDDSurface)))
+    }
+    if (busy_with(vid(l->lpDDSurface))) {
+        if (l->dwFlags & DDLOCK_DONOTWAIT) {
+            l->ddRVal = DDERR_WASSTILLDRAWING;
+            return DDHAL_DRIVER_HANDLED;
+        }
         new_quiesce();
+    }
     return DDHAL_DRIVER_NOTHANDLED;
 }
 
@@ -761,8 +785,13 @@ static DWORD impl_flip(void *data, CB1 orig)
         return DDHAL_DRIVER_HANDLED;
     }
     g_flip_pending = 0;
-    if (busy_with(vid(tgt)))
+    if (busy_with(vid(tgt))) {
+        if (f->dwFlags & DDFLIP_DONOTWAIT) {
+            f->ddRVal = DDERR_WASSTILLDRAWING;
+            return DDHAL_DRIVER_HANDLED;
+        }
         new_quiesce();                      /* nie pokazywać bufora w trakcie rysowania */
+    }
     old_off = vid(cur) - g_fb;
     new_off = vid(tgt) - g_fb;
     if (old_off >= FB_SIZE || new_off >= FB_SIZE)

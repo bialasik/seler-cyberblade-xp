@@ -48,6 +48,8 @@
 #include "hwtri.h"
 #include "overdraw.h"
 #include "front.h"
+#define ZB_MARGIN (tgl_cfg.zmargin)
+#include "zbound.h"
 
 #define REG(r)      (0x7F88000Fu | (((DWORD)(r) - 0x2000u) / 4u) << 4)
 #define FMT_BASE    0xFFC30000u             /* słowo formatu: 0xFF80_0000 + stałe bity 22, 17, 16 */
@@ -184,6 +186,8 @@ struct hwtri {
     int tex0;                       /* indeks u0 w wierzchołku */
     int front, front_first;         /* sortowanie grup w obrębie listy */
     int scis_empty;                 /* nożyczki puste: nic nie rysować */
+    int zcand;                      /* zskip: test LESS/LEQUAL bez zapisu, można go pominąć */
+    int zskipping;                  /* zskip=2: w regs test Z zdjęty dla udowodnionego trójkąta */
     int unfilled;                   /* glPolygonMode inny niż GL_FILL */
     int hwlines, hwpoints;          /* linie i punkty jako czworokąty w liście */
     DWORD lines, points, qclears;
@@ -211,6 +215,17 @@ static const char *const why_name[W_N] = {
 };
 #define WHY(h, w, u, A, B, C) ((h)->why = (DWORD)(w) | (DWORD)(u) << 8, (h)->wa = (DWORD)(A), \
                                (h)->wb = (DWORD)(B), (h)->wc = (DWORD)(C))
+
+/* zskip (W2.3, docs/27): dolne granice Z w RAM, jedna siatka na proces (bufor Z okna). */
+static struct zbound zb;
+static struct {
+    double cand, proven, vertex;    /* pole kandydatów, udowodnionych, udowodnionych bez płaszczyzny */
+    double tiles;                   /* zskip=1: pole razy udział przechodzących kafelków obrysu */
+    double rows;                    /* zskip=1: to samo dla całych wierszy kafelków */
+    DWORD tris, proofs, switches;
+} zs_cur, zs_all;
+static struct zs_sample { DWORD cand, proven, vertex, tiles, rows; } *zs_samples;
+static DWORD zs_count;
 
 static inline struct hwtri *H_(GLcontext *ctx)
 {
@@ -663,6 +678,16 @@ static void build_tex_block(struct hwtri *h, struct tunit *t)
     DWORD r2d00, r2d38, r2dc8, r2dd8, r2d0c, r2d10;
 
     if (n0 + n1 > NSLOT) {
+        /* Układ ma 10 gniazd poziomów na obie jednostki. Obcięte poziomy mogą być osiągalne
+         * (MaxLod domyślnie 1000): obraz różni się wtedy przy bardzo małych pomniejszeniach.
+         * Rysowanie programowe dla każdej dużej tekstury byłoby zbyt kosztowne, więc tylko
+         * ślad w logu (docs/27, W1). */
+        static int logged;
+        if (logged < 4 && (h->tobj[0]->MaxLod >= (GLfloat)n0
+                           || (n1 && h->tobj[1]->MaxLod >= (GLfloat)n1))) {
+            logged++;
+            tgl_log("hwtri: łańcuch mipmap obcięty do %d gniazd (jednostki %d + %d)", NSLOT, n0, n1);
+        }
         if (n1) {
             n1 = NSLOT - n0 < 1 ? 1 : NSLOT - n0;
             if (n1 > t[1].nslot)
@@ -768,12 +793,13 @@ static GLuint eval_tex(struct hwtri *h)
         }
     }
     h->units = (en & 2) ? 2 : 1;
-    /* Stała i kolor ramki są w układzie jedne dla obu jednostek. */
+    /* Stała i kolor ramki są w układzie jedne dla obu jednostek. Zajętość stałej osobno:
+     * 0xFFFFFFFF to też zwykła biała stała (docs/13 §4, docs/27). */
     h->tfactor = 0xFFFFFFFFu;
     h->bcolor = 0;
     for (u = 0; u < h->units; u++) {
         if (t[u].konst) {
-            if (h->tfactor != 0xFFFFFFFFu && h->tfactor != t[u].kcolor) {
+            if (u && t[0].konst && h->tfactor != t[u].kcolor) {
                 WHY(h, W_CONST, u, h->tfactor, t[u].kcolor, 0);
                 h->tobj[0] = h->tobj[1] = NULL;
                 return F_TEX;
@@ -995,6 +1021,12 @@ static struct {
     DWORD groups, moved;
 } fq;
 
+/* Listy odebrane (hw.c, list_sink): zebrane grupy przepadają, cel w AGP nie jest już nasz. */
+void hwtri_front_discard(void)
+{
+    fq.count = fq.used = 0;
+}
+
 void hwtri_front_flush(void)
 {
     unsigned order[FRONT_MAX], i;
@@ -1089,6 +1121,166 @@ static inline DWORD *reserve(struct hwtri *h, DWORD words)
     if (tgl_list.fresh || tgl_list.owner != h || h->dirty)
         tgl_list.p = emit_state(h, tgl_list.p);
     return tgl_list.p;
+}
+
+/* ------------------------------------------------------------- zskip */
+
+static inline struct zb_rect zs_rect(const struct hwtri *h)
+{
+    struct zb_rect r;
+    DWORD sx = h->regs[S2C84], sy = h->regs[S2C80];
+    r.l = (int)((sx >> 16) & 0x1FFF);
+    r.r = (int)(sx & 0xFFFF);
+    r.t = (int)((sy >> 16) & 0x7FFF);
+    r.b = (int)(sy & 0x7FFF);
+    return r;
+}
+
+/* Przed prymitywem, który nie przeszedł przez dowód: test Z z powrotem w stanie. */
+static inline void zs_restore(struct hwtri *h)
+{
+    if (h->zskipping) {
+        h->zskipping = 0;
+        h->regs[S2C04] |= EN_ZTEST;
+        h->dirty = 1;
+    }
+}
+
+/* Zapis Z (śledzenie granic) albo dowód dla trójkąta bez zapisu. */
+static void zs_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const GLfloat *v2,
+                   GLfloat cc)
+{
+    GLcontext *ctx = h->ctx;
+    struct zb_rect r = zs_rect(h);
+    DWORD en = h->regs[S2C04];
+    int proven;
+
+    zb_sync(&zb, h->zrb, h->W, h->H, tgl_surf_lost_gen);
+    if ((en & (EN_ZTEST | EN_ZWRITE)) == (EN_ZTEST | EN_ZWRITE)) {
+        if (ctx->Polygon.OffsetFill) {
+            GLfloat lx = MIN2(MIN2(v0[0], v1[0]), v2[0]), hx = MAX2(MAX2(v0[0], v1[0]), v2[0]);
+            GLfloat ly = MIN2(MIN2(v0[1], v1[1]), v2[1]), hy = MAX2(MAX2(v0[1], v1[1]), v2[1]);
+            zb_write_box(&zb, lx, ly, hx, hy, 0.0f, &r);
+        } else
+            zb_write_tri(&zb, v0, v1, v2, &r, 1);
+        return;
+    }
+    if (!h->zcand) {
+        zs_restore(h);
+        return;
+    }
+    proven = zb_proves(&zb, v0, v1, v2, &r, ctx->Depth.Func == GL_LESS, 1);
+    zs_cur.tris++;
+    zs_cur.cand += FABSF(cc) * 0.5f;
+    if (proven) {
+        zs_cur.proofs++;
+        zs_cur.proven += FABSF(cc) * 0.5f;
+        zs_cur.tiles += FABSF(cc) * 0.5f;
+        zs_cur.rows += FABSF(cc) * 0.5f;
+        if (tgl_cfg.zskip == 1 && zb_proves(&zb, v0, v1, v2, &r, ctx->Depth.Func == GL_LESS, 0))
+            zs_cur.vertex += FABSF(cc) * 0.5f;
+    } else if (tgl_cfg.zskip == 1) {
+        unsigned pass, rows, total;
+        zb_count(&zb, v0, v1, v2, &r, ctx->Depth.Func == GL_LESS, &pass, &rows, &total);
+        if (total) {
+            zs_cur.tiles += FABSF(cc) * 0.5f * pass / total;
+            zs_cur.rows += FABSF(cc) * 0.5f * rows / total;
+        }
+    }
+    if (tgl_cfg.zskip >= 2 && proven != h->zskipping) {
+        h->zskipping = proven;
+        if (proven)
+            h->regs[S2C04] &= ~EN_ZTEST;
+        else
+            h->regs[S2C04] |= EN_ZTEST;
+        h->dirty = 1;
+        zs_cur.switches++;
+    }
+}
+
+void hwtri_zskip_frame(void)
+{
+    if (!zs_samples)
+        zs_samples = calloc(FRAME_SAMPLES, sizeof *zs_samples);
+    if (zs_samples && zs_count < FRAME_SAMPLES) {
+        zs_samples[zs_count].cand = (DWORD)zs_cur.cand;
+        zs_samples[zs_count].proven = (DWORD)zs_cur.proven;
+        zs_samples[zs_count].vertex = (DWORD)zs_cur.vertex;
+        zs_samples[zs_count].tiles = (DWORD)zs_cur.tiles;
+        zs_samples[zs_count].rows = (DWORD)zs_cur.rows;
+        zs_count++;
+    }
+    zs_all.cand += zs_cur.cand;
+    zs_all.proven += zs_cur.proven;
+    zs_all.vertex += zs_cur.vertex;
+    zs_all.tiles += zs_cur.tiles;
+    zs_all.rows += zs_cur.rows;
+    zs_all.tris += zs_cur.tris;
+    zs_all.proofs += zs_cur.proofs;
+    zs_all.switches += zs_cur.switches;
+    memset(&zs_cur, 0, sizeof zs_cur);
+}
+
+/* zskip=3: co 16. klatkę przy stojącym układzie porównanie granic z buforem Z16 w karcie.
+ * Granica większa od najmniejszej wartości w kafelku to błąd śledzenia zapisów. */
+static DWORD zc_checks, zc_tiles, zc_bad, zc_logged;
+
+void hwtri_zskip_check(GLcontext *ctx)
+{
+    static DWORD frame;
+    struct hwtri *h = H_(ctx);
+    unsigned short tmin[ZB_SIDE];
+    unsigned tx, ty, r, x;
+
+    frame++;
+    if (!h || !h->zrb || h->zfmt != 0 || zb.zrb != h->zrb || (frame & 15)
+        || !h->zrb->GetPointer)
+        return;
+    tgl_list_sync();
+    zc_checks++;
+    for (ty = 0; ty * ZB_TILE < zb.h; ty++) {
+        memset(tmin, 0xFF, sizeof tmin);
+        for (r = ty * ZB_TILE; r < (ty + 1) * ZB_TILE && r < zb.h; r++) {
+            const unsigned short *row = h->zrb->GetPointer(ctx, h->zrb, 0, (GLint)(h->H - 1 - r));
+            if (!row)
+                return;
+            for (x = 0; x < zb.w; x++)
+                if (row[x] < tmin[x >> ZB_SHIFT])
+                    tmin[x >> ZB_SHIFT] = row[x];
+        }
+        for (tx = 0; tx * ZB_TILE < zb.w; tx++) {
+            zc_tiles++;
+            if (zb.lo[ty][tx] > tmin[tx]) {
+                zc_bad++;
+                if (zc_logged < 40) {
+                    zc_logged++;
+                    tgl_log("zskip: klatka %lu kafelek %u,%u granica %u, w buforze najmniej %u",
+                            frame, tx, ty, zb.lo[ty][tx], tmin[tx]);
+                }
+            }
+        }
+    }
+}
+
+void hwtri_zskip_log(void)
+{
+    DWORD i;
+    if (tgl_cfg.zskip == 3)
+        tgl_log("zskip: sprawdzeń %lu, kafelków %lu, granic za wysokich %lu", zc_checks, zc_tiles,
+                zc_bad);
+    tgl_log("zskip=%d: kandydatów %lu (pole %lu tys. px), udowodnionych %lu (pole %lu tys. px,"
+            " bez płaszczyzny %lu tys. px), przełączeń testu %lu, pole przechodzących kafelków"
+            " %lu tys. px, całych wierszy %lu tys. px", tgl_cfg.zskip,
+            zs_all.tris, (DWORD)(zs_all.cand / 1000), zs_all.proofs,
+            (DWORD)(zs_all.proven / 1000), (DWORD)(zs_all.vertex / 1000), zs_all.switches,
+            (DWORD)(zs_all.tiles / 1000), (DWORD)(zs_all.rows / 1000));
+    for (i = 0; zs_samples && i < zs_count; i++)
+        tgl_log("zs %lu %lu %lu %lu %lu %lu", i, zs_samples[i].cand, zs_samples[i].proven,
+                zs_samples[i].vertex, zs_samples[i].tiles, zs_samples[i].rows);
+    free(zs_samples);
+    zs_samples = NULL;
+    zs_count = 0;
+    memset(&zs_all, 0, sizeof zs_all);
 }
 
 /* ------------------------------------------------------------- rysowanie */
@@ -1195,7 +1387,27 @@ static inline void put_vertex(DWORD *dst, const GLfloat *v, int words)
 static void emit_quad(struct hwtri *h, GLfloat q[4][10])
 {
     int vw = h->vw;
-    DWORD *p = reserve(h, 2 + 4 * vw);
+    DWORD *p;
+
+    if (tgl_cfg.zskip && h->zrb) {
+        zs_restore(h);
+        if ((h->regs[S2C04] & (EN_ZTEST | EN_ZWRITE)) == (EN_ZTEST | EN_ZWRITE)) {
+            GLcontext *ctx = h->ctx;
+            struct zb_rect r = zs_rect(h);
+            GLfloat lx = q[0][0], hx = q[0][0], ly = q[0][1], hy = q[0][1], z = q[0][2];
+            int i;
+            for (i = 1; i < 4; i++) {
+                lx = MIN2(lx, q[i][0]); hx = MAX2(hx, q[i][0]);
+                ly = MIN2(ly, q[i][1]); hy = MAX2(hy, q[i][1]);
+                z = MIN2(z, q[i][2]);
+            }
+            if (ctx->Polygon.OffsetLine || ctx->Polygon.OffsetPoint || ctx->Polygon.OffsetFill)
+                z = 0.0f;
+            zb_sync(&zb, h->zrb, h->W, h->H, tgl_surf_lost_gen);
+            zb_write_box(&zb, lx, ly, hx, hy, z, &r);
+        }
+    }
+    p = reserve(h, 2 + 4 * vw);
 
     p[0] = h->cmd;
     put_vertex(p + 1, q[0], vw);
@@ -1553,6 +1765,8 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         unfilled(h, e, 3, cc);
         return;
     }
+    if (tgl_cfg.zskip && h->zrb)
+        zs_tri(h, v0, v1, v2, cc);
     if (tgl_cfg.coverage) {
         struct gl_texture_object *obj = h->tobj[0];
         struct gl_texture_image *img = obj ? obj->Image[0][obj->BaseLevel] : NULL;
@@ -1799,7 +2013,9 @@ static void install(struct hwtri *h, int hw)
 /* Przed każdym dostępem swrast do buforów: lista do układu i koniec pracy (także Blt). */
 static void span_start(GLcontext *ctx)
 {
-    (void)ctx;
+    /* swrast może pisać do bufora Z (rysowanie, Clear, glDrawPixels): granice zskip nieważne. */
+    if (tgl_cfg.zskip && ctx->Depth.Mask)
+        zb_forget(&zb);
     if (tgl_list.ok) {
         unsigned long long t0 = tgl_tsc();
         tgl_list_flush();
@@ -1912,6 +2128,8 @@ void hwtri_destroy(struct hwtri *h)
     fb_log(h);
     hwtex_log_stats();
     tgl_prof_log();
+    if (tgl_cfg.grid)
+        tgl_grid_dump();
     free(h);
 }
 
@@ -1947,6 +2165,11 @@ static void update(GLcontext *ctx)
     if (!r) {
         eval_regs(h);
         eval_viewport(h);
+        h->zskipping = 0;
+        h->zcand = tgl_cfg.zskip && h->zrb
+                   && (h->regs[S2C04] & (EN_ZTEST | EN_ZWRITE)) == EN_ZTEST
+                   && (ctx->Depth.Func == GL_LESS || ctx->Depth.Func == GL_LEQUAL)
+                   && !(h->regs[S2C00] & C00_STENCIL) && !ctx->Polygon.OffsetFill;
         h->sqclip = sqclip_ok(h);
         h->light = h->sqclip && tgl_cfg.sqclip == 2 ? hwtex_light_bounds(h->tobj[0]) : NULL;
         /* EN_ATEST bez testu aplikacji oznacza bezpieczną ścieżkę alphazero. */
@@ -2108,6 +2331,12 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
     if (w <= 0 || hh <= 0)
         return mask & ~(BUFFER_BITS_COLOR | BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL);
     cbit = 1u << fb->_ColorDrawBufferIndexes[0];
+    /* Gdy Clear Z nie pójdzie przez układ, swrast i tak wyzeruje granice (span_start). */
+    if (tgl_cfg.zskip && (mask & BUFFER_BIT_DEPTH) && h->zrb && ctx->Depth.Mask) {
+        GLfloat zc = (GLfloat)ctx->Depth.Clear;
+        zb_sync(&zb, h->zrb, h->W, h->H, tgl_surf_lost_gen);
+        zb_clear(&zb, x, y, w, hh, zc <= 0 ? 0 : zc >= 1 ? 65535 : (unsigned)(zc * 65535.0f));
+    }
     if (tgl_cfg.coverage == 3)
         od_clear(&od_grid, &od_current, x, y, w, hh, !!(mask & cbit),
                  (mask & BUFFER_BIT_DEPTH) && h->zrb && ctx->Depth.Mask,
@@ -2157,15 +2386,19 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
     return mask;
 }
 
-void hwtri_flush(GLcontext *ctx)
+void hwtri_flush(GLcontext *ctx, int api)
 {
     (void)ctx;
     tgl_list_take();
     if (tgl_cfg.lazyfinish) {
         /* glFlush wymaga tylko, żeby polecenia kiedyś się wykonały: zajęty układ dostanie
          * resztę z następną listą, albo z wątku po SwapBuffers. Także
-         * glFlush przed glFinish i SwapBuffers czekał na układ (G5: 2,4 ms na klatkę). */
+         * glFlush przed glFinish i SwapBuffers czekał na układ (G5: 2,4 ms na klatkę).
+         * Przy glFlush wołanym przez program resztę przejmuje wątek: postęp także wtedy, gdy
+         * program już nic nie wyśle (docs/13 §6). Finish i SwapBuffers mają własne drogi. */
         tgl_list_kick_idle();
+        if (api)
+            tgl_list_handoff();
         return;
     }
     if (tgl_list.ok)

@@ -30,6 +30,17 @@
  *       (liniowa, EXP, EXP2) i kolor zwierciadlany, 225 szablon (REPLACE, INCR, EQUAL, Clear
  *       z nożyczkami; wymaga formatu z szablonem, x włącza s), 226 Clear Z 24 bit i test Z;
  *       potem czas 20000 linii i 20000 punktów na klatkę. Porównanie: [gl] tri=0 (swrast)
+ *   a   zamiast testów: bramka W2.0 (docs/27). 8 warstw tekstury RGBA z mieszaniem
+ *       SRC_ALPHA, ONE_MINUS_SRC_ALPHA (jak P16) albo ONE, ONE. Z: test LEQUAL bez zapisu
+ *       (przechodzi), test wyłączony, ALWAYS, LEQUAL z zapisem. Pole: nożyczki jako pas
+ *       poziomy, pas pionowy, 4 pasy pionowe (nożyczki zmieniane między pasami), prostokąt
+ *       na środku, oraz pas pionowy z samej geometrii (bez nożyczek) jako odniesienie;
+ *       50, 25 i 10% okna. Testy 301-330, czas klatki z Clear i SwapBuffers
+ *   q   zamiast testów: dokładność Z układu (zskip, docs/27). 400 losowych trójkątów (duże,
+ *       strome, cienkie), każdy sam po Clear Z, test ALWAYS z zapisem; odczyt Z16 obrysu
+ *       glReadPixels i porównanie z płaszczyzną w środkach pikseli: piksele zapisane poza
+ *       trójkątem i odwrotnie (bez krawędzi), największy błąd w jednostkach Z16, rozkład
+ *       błędów oraz regresja błąd = ox*dz/dx + oy*dz/dy + c (przesunięcie próbki w px)
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -107,7 +118,7 @@ static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
 static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill, g_mip, g_mipbias;
-static int g_dlight, g_feat, g_comb;
+static int g_dlight, g_feat, g_comb, g_gate, g_zacc;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
@@ -1855,6 +1866,320 @@ static int run_mip(void)
     return 0;
 }
 
+/* ---------- a: bramka W2.0 (nożyczki i test Z przy mieszaniu) ---------- */
+
+enum { GS_FULL, GS_HBAND, GS_VBAND, GS_STRIPS, GS_RECT, GS_VGEOM };
+
+typedef struct GATECFG {
+    const char *name;
+    int zmode;                      /* 0 bez testu, 1 LEQUAL bez zapisu, 2 ALWAYS, 3 LEQUAL z zapisem */
+    int blend;                      /* 1: ONE/ONE, 2: SRC_ALPHA/ONE_MINUS_SRC_ALPHA */
+    int shape;                      /* GS_* */
+    int pct;                        /* pole w procentach okna */
+} GATECFG;
+
+static GATECFG g_gc;
+
+static void gate_quads(float x0, float y0, float x1, float y1)
+{
+    float u0 = x0 / TEXSZ, u1 = x1 / TEXSZ, v0 = y0 / TEXSZ, v1 = y1 / TEXSZ;
+    int i;
+    glBegin(GL_QUADS);
+    for (i = 0; i < LAYERS; i++) {
+        float z = g_gc.zmode == 3 ? 0.8f - 0.1f * (float)i : 0.0f;
+        float c = 0.3f + 0.08f * (float)i;
+        glColor4f(c, 1.0f - c, 0.5f, 1.0f);
+        glTexCoord2f(u0, v0); glVertex3f(x0, y0, -z);
+        glTexCoord2f(u1, v0); glVertex3f(x1, y0, -z);
+        glTexCoord2f(u1, v1); glVertex3f(x1, y1, -z);
+        glTexCoord2f(u0, v1); glVertex3f(x0, y1, -z);
+    }
+    glEnd();
+}
+
+/* Nożyczki w układzie okna z osią y w dół (jak glOrtho testu). */
+static void gate_scissor(DWORD x, DWORD y, DWORD w, DWORD h)
+{
+    glScissor((GLint)x, (GLint)(g_h - y - h), (GLsizei)w, (GLsizei)h);
+}
+
+static int f_gate(void)
+{
+    static const int side[101] = { [100] = 100, [50] = 71, [25] = 50, [10] = 32 };
+    float W = (float)g_w, H = (float)g_h;
+    DWORD bw = g_w * (DWORD)g_gc.pct / 100, bh = g_h * (DWORD)g_gc.pct / 100;
+    int k;
+
+    if (g_gc.zmode) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(g_gc.zmode == 2 ? GL_ALWAYS : GL_LEQUAL);
+        glDepthMask(g_gc.zmode == 3 ? GL_TRUE : GL_FALSE);
+    } else
+        glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(g_gc.blend == 1 ? GL_ONE : GL_SRC_ALPHA, g_gc.blend == 1 ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_rgba);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    switch (g_gc.shape) {
+    case GS_FULL:
+        gate_quads(0, 0, W, H);
+        break;
+    case GS_VGEOM:
+        gate_quads((W - (float)bw) / 2, 0, (W + (float)bw) / 2, H);
+        break;
+    case GS_STRIPS:
+        glEnable(GL_SCISSOR_TEST);
+        for (k = 0; k < 4; k++) {
+            gate_scissor(g_w / 4 * (DWORD)k + (g_w / 4 - bw / 4) / 2, 0, bw / 4, g_h);
+            gate_quads(0, 0, W, H);
+        }
+        break;
+    default:
+        glEnable(GL_SCISSOR_TEST);
+        if (g_gc.shape == GS_HBAND)
+            gate_scissor(0, (g_h - bh) / 2, g_w, bh);
+        else if (g_gc.shape == GS_VBAND)
+            gate_scissor((g_w - bw) / 2, 0, bw, g_h);
+        else {
+            DWORD rw = g_w * (DWORD)side[g_gc.pct] / 100, rh = g_h * (DWORD)side[g_gc.pct] / 100;
+            gate_scissor((g_w - rw) / 2, (g_h - rh) / 2, rw, rh);
+        }
+        gate_quads(0, 0, W, H);
+        break;
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LEQUAL);
+    return 0;
+}
+
+/* ---------- q: dokładność Z układu ---------- */
+
+static int g_zlog;
+
+static DWORD zq_rnd(void)
+{
+    static DWORD x = 0x2545F491u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return x;
+}
+static float zq_f(float lo, float hi) { return lo + (hi - lo) * (float)(zq_rnd() & 0xFFFFFF) / 16777215.0f; }
+
+static int run_zacc(DWORD mult)
+{
+    static const double gb[7] = { 1024, 4096, 16384, 65536, 262144, 1048576, 1e30 };
+    double gmax[7] = {0};
+    DWORD gcnt[7] = {0};
+    static GLushort zb[640 * 480];
+    double sAA = 0, sAB = 0, sBB = 0, sA = 0, sB = 0, s1 = 0, sEA = 0, sEB = 0, sE = 0;
+    DWORD hist[9] = {0}, inside = 0, extra = 0, missing = 0, worst_t = 0;
+    double worst = 0;
+    int t;
+
+    glViewport(0, 0, g_w, g_h);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, g_w, 0, g_h, -1, 1);         /* y w górę jak okno GL: piksel (i, j), środek i+0.5 */
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_ALWAYS);
+    glDepthMask(GL_TRUE);
+    glClearDepth(1.0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 2);
+    for (t = 0; t < 400 * (int)mult; t++) {
+        double v[3][3], cc, A, B, G, ex, ey, ez, fx, fy, fz;
+        int i, x, y, x0, y0, x1, y1, kind = t % 4;
+        float size = kind == 0 ? 300.0f : kind == 1 ? 60.0f : kind == 2 ? 200.0f : 20.0f;
+        float cx = zq_f(80, (float)g_w - 80), cy = zq_f(80, (float)g_h - 80);
+        for (i = 0; i < 3; i++) {
+            v[i][0] = cx + zq_f(-size, size);
+            v[i][1] = cy + zq_f(-size, size);
+            v[i][2] = kind == 2 ? zq_f(0.0f, 1.0f) : zq_f(0.3f, 0.7f);   /* 2: bardzo strome */
+        }
+        if (kind == 3 || t % 7 == 0) {      /* cienki */
+            double u = zq_f(0, 1), e = zq_f(-2.0f, 2.0f);
+            v[2][0] = v[0][0] + (v[1][0] - v[0][0]) * u + e;
+            v[2][1] = v[0][1] + (v[1][1] - v[0][1]) * u - e;
+        }
+        for (i = 0; i < 3; i++) {
+            if (v[i][0] < 1) v[i][0] = 1;
+            if (v[i][0] > g_w - 2) v[i][0] = g_w - 2;
+            if (v[i][1] < 1) v[i][1] = 1;
+            if (v[i][1] > g_h - 2) v[i][1] = g_h - 2;
+        }
+        ex = v[0][0] - v[2][0]; ey = v[0][1] - v[2][1]; ez = v[0][2] - v[2][2];
+        fx = v[1][0] - v[2][0]; fy = v[1][1] - v[2][1]; fz = v[1][2] - v[2][2];
+        cc = ex * fy - ey * fx;
+        if (cc > -4 && cc < 4)
+            continue;
+        A = (ez * fy - ey * fz) / cc * 65535.0;   /* jednostki Z16 na piksel */
+        B = (ex * fz - ez * fx) / cc * 65535.0;
+        G = (A < 0 ? -A : A) + (B < 0 ? -B : B);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glBegin(GL_TRIANGLES);
+        for (i = 0; i < 3; i++)
+            glVertex3f((float)v[i][0], (float)v[i][1], (float)(1.0 - 2.0 * v[i][2]));   /* głębokość v[i][2] */
+        glEnd();
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        x0 = (int)g_w; y0 = (int)g_h; x1 = 0; y1 = 0;
+        for (i = 0; i < 3; i++) {
+            if ((int)v[i][0] - 1 < x0) x0 = (int)v[i][0] - 1;
+            if ((int)v[i][1] - 1 < y0) y0 = (int)v[i][1] - 1;
+            if ((int)v[i][0] + 2 > x1) x1 = (int)v[i][0] + 2;
+            if ((int)v[i][1] + 2 > y1) y1 = (int)v[i][1] + 2;
+        }
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > (int)g_w) x1 = (int)g_w;
+        if (y1 > (int)g_h) y1 = (int)g_h;
+        glReadPixels(x0, y0, x1 - x0, y1 - y0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, zb);
+        for (y = y0; y < y1; y++)
+            for (x = x0; x < x1; x++) {
+                double px = x + 0.5, py = y + 0.5;
+                double u = ((px - v[2][0]) * fy - (py - v[2][1]) * fx) / cc;
+                double w = ((py - v[2][1]) * ex - (px - v[2][0]) * ey) / cc;
+                double r = 1 - u - w, ze, e;
+                double edge = 0.02;         /* piksele przy krawędzi pomijamy w liczeniu pokrycia */
+                GLushort z = zb[(y - y0) * (x1 - x0) + (x - x0)];
+                int in = u >= 0 && w >= 0 && r >= 0, brd = u > -edge && w > -edge && r > -edge
+                         && !(u > edge && w > edge && r > edge);
+                if (z == 0xFFFF) {
+                    if (in && !brd) missing++;
+                    continue;
+                }
+                if (!in && !brd) {
+                    extra++;
+                    continue;
+                }
+                ze = (u * v[0][2] + w * v[1][2] + r * v[2][2]) * 65535.0;
+                e = (double)z - ze;
+                inside++;
+                if ((e > 8 || e < -8) && g_zlog < 20) {
+                    g_zlog++;
+                    out("zacc: t %d (rodzaj %d, cc %d) piksel %d,%d z %u model %d u %d w %d r %d"
+                        " (tysiaczne) dz/dx %d dz/dy %d\r\n", t, kind, (int)cc, x, y, z, (int)ze,
+                        (int)(u * 1000), (int)(w * 1000), (int)(r * 1000), (int)A, (int)B);
+                }
+                if (e < 0 ? -e > worst : e > worst) {
+                    worst = e < 0 ? -e : e;
+                    worst_t = (DWORD)t;
+                }
+                {
+                    double ae = e < 0 ? -e : e;
+                    int gi = 0;
+                    while (G >= gb[gi]) gi++;
+                    gcnt[gi]++;
+                    if (ae > gmax[gi]) gmax[gi] = ae;
+                }
+                {
+                    double ae = e < 0 ? -e : e;
+                    int b = ae < 0.5 ? 0 : ae < 1 ? 1 : ae < 2 ? 2 : ae < 4 ? 3 : ae < 8 ? 4
+                            : ae < 16 ? 5 : ae < 32 ? 6 : ae < 64 ? 7 : 8;
+                    hist[b]++;
+                }
+                sAA += A * A; sAB += A * B; sBB += B * B; sA += A; sB += B; s1 += 1;
+                sEA += e * A; sEB += e * B; sE += e;
+            }
+    }
+    out("zacc: pikseli %lu, zapisanych poza trojkatem %lu, brakujacych %lu, najwiekszy blad %d.%02d"
+        " (trojkat %lu)\r\n", inside, extra, missing, (int)worst, (int)((worst - (int)worst) * 100),
+        worst_t);
+    out("zacc: |blad| <0.5 %lu, <1 %lu, <2 %lu, <4 %lu, <8 %lu, <16 %lu, <32 %lu, <64 %lu, wiecej %lu\r\n",
+        hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7], hist[8]);
+    for (t = 0; t < 7; t++)
+        out("zacc: gradient < %lu Z16/px: pikseli %lu, najwiekszy blad %lu\r\n",
+            t < 6 ? (DWORD)gb[t] : 0xFFFFFFFFu, gcnt[t], (DWORD)(gmax[t] + 0.999));
+    {
+        /* Normalne równania 3x3 dla e = ox*A + oy*B + c, rozwiązanie metodą Cramera. */
+        double m[3][3] = { { sAA, sAB, sA }, { sAB, sBB, sB }, { sA, sB, s1 } }, rhs[3] = { sEA, sEB, sE };
+        double det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                   - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                   + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        double sol[3];
+        int k;
+        for (k = 0; k < 3 && det != 0; k++) {
+            double q[3][3];
+            int a, b;
+            for (a = 0; a < 3; a++)
+                for (b = 0; b < 3; b++)
+                    q[a][b] = b == k ? rhs[a] : m[a][b];
+            sol[k] = (q[0][0] * (q[1][1] * q[2][2] - q[1][2] * q[2][1])
+                    - q[0][1] * (q[1][0] * q[2][2] - q[1][2] * q[2][0])
+                    + q[0][2] * (q[1][0] * q[2][1] - q[1][1] * q[2][0])) / det;
+        }
+        if (det != 0)
+            out("zacc: regresja ox %d/1000 px, oy %d/1000 px, c %d/1000 Z16\r\n",
+                (int)(sol[0] * 1000), (int)(sol[1] * 1000), (int)(sol[2] * 1000));
+    }
+    glDepthFunc(GL_LEQUAL);
+    return 0;
+}
+
+static int run_gate(DWORD mult)
+{
+    static const GATECFG cfgs[] = {
+        { "pusty",   0, 0, -1, 0 },
+        { "zleq",    1, 2, GS_FULL, 100 },
+        { "zoff",    0, 2, GS_FULL, 100 },
+        { "zalw",    2, 2, GS_FULL, 100 },
+        { "zwrite",  3, 2, GS_FULL, 100 },
+        { "addleq",  1, 1, GS_FULL, 100 },
+        { "addoff",  0, 1, GS_FULL, 100 },
+        { "hb50",    1, 2, GS_HBAND, 50 },
+        { "hb25",    1, 2, GS_HBAND, 25 },
+        { "hb10",    1, 2, GS_HBAND, 10 },
+        { "vb50",    1, 2, GS_VBAND, 50 },
+        { "vb25",    1, 2, GS_VBAND, 25 },
+        { "vb10",    1, 2, GS_VBAND, 10 },
+        { "st50",    1, 2, GS_STRIPS, 50 },
+        { "st25",    1, 2, GS_STRIPS, 25 },
+        { "st10",    1, 2, GS_STRIPS, 10 },
+        { "rc50",    1, 2, GS_RECT, 50 },
+        { "rc25",    1, 2, GS_RECT, 25 },
+        { "rc10",    1, 2, GS_RECT, 10 },
+        { "vg50",    1, 2, GS_VGEOM, 50 },
+        { "vg25",    1, 2, GS_VGEOM, 25 },
+        { "vg10",    1, 2, GS_VGEOM, 10 },
+        { "vb25off", 0, 2, GS_VBAND, 25 },
+        { "vg25off", 0, 2, GS_VGEOM, 25 },
+    };
+    int i;
+
+    glViewport(0, 0, g_w, g_h);
+    glClearColor(0.125f, 0.19f, 0.25f, 1.0f);
+    glClearDepth(1.0);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, g_w, g_h, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glDisable(GL_CULL_FACE);
+    for (i = 0; i < (int)(sizeof cfgs / sizeof cfgs[0]); i++) {
+        TEST t;
+        g_gc = cfgs[i];
+        t.name = cfgs[i].name;
+        t.frame = cfgs[i].shape < 0 ? f_clear : f_gate;
+        t.z = 1;
+        t.per_frame = cfgs[i].shape < 0 ? g_w * g_h : LAYERS * (g_w * g_h / 100) * (DWORD)cfgs[i].pct;
+        t.pixels = 1;
+        if (run_test(301 + i, &t, g_short ? 3 : 30 * mult) < 0)
+            return -1;
+    }
+    mark(0);
+    return 0;
+}
+
 static int run_all(DWORD mult)
 {
     const TEST tests[] = {
@@ -2046,6 +2371,10 @@ void WinMainCRTStartup(void)
                 g_feat = g_stencil = 1;
             else if (*a == 'c')
                 g_comb = 1;
+            else if (*a == 'a')
+                g_gate = g_fill = 1;
+            else if (*a == 'q')
+                g_zacc = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }
@@ -2054,7 +2383,7 @@ void WinMainCRTStartup(void)
     out("GLBENCH, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     build_geometry();
-    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : run_all(mult)) < 0) {
+    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : g_gate ? run_gate(mult) : g_zacc ? run_zacc(mult) : run_all(mult)) < 0) {
         out("BLAD w kroku %d, GetLastError %lu, glGetError %04x\r\n", g_step, GetLastError(),
             g_rc ? glGetError() : 0);
         code = g_step ? g_step : 1;

@@ -434,14 +434,17 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.frontsort = GetPrivateProfileIntA("gl", "frontsort", 0, TGL_INI);
         tgl_cfg.flip = GetPrivateProfileIntA("gl", "flip", 0, TGL_INI);
         tgl_cfg.zalways = GetPrivateProfileIntA("gl", "zalways", 0, TGL_INI);
+        tgl_cfg.zskip = GetPrivateProfileIntA("gl", "zskip", 0, TGL_INI);
+        tgl_cfg.grid = GetPrivateProfileIntA("gl", "grid", 0, TGL_INI);
+        tgl_cfg.zmargin = GetPrivateProfileIntA("gl", "zmargin", 8, TGL_INI);
         if (!GetModuleFileNameA(NULL, exe, sizeof(exe)))
             exe[0] = 0;
         tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d vram=%d"
                 " tri=%d dither=%d listkb=%d tex=%d tex32=%d lclear=%d lpresent=%d vreuse=%d lazy=%d"
-                " alphazero=%d earlyclear=%d coverage=%d nokick=%d lodfix=%d sqclip=%d alphacut=%d lazyfinish=%d flip=%d frontsort=%d alphaclip=%d", exe, tgl_cfg.null, tgl_cfg.hw,
+                " alphazero=%d earlyclear=%d coverage=%d nokick=%d lodfix=%d sqclip=%d alphacut=%d lazyfinish=%d flip=%d frontsort=%d alphaclip=%d zskip=%d zmargin=%d grid=%d", exe, tgl_cfg.null, tgl_cfg.hw,
                 tgl_cfg.vram, tgl_cfg.tri, tgl_cfg.dither, tgl_cfg.listkb, tgl_cfg.tex, tgl_cfg.tex32,
                 tgl_cfg.lclear, tgl_cfg.lpresent, tgl_cfg.vreuse, tgl_cfg.lazy, tgl_cfg.alphazero,
-                tgl_cfg.earlyclear, tgl_cfg.coverage, tgl_cfg.nokick, tgl_cfg.lodfix, tgl_cfg.sqclip, tgl_cfg.alphacut, tgl_cfg.lazyfinish, tgl_cfg.flip, tgl_cfg.frontsort, tgl_cfg.alphaclip);
+                tgl_cfg.earlyclear, tgl_cfg.coverage, tgl_cfg.nokick, tgl_cfg.lodfix, tgl_cfg.sqclip, tgl_cfg.alphacut, tgl_cfg.lazyfinish, tgl_cfg.flip, tgl_cfg.frontsort, tgl_cfg.alphaclip, tgl_cfg.zskip, tgl_cfg.zmargin, tgl_cfg.grid);
     } else if (reason == DLL_PROCESS_DETACH) {
         tgl_log("koniec procesu");
         tgl_surf_flip_off();

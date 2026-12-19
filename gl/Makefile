@@ -79,7 +79,7 @@ $(B)/%.o: %.c $(PATCHED)
 
 $(OWN_O): tgl.h
 $(B)/coverage.o $(B)/hwtri.o: overdraw.h
-$(B)/hwtri.o: front.h
+$(B)/hwtri.o: front.h zbound.h
 $(B)/hw.o: ../hal/tridicd.h ../hal/w16lock.h
 $(B)/swctx.o $(B)/surf.o $(B)/hwtri.o $(B)/hwtex.o: surf.h
 $(B)/swctx.o $(B)/hwtri.o: hwtri.h

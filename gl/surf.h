@@ -38,6 +38,8 @@ void tgl_clipper_free(void *clipper);
  * prostokąta przez Blt (COLORFILL dla koloru, DEPTHFILL dla Z; y od góry). */
 int tgl_vrb_hw(struct gl_renderbuffer *rb, DWORD *off, DWORD *pitch);
 int tgl_vrb_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD value);
+void tgl_vrb_grid(struct gl_renderbuffer *rb);   /* grid=1: próbki tylnego bufora */
+void tgl_grid_dump(void);
 
 /* Licznik utraty powierzchni (zmiana trybu, DOS): rośnie przy każdym odtworzeniu bufora okna;
  * tekstury w karcie sprawdzają wtedy swoje powierzchnie i ładują się od nowa. */

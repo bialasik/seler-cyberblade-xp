@@ -27,6 +27,8 @@ static struct {
     W16LOCK w16;
     int w16_ok;
     int dd_ref;                     /* odwołanie do obiektu DirectDraw (tgl_dd_acquire) */
+    HANDLE own_map;                 /* TGL_OWNER_NAME: proces, który ma bufory list ICD */
+    volatile LONG *own_pid;
     volatile BYTE *mmio;
     BYTE *g;
     unsigned long long cyc_ms;      /* cykle RDTSC na milisekundę, do limitów czekania */
@@ -320,11 +322,12 @@ static void seg_begin(void)
  * odwzorowania (łączenie zapisów albo bez pamięci podręcznej). */
 static void list_speed(void)
 {
-    enum { N = 16384 };                     /* 64 KB */
-    static DWORD ram[N];
+    enum { NMAX = 16384 };                  /* 64 KB */
+    static DWORD ram[NMAX];
     volatile DWORD *dst[2];
     unsigned long long t[2];
     int k, i, rep;
+    int N = ls.words < NMAX ? (int)ls.words : NMAX;    /* nie poza odcinek (docs/13 §2) */
 
     dst[0] = (volatile DWORD *)ls.lin[1];
     dst[1] = ram;
@@ -347,10 +350,63 @@ static void list_speed(void)
         for (i = 0; i < 4096; i++)
             sum += dst[0][i];
         t0 = rdtsc() - t0;
-        tgl_log("hw: zapis 64 KB: lista AGP %lu us (%lu MB/s), pamięć %lu us; odczyt 16 KB listy %lu us",
-                (DWORD)(t[0] * 1000 / hw.cyc_ms), (DWORD)(65536ull * hw.cyc_ms / 1000 / (t[0] ? t[0] : 1)),
+        tgl_log("hw: zapis %d KB: lista AGP %lu us (%lu MB/s), pamięć %lu us; odczyt 16 KB listy %lu us",
+                N >> 8, (DWORD)(t[0] * 1000 / hw.cyc_ms),
+                (DWORD)(4ull * N * hw.cyc_ms / 1000 / (t[0] ? t[0] : 1)),
                 (DWORD)(t[1] * 1000 / hw.cyc_ms), (DWORD)(t0 * 1000 / hw.cyc_ms));
     }
+}
+
+/*
+ * Jeden autor list ICD na urządzenie (docs/13 §2, docs/27 W1). Bufory list i stan rejestrów
+ * w układzie są wspólne, a protokół owner nie odróżnia dwóch procesów ICD: drugi proces
+ * wszedłby do silnika bez czekania na listy pierwszego i zakładałby, że rejestry mają jego
+ * stan. Właściciela trzyma nazwany blok (wspólny obszar Windows 9x) z PID-em. Drugi proces
+ * dostaje odmowę i rysuje bez list, jak przy braku buforów. Właściciel, którego proces już
+ * nie istnieje (awaria), nie blokuje następnych.
+ */
+#define TGL_OWNER_NAME "TridGlListOwner"
+
+static int pid_alive(DWORD pid)
+{
+    HANDLE h = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+    DWORD code = 0;
+    int alive;
+
+    if (!h)
+        return 0;
+    alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    CloseHandle(h);
+    return alive;
+}
+
+/* Pod Win16Mutex (tgl_hw_enter), więc bez wyścigu z innym procesem ICD. 1: listy nasze. */
+static int owner_claim(void)
+{
+    DWORD me = GetCurrentProcessId(), cur;
+
+    if (!hw.own_pid) {
+        if (!hw.own_map)
+            hw.own_map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096,
+                                            TGL_OWNER_NAME);
+        if (hw.own_map)
+            hw.own_pid = (volatile LONG *)MapViewOfFile(hw.own_map, FILE_MAP_WRITE, 0, 0, 0);
+        if (!hw.own_pid)
+            return 1;                       /* bez bloku jak dotąd: jeden proces OpenGL */
+    }
+    cur = (DWORD)*hw.own_pid;
+    if (cur && cur != me && pid_alive(cur))
+        return 0;
+    if (cur && cur != me)
+        tgl_log("hw: listy ICD po zakończonym procesie %lx", cur);
+    *hw.own_pid = (LONG)me;
+    return 1;
+}
+
+static void owner_release(void)
+{
+    if (hw.own_pid && (DWORD)*hw.own_pid == GetCurrentProcessId())
+        __sync_bool_compare_and_swap(hw.own_pid, (LONG)GetCurrentProcessId(), 0);
 }
 
 int tgl_list_open(void)
@@ -369,6 +425,14 @@ int tgl_list_open(void)
                     s && (s->flags & TRIDICD_F_LISTS) ? (long)i : -99L,
                     hw.mmio ? tgl_hw_rd(TRIDICD_R_STATUS) : 0, hw.mmio ? tgl_hw_rd(TRIDICD_R_ENGINE) : 0,
                     hw.g ? *(volatile DWORD *)(hw.g + TRIDICD_G_FLAGS56) : 0);
+        return 0;
+    }
+    if (!owner_claim()) {
+        static int logged;
+        tgl_hw_leave();
+        if (logged++ < 2)
+            tgl_log("hw: listy ICD ma inny proces (%lx), rysowanie bez list",
+                    hw.own_pid ? (DWORD)*hw.own_pid : 0);
         return 0;
     }
     ls.gen = s->list_gen;
@@ -392,11 +456,13 @@ int tgl_list_open(void)
     } else {
         ls.n = 0;
     }
-    tgl_hw_leave();
     if (!ls.n || ls.words < 4096) {
+        owner_release();
+        tgl_hw_leave();
         tgl_log("hw: brak wolnych buforów list (maska %02lx)", (DWORD)s->list_free);
         return 0;
     }
+    tgl_hw_leave();
     ls.cur = 0;
     ls.busy[0] = ls.busy[1] = 0;
     if (tgl_cfg.log)
@@ -414,6 +480,7 @@ void tgl_list_close(void)
 {
     tgl_list_take();
     kq_stop();
+    owner_release();
     if (!tgl_list.ok)
         return;
     tgl_list_flush();
@@ -423,6 +490,41 @@ void tgl_list_close(void)
 }
 
 static int list_flush(void);
+
+/* HAL odebrał bufory list (kontekst D3D oryginału albo ponowny DriverInit): od tej chwili
+ * nie piszemy już do odcinków. Odczyt bez blokady, przed każdym przedłużeniem listy, nowym
+ * odcinkiem i uzupełnieniem listy NOP-ami, żeby okno zapisu do cudzego bufora było krótkie
+ * (najwyżej jedno przedłużenie, docs/13 §2). Pełna wyłączność wymagałaby list w RAM. */
+/* Po utracie buforów wołający mogą jeszcze dopisać zarezerwowaną część (reserve w hwtri.c
+ * nie sprawdza wyniku tgl_list_room): kierujemy ją do bufora w RAM, nigdy do AGP. Kolejne
+ * rysowanie widzi tgl_list.ok = 0 i otwiera listy od nowa (seg_begin ustawia odcinek). */
+#define SINK_WORDS 65536u
+static DWORD list_sink_buf[SINK_WORDS];
+
+static void list_sink(void)
+{
+    if (tgl_cfg.frontsort)
+        hwtri_front_discard();
+    tgl_list.base = tgl_list.p = list_sink_buf;
+    tgl_list.cap = tgl_list.end = list_sink_buf + SINK_WORDS - LIST_SLACK;
+    tgl_list.fresh = 1;
+    tgl_list.owner = NULL;
+    tgl_list.ok = 0;
+    ls.cut = 0;
+    ls.flip_in = 0;
+}
+
+static int list_revoked(void)
+{
+    TRIDICD *s = hw.sh;
+
+    if (!s || s->list_gen == ls.gen)
+        return 0;
+    if (tgl_list.ok)
+        tgl_log("hw: HAL zabrał bufory list (pokolenie %lu, było %lu)", (DWORD)s->list_gen, ls.gen);
+    list_sink();
+    return 1;
+}
 
 /* Profil: kto wymusza uruchomienie listy (adres powrotu) i ile wtedy czeka. */
 #define WHY_N 12
@@ -474,6 +576,8 @@ static int list_flush(void)
 
     if (!tgl_list.ok)
         return TGL_HW_NONE;
+    if (list_revoked())
+        return TGL_HW_D3D;
     if (tgl_cfg.frontsort)
         hwtri_front_flush();
     base = tgl_list.base;
@@ -524,7 +628,7 @@ static int list_flush(void)
     if (s->list_gen != ls.gen) {
         tgl_hw_leave();
         tgl_log("hw: HAL zabrał bufory list (kontekst D3D)");
-        tgl_list.ok = 0;
+        list_sink();
         return TGL_HW_D3D;
     }
     tgl_hw_wr(0x236C, 0x10000000u);
@@ -544,7 +648,14 @@ static int list_flush(void)
     seg_begin();
     return TGL_HW_OK;
 drop:
-    /* Lista przepada (układ niedostępny): zaczynamy ją od nowa w tym samym odcinku. */
+    /* Lista przepada (układ niedostępny): zaczynamy ją od nowa w tym samym odcinku, chyba że
+     * bufory przeszły do oryginału. */
+    if (list_revoked())
+        return r;
+    if (r == TGL_HW_D3D) {
+        list_sink();
+        return r;
+    }
     ls.flip_in = 0;
     ls.cut = 0;
     tgl_list.p = base;
@@ -611,6 +722,8 @@ void tgl_prof_frame(void)
     tgl_prof.gap_open = 1;
     if (tgl_cfg.coverage)
         coverage_frame(hw.cyc_ms);
+    if (tgl_cfg.zskip && tgl_cfg.log)
+        hwtri_zskip_frame();
 }
 
 /* Średnio na klatkę, w µs (cyc_ms z kalibracji przy otwarciu). */
@@ -625,6 +738,8 @@ void tgl_prof_log(void)
 
     if (tgl_cfg.coverage)
         coverage_log();
+    if (tgl_cfg.zskip && tgl_cfg.log)
+        hwtri_zskip_log();
     if (!f || !per)
         return;
     tgl_log("prof: list po pełnym Clear %lu", tgl_prof.early);
@@ -675,6 +790,8 @@ int tgl_list_room(DWORD words)
     tgl_list_take();
     if (tgl_list.p + words <= tgl_list.end)
         return TGL_HW_OK;
+    if (tgl_list.ok && list_revoked())
+        return TGL_HW_D3D;
     if (tgl_cfg.lazy && tgl_list.ok && !ls.cut && tgl_list.end < tgl_list.cap && !engine_idle()) {
         DWORD step = (DWORD)tgl_cfg.listkb * 256u;
         tgl_list.end = (DWORD)(tgl_list.cap - tgl_list.end) > step ? tgl_list.end + step

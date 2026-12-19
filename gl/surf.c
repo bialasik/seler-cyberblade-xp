@@ -771,6 +771,67 @@ int tgl_vrb_validate(struct gl_renderbuffer *rb)
     return 0;
 }
 
+/* ------------------------------------------------------- grid (diagnostyka) */
+
+/*
+ * grid=1 (W2, docs/27): przed każdą prezentacją 32 × 32 próbki RGB565 tylnego bufora na
+ * siatce ze zmienną fazą, w RAM; na końcu do C:\TRIDTEST\GRID.BIN. Służy do porównania
+ * obrazu gry między wersjami ICD (tools/tecra/q3/gridcmp.py). Układ musi już stać.
+ * Rekord: numer, szerokość, wysokość, faza x, faza y (DWORD), potem 1024 słowa.
+ */
+#define GRID_N      32
+#define GRID_FRAMES 1600
+struct grid_rec { DWORD frame, w, h, px, py; WORD s[GRID_N * GRID_N]; };
+static struct grid_rec *grid;
+static DWORD grid_count, grid_frame;
+
+void tgl_vrb_grid(struct gl_renderbuffer *rb)
+{
+    struct tgl_vrb *v = vrb(rb);
+    struct grid_rec *r;
+    DWORD sx, sy, i, j;
+
+    grid_frame++;
+    if (!tgl_vrb_is(rb) || !v->mem || v->cpp != 2 || rb->Width < GRID_N || rb->Height < GRID_N)
+        return;
+    if (!grid)
+        grid = calloc(GRID_FRAMES, sizeof *grid);
+    if (!grid || grid_count >= GRID_FRAMES)
+        return;
+    r = &grid[grid_count++];
+    sx = rb->Width / GRID_N;
+    sy = rb->Height / GRID_N;
+    r->frame = grid_frame;
+    r->w = rb->Width;
+    r->h = rb->Height;
+    r->px = (grid_frame * 7) % sx;
+    r->py = (grid_frame * 11 + grid_frame / sx) % sy;
+    for (j = 0; j < GRID_N; j++) {
+        const WORD *line = (const WORD *)(v->mem + (r->py + j * sy) * v->pitch);
+        for (i = 0; i < GRID_N; i++)
+            r->s[j * GRID_N + i] = line[r->px + i * sx];
+    }
+}
+
+void tgl_grid_dump(void)
+{
+    HANDLE f;
+    DWORD n;
+
+    if (!grid)
+        return;
+    f = CreateFileA("C:\\TRIDTEST\\GRID.BIN", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        WriteFile(f, grid, grid_count * sizeof *grid, &n, NULL);
+        CloseHandle(f);
+    }
+    tgl_log("grid: %lu klatek w GRID.BIN", grid_count);
+    free(grid);
+    grid = NULL;
+    grid_count = grid_frame = 0;
+}
+
 /* ------------------------------------------------------- wyświetlanie */
 
 /*
@@ -810,17 +871,34 @@ static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG 
         return 0;
     dst = TGL_SURF2D(poff, pg->lPitch);
     src = TGL_SURF2D(v->hwoff, v->pitch);
+    /* Cały region sprawdzony i miejsce zarezerwowane przed pierwszą kopią: albo całe okno
+     * idzie listą, albo nic i kopiuje Blt (docs/13 §6, docs/27 W1). */
+    for (i = 0; i < rd.h.nCount; i++) {
+        RECT *r = &rd.r[i];
+        if (r->left < win.left) r->left = win.left;
+        if (r->top < win.top) r->top = win.top;
+        if (r->right > win.right) r->right = win.right;
+        if (r->bottom > win.bottom) r->bottom = win.bottom;
+        if (r->right <= r->left || r->bottom <= r->top)
+            continue;
+        if (r->left < 0 || r->top < 0 || r->left - p.x < 0 || r->top - p.y < 0
+            || r->right > 0x7FFF || r->bottom > 0x7FFF
+            || r->right - p.x > 0x7FFF || r->bottom - p.y > 0x7FFF)
+            return 0;
+    }
+    if (tgl_list_room(24 * rd.h.nCount) != TGL_HW_OK || !tgl_list.ok)
+        return 0;
     for (i = 0; i < rd.h.nCount; i++) {
         RECT r = rd.r[i];
-        if (r.left < win.left) r.left = win.left;
-        if (r.top < win.top) r.top = win.top;
-        if (r.right > win.right) r.right = win.right;
-        if (r.bottom > win.bottom) r.bottom = win.bottom;
         if (r.right <= r.left || r.bottom <= r.top)
             continue;
         if (!tgl_list_copy2d(dst, r.left, r.top, src, r.left - p.x, r.top - p.y,
-                             r.right - r.left, r.bottom - r.top))
-            return i == 0 ? 0 : 1;          /* część już w liście: reszta tej klatki przepada */
+                             r.right - r.left, r.bottom - r.top)) {
+            /* Nie powinno się zdarzyć po sprawdzeniu wyżej; zostaje ślad w logu. */
+            tgl_log("surf: kopia na ekran przerwana przy prostokącie %lu z %lu", i,
+                    (DWORD)rd.h.nCount);
+            return 1;
+        }
     }
     if (tgl_cfg.lazyfinish) {
         last_serial = tgl_list.serial;

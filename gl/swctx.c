@@ -569,12 +569,16 @@ static void drv_viewport(GLcontext *ctx, GLint x, GLint y, GLsizei w, GLsizei h)
         fb_check_size(ctx, c->draw);
 }
 
+/* glFlush wołany wprost przez program, a nie przez Finish i SwapBuffers: tylko wtedy przy
+ * lazyfinish lista idzie do wątku od razu (postęp bez następnego SwapBuffers). */
+static int internal_flush;
+
 static void drv_flush(GLcontext *ctx)
 {
     struct tgl_ctx *c = tgl_of(ctx);
 
     if (c->hwt)
-        hwtri_flush(ctx);
+        hwtri_flush(ctx, !internal_flush);
     if (!c->draw || !c->draw->fb || ctx->DrawBuffer != c->draw->fb)
         return;
     if (!c->pf.db || ctx->DrawBuffer->_ColorDrawBufferIndexes[0] == BUFFER_FRONT_LEFT) {
@@ -585,7 +589,9 @@ static void drv_flush(GLcontext *ctx)
 
 static void drv_finish(GLcontext *ctx)
 {
+    internal_flush++;
     drv_flush(ctx);
+    internal_flush--;
     if (tgl_of(ctx)->hwt)
         hwtri_finish(ctx);
 }
@@ -838,8 +844,16 @@ static int swap(HDC hdc)
     if (!f->pf.db)
         return 1;
     if (ctx && ctx->DrawBuffer == f->fb) {
+        internal_flush++;
         _mesa_notifySwapBuffers(ctx);   /* opróżnia wierzchołki, swrast i listę układu */
+        internal_flush--;
         _swrast_flush(ctx);
+        if (tgl_cfg.zskip == 3)
+            hwtri_zskip_check(ctx);
+        if (tgl_cfg.grid && f->fb->Attachment[BUFFER_BACK_LEFT].Renderbuffer) {
+            tgl_list_sync();
+            tgl_vrb_grid(f->fb->Attachment[BUFFER_BACK_LEFT].Renderbuffer);
+        }
         present(ctx, f, hdc, BUFFER_BACK_LEFT);
         fb_check_size(ctx, f);
         fb_validate(f);
