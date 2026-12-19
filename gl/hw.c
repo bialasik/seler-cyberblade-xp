@@ -474,6 +474,8 @@ static int list_flush(void)
 
     if (!tgl_list.ok)
         return TGL_HW_NONE;
+    if (tgl_cfg.frontsort)
+        hwtri_front_flush();
     base = tgl_list.base;
     n = (DWORD)(tgl_list.p - base);
     if (!n)
@@ -972,6 +974,9 @@ void tgl_hw_close(void)
 {
     EnterCriticalSection(&hw.cs);
     if (hw.refs > 0 && --hw.refs == 0) {
+        /* Bufor okna może przeżyć ostatni kontekst. Przy DLL_PROCESS_DETACH
+         * map_close już odłączyło MMIO i nie da się przywrócić pulpitu. */
+        tgl_surf_flip_off();
         if (hw.dd_ref) {
             tgl_dd_release();
             hw.dd_ref = 0;

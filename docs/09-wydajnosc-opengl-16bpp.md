@@ -672,11 +672,17 @@ zanikają przez alfę wierzchołków, więc drugi warunek łapie końcówki ich 
 | N = 16 | 23,9 | 5 254 |
 | N = 32 | 24,4 | 11 404 |
 
-Sam próg w układzie prawie nic nie daje: fragment odrzucony testem alfa kosztuje układ
-ok. 70% fragmentu rysowanego (GLBENCH p: 8 warstw odrzuconych 9,6 ms wobec 13,1 ms
-rysowanych, pewne). Zysk daje dopiero pomijanie całych trójkątów, ale i tak najwyżej
-ok. 4% przy N = 32. Dym i krew kosztują głównie w pełni widoczne cząstki. Zmiany obrazu
-przy N = 16 i 32 nie były jeszcze oglądane.
+Sam próg w układzie dał niewielki zysk. Pomijanie także całych trójkątów
+dało w tej serii ok. 4% przy N = 32. Zmiany obrazu przy N = 16 i 32
+nie były jeszcze oglądane.
+
+**Korekta 16.12.2026.** W poprawionym `work/results/g5/diag/fill.txt`
+9,60 ms dotyczy `addz` (odrzucenie przez Z), a 13,11 ms to `kolor`
+bez tekstury. Dla alfa właściwsze są `addat` i `add`. Po odjęciu
+`pusty` osiem warstw kosztuje 16,657 i 23,237 ms, czyli stosunek wynosi
+ok. 72%. W obu przypadkach jest ONE/ONE bez Z, ale zmienia się również
+MODULATE na REPLACE. Nie jest to pomiar kosztu odrzucenia cząstki w grze.
+Zob. [analizę dużych efektów w 1024×768](14-opengl-mesa-i-koszt-klatki.md).
 
 Decyzja (13.12.2026): `alphacut` zostaje jako opcja, domyślnie wyłączona (`alphacut=0`);
 opis dla użytkownika w `docs/07`, sekcja „Opcje zmieniające obraz”.
@@ -756,33 +762,368 @@ ze wzorcem z `flip=1` i `lazyfinish=1` (okno, więc bez Flipa) i bez opcji. Czek
 przyjęcie zmiany: 15 µs na klatkę w 1024×768, 414 µs w 640×480 (tam CPU szybciej dochodzi do
 następnej listy). W 640×480 granicą jest CPU, więc Flip nic nie zmienia.
 
-## Potoki pikseli: ile pikseli na takt (14.12.2026, `work/results/g5/glf_p.txt`)
+## Potoki pikseli i koszt testu Z (14.12.2026)
 
-Wcześniejsza uwaga „jeden potok pikseli” (porównanie z TNT2) była błędna. `GLBENCH p`, okno
-640×480×16, koszt warstwy na całe okno = (czas klatki − `pusty`) / 8:
+Korekta według [opisu poprawki GLBENCH p](07-opengl.md) i
+`tools/tecra/bench/glbench.c` (`f_fill`). Starszy `work/results/g5/glf_p.txt`
+miał odwróconą kolejność Z. Wynik 319 Mpix/s obejmował siedem odrzuconych
+warstw na osiem. Wycofujemy wniosek o 1,9 GB/s i szerokości szyny na tej podstawie.
+
+Poniższe dane pochodzą z jednego poprawionego przebiegu
+`work/results/g5/diag/fill.txt`, okno 640×480×16. Koszt warstwy to
+(czas klatki − 3642 µs dla `pusty`) / 8. Dla `addz` liczymy badane fragmenty.
 
 | Test | µs na warstwę | Mpix/s |
 | --- | ---: | ---: |
-| `kolor` (bez tekstury, bez Z) | 1185 | 259 |
-| `z` (bez tekstury, zapis i test Z, wszystkie przechodzą) | 962 | 319 |
-| `near1` / `lin1` (jedna tekstura 256×256, 1 teksel na piksel) | 2029 | 151 |
-| `lin4mip` (jedna tekstura, pomniejszenie, poziom 64×64) | 1412 | 218 |
-| `lm` (dwie tekstury, bez Z) | 3343 | 92 |
+| `kolor` bez tekstury i Z | 1183 | 260 |
+| `z` bez tekstury, test i zapis Z, wszystkie przechodzą | 2494 | 123 |
+| `near1` / `lin1` jedna tekstura 256×256, 1 teksel na piksel | 2031 / 2029 | 151 |
+| `lin4mip` jedna tekstura, poziom 64×64 | 1553 | 198 |
+| `lm` dwie tekstury bez Z | 3344 | 92 |
+| `q3` dwie tekstury z testem i zapisem Z | 4446 | 69 |
+| `q3add` jedna tekstura, mieszanie ONE/ONE, test Z | 3861 | 80 |
+| `addz` jak wyżej, wszystko odrzucone przez Z | 744 | 413 |
 
-- Bez tekstury układ rysuje 259–319 Mpix/s. Zegar rdzenia wynosi według broszur najwyżej
-  166 MHz (w Tecrze niezmierzony), więc układ robi co najmniej dwa piksele na takt: ma co
-  najmniej dwa potoki (pewne przy zegarze ≤ 166 MHz). Zgadza się z publicznymi danymi
-  (`docs/01`: 2 potoki, 332 Mpix/s).
-- Test `z` zapisuje kolor oraz czyta i zapisuje Z, czyli ok. 6 B na piksel: 319 Mpix/s to
-  ok. 1,9 GB/s. To więcej niż szyna 64-bitowa SDR przy 100–133 MHz (0,8–1,06 GB/s), więc
-  szyna jest prawdopodobnie 128-bitowa albo układ ma pamięć podręczną Z (do sprawdzenia;
-  zegarów nie zmieniamy ani nie mierzymy zapisem).
-- Z teksturą przepustowość spada do ok. połowy (151 Mpix/s przy 256×256, 218 przy 64×64),
-  z dwiema teksturami do ok. 92 Mpix/s. Granicą w Quake 3 jest więc teksturowanie
-  (pobieranie tekseli i pamięć podręczna tekstur), nie liczba potoków (prawdopodobne).
-- Porównanie z TNT2 (`work/outnv208/`, sterownik 2.08): TNT2 też ma dwa potoki i szynę
-  128-bitową, ale teksturuje bez spadku do połowy (według publicznych danych ok. 300
-  Mtex/s przy jednej teksturze). Różnica w 1024×768 to tempo teksturowania układu, a nie
-  coś, co sterownik TNT2 robi inaczej: domyślnie też kopiuje obraz na ekran
-  (`EnableBufferFlipping` = 0), nie czeka na odświeżenie (`EnableVBlankWait` = 0), ma bufor
-  komend 256 KB z uruchomieniem od ok. 9,5 KB, tekstury także w AGP.
+- Przy zegarze do 166 MHz (założenie z docs/01) wynik `kolor` nadal wskazuje
+  na więcej niż jeden piksel na takt. Zegara Tecry nie zmierzono.
+- Dla dwóch tekstur włączenie Z podnosi koszt warstwy o 1,10 ms w 640×480.
+  Przy pełnym pokryciu w 1024×768 odpowiadałoby to ok. 2,82 ms. To przeliczenie
+  pola, bez uwzględnienia odrzuceń i różnic w lokalności odczytów.
+- Odrzucenie przez Z jest znacznie tańsze od rysowania w teście `addz`.
+  Przy ocenie overdraw trzeba oddzielić piksele już odrzucane od tych,
+  które układ rysuje, a potem nadpisuje bliższą powierzchnią.
+- Porównanie ustawień OpenGL sterownika TNT2 2.08 z wynikami na Tecrze
+  zamieszczono niżej. Sam kod sterownika innej karty nie pozwala ustalić
+  względnej przepustowości obu układów.
+
+## Cel 35 fps w 1024×768 z zachowaniem efektów (14.12.2026)
+
+Tecra 8200, Quake 3 Arena Demo 1.11, pełny ekran, RGB565/Z16, 1346 klatek
+`demo001`, ICD z 01:24:49. Wariant odniesienia zachowuje `r_picmip 1`,
+`GL_LINEAR_MIPMAP_NEAREST`, mapy światła, światła dynamiczne i cząstki.
+W ICD `dither=0`, `sqclip=1`, `alphazero=1`, `alphacut=0`, `flip=1`,
+`lazyfinish=1`. Ostatnia opcja zmienia semantykę glFinish, patrz docs/07.
+Zmniejszenie szczegółowości, rozdzielczości renderowania lub usunięcie efektów
+nie spełnia celu.
+
+**Wynik odniesienia 27,3 fps**, tak samo jak wcześniejszy `x1024f11`.
+Ostatnie 1345 odstępów SwapBuffers zajęło 49,37 s, średnio 36,71 ms.
+Do 28,57 ms brakuje 8,14 ms (22,2% czasu). Na całym profilu trzeba odzyskać
+10,94 s. Skrócenie tylko 68 najwolniejszych odstępów do budżetu dałoby 2,88 s.
+
+### Co powoduje spadki
+
+Zestawienie czasów z nowej serii i pól ze starszego `x1024-cov`. Pole w mln px
+uwzględnia wielokrotne pokrycie przed sqclip, testami Z i alfa (`hw_tri`).
+Grupy są rozłączne poza ostatnim wierszem. Dla każdej grupy porównujemy te same
+indeksy we wszystkich przebiegach.
+
+| Próbka | 2 tekstury bez mieszania | mieszanie dst=ONE | pozostałe mieszanie | czas odniesienia, ms | bez świateł dynamicznych, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Szybsza połowa po wyrównaniu (671) | 1,32 | 0,18 | 0,29 | 28,48 | 27,79 |
+| Środek (604) | 1,46 | 0,76 | 1,13 | 42,04 | 38,41 |
+| Najwolniejsze 5% (68) | 1,48 | 1,64 | 4,19 | 70,94 | 64,38 |
+| Fragment 937–942 profilu pokrycia | 1,44 | 0,47 | 9,11 | 96,11 | 95,88 |
+
+Przesunięcie o dwa odstępy jest oszacowaniem. Przy `lazyfinish` CPU czeka
+na wcześniejsze listy. W zakresie 0–4 najsilniejsza korelacja pola z czasem
+wypada przy +2 we wszystkich trzech kolumnach (0,25 / 0,61 / 0,87).
+Bez przesunięcia ostatnia korelacja wynosi 0,82, a czasy fragmentu 95,50
+i 94,91 ms. Wniosek nie zależy od dokładnego przesunięcia. Brakuje bezpośredniego
+pomiaru czasu GPU poszczególnych warstw.
+
+W tym fragmencie sam obiekt GL 1233 (64×64, SRC_ALPHA/ONE_MINUS_SRC_ALPHA)
+odpowiada za 48,83 mln px w sześciu klatkach, średnio 10,35 powierzchni ekranu.
+To pasuje do dużych nakładających się sprite’ów. Numer obiektu nie rozstrzyga,
+czy to krew, dym czy inny efekt. Powiązanie z konkretną teksturą wymaga np.
+porównania sum kontrolnych po konwersji do formatu ICD. Z kolei przy zwykłych
+klatkach stale pozostaje ok. 1,3–1,5 mln px świata z dwiema teksturami.
+
+W `goal35-ref` widać 19,40 ms w Clear, 19,39 ms w kickwait i 19,32 ms
+w xferwait. To zagnieżdżone czasy czekania na listę, w profilu całego procesu
+łącznie z wczytywaniem. Samo kasowanie Z nie kosztuje na tej podstawie 19 ms.
+Szczyt tekstur 6580 KB, usunięć i braków pamięci 0, texload 45 µs.
+Nie widać powodu, by zwiększać stertę lub przenosić tekstury do AGP.
+W NV4OGL 2.08 sprawdzono zapis domyślnych wartości CmdBufSizeWords i
+CmdBufMinWords (65536 i 2432 słowa) oraz obu flag prezentacji (0).
+Wartość rejestru nie dowodzi, jak często sterownik wysyła listy podczas gry.
+Na Tecrze już uzyskano 27,2 fps bez prezentacji i 27,3 z Flipem.
+
+### Próby diagnostyczne
+
+Każdy wiersz to oddzielny przebieg na Tecrze. FPS z konsoli gry, percentyle
+z ostatnich 1345 odstępów. Poza pierwszym wszystkie zmieniają obraz.
+
+| Plik goal35-… | Zmiana względem odniesienia | fps | p50 ms | p95 ms | p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| ref | brak | 27,3 | 34,1 | 57,0 | 79,4 |
+| dl0 | r_dynamiclight 0 | 29,1 | 31,8 | 51,8 | 73,5 |
+| p2 | r_picmip 2 | 29,1 | 31,5 | 54,7 | 77,8 |
+| vl | r_vertexLight 1 | 31,9 | 29,0 | 48,3 | 70,0 |
+| a32 | alphacut=32 | 28,6 | 33,2 | 50,4 | 77,4 |
+| a64 | alphacut=64 | 29,3 | 32,5 | 49,0 | 75,7 |
+| vp32 | r_vertexLight 1, r_picmip 2, alphacut=32 | 35,5 | 26,4 | 40,9 | 66,3 |
+
+W `vl` liczba trójkątów obciętych przez sqclip spadła z 55 241 do zera.
+Zmieniła się też geometria, więc zysków z `vl` i `dl0` nie sumujemy.
+`vp32` odrzucony z powodu utraty detali i efektów. Nie wykonano porównania
+zrzutów. Po obu seriach przywrócono zastany INI z `zalways=1`.
+
+Odtworzenie analizy lokalnych logów z katalogu repozytorium (zsh lub bash).
+Pierwszy log po profilu pokrycia wyznacza grupy. Porównywać tylko pełne przebiegi
+tego samego dema w tym samym trybie. Narzędzie nie sprawdza konsoli gry.
+
+```sh
+python3 -I tools/tecra/frametimes.py --last 1345 work/results/q3/goal35-{ref,dl0,p2,vl,a32,a64,vp32}.tridgl
+python3 -I tools/tecra/q3/impact.py --lag 2 work/results/g5/x1024-cov.tridgl work/results/q3/goal35-{ref,dl0,p2,vl,a32,a64,vp32}.tridgl
+python3 -I tools/tecra/glcoverage.py work/results/g5/x1024-cov.tridgl --last 1345 --range 937 942
+```
+
+### Propozycje bez obcinania detali
+
+1. **Świat i Z, priorytet dla średniej.** Zarejestrować w RAM trójkąty
+   nieprzezroczyste po TNL, scissor, funkcję i zapis Z, Clear oraz granice
+   między stanami. Odtworzyć poza Tecrą test Z16 i policzyć osobno odrzucenia
+   oraz udane zapisy później zakryte. Z `q3` wychodzi 14,47 ns/fragment
+   dla dwóch tekstur z Z. Nawet przy zerowym koszcie odrzucenia potrzeba
+   usunąć ok. 562 tys. takich zapisów na klatkę, by samym tym sposobem
+   odzyskać 8,14 ms. To ok. 41% pola dwuteksturowego. Zweryfikować próbą
+   `q3` z wymuszonym odrzuceniem przez Z. `addz` ma inny stan.
+   Jeżeli jest zapas, zbadać rysowanie bliższych powierzchni najpierw
+   wewnątrz grup z testem i zapisem Z bez mieszania, testu alfa, szablonu
+   i offsetu. Zachować kolejność przy możliwych remisach Z16 oraz wszystkie
+   granice zależności. Nie sortować efektów przezroczystych.
+2. **Cząstki, priorytet dla spadków.** W `hwtex.c` przy ładowaniu poziomu
+   policzyć maskę bloków 4×4 z alfą dokładnie zero. Uwzględnić zasięg filtra,
+   zawijanie i wszystkie poziomy, które mogą być próbkowane. Dla dużych
+   sprite’ów w `hw_tri` zmierzyć pole pustych pasów także wewnątrz UV,
+   poza narożnikami badanymi w `corners.h`. Najpierw tylko liczniki.
+   Ograniczyć próbę do warunków `alphazero` i kombinerów zachowujących zero
+   tekstury. Poprzedni warunek `!t[0].bias` odrzuci również część tekstur
+   z włączonym lodfix. Uwzględnić faktyczny bias przy wyborze poziomu.
+   W lokalnym pakiecie gry dla `smokepuff3.tga` po redukcji 128→64
+   (maksimum alfa z 2×2) 23% bloków 4×4 ma same zera z marginesem jednego
+   teksela i zawijaniem. Dla `blood_spurt.tga` 64→32 wychodzi 0%.
+   To test danych źródłowych, nie prognoza oszczędności w grze. Duże
+   wielokąty mogą pokazywać tylko nieprzezroczysty środek tekstury.
+3. **Koszt stały.** W `hwtri_clear` zliczyć pole wypełnień osobno dla
+   koloru i Z oraz liczbę wywołań bez rysowania pomiędzy nimi. 5471
+   sprzętowych Clear na 1379 prezentacji nie oznacza czterech pełnych
+   ekranów. Łączyć tylko nadpisania tego samego bufora bez pośredniego
+   odczytu, rysowania ani synchronizacji.
+
+Każdą zmianę ocenić na tych samych ustawieniach co `ref`, z kontrolą p95,
+p99, średniej i obrazów GLBENCH z oraz klatek gry z dymem, rozbryzgami
+i światłami. Do pomiaru czasu wyłączyć zrzuty i profilowanie geometrii.
+
+## Z16 i wielokrotne pokrycie na Tecrze (14.12.2026)
+
+Profil `coverage=3` rozszerza `coverage=1` o próbki głębokości w RAM.
+Wynik z `goal35-od` to 27,3 fps, przy `flip=1;lazyfinish=1;dither=0`
+i pełnych efektach. Wnioski o czasach opieramy na przebiegu bez profilera.
+GLBENCH z przy `coverage=3;dither=0` dał 9 obrazów zgodnych z vr1
+(`work/results/glbz/goal35od0`). Wstępny test z włączonym ditheringiem dał
+różnice w siedmiu obrazach. Dalsze testy wyłącznie z `dither=0`.
+
+```sh
+python3 -I tools/tecra/glcoverage.py work/results/q3/goal35-od.tridgl --last 1345 --range 937 942
+cc -std=c99 -Wall -Wextra -Werror tools/tecra/tests/overdraw.c -o /tmp/overdraw && /tmp/overdraw
+```
+
+| Średnio na klatkę, tys. px | 1345 odstępów | 937–942 |
+| --- | ---: | ---: |
+| Clear Z (pole prostokątów) | 809,8 | 833,9 |
+| Powtórny Clear Z bez pośredniego użycia próbki | 0,6 | 5,3 |
+| Dwie tekstury bez mieszania, zapis Z | 1387,6 | 1442,7 |
+| Z tego odrzucone przez Z | 266,8 | 197,7 |
+| Zapis zastąpiony bliższą powierzchnią z tej grupy | 325,2 | 450,8 |
+| Zapis przy równej głębokości w tej grupie | 5,7 | 6,2 |
+| Mieszanie z dst innym niż ONE | 866,3 | 9115,4 |
+| Z tego odrzucone przez Z | 157,1 | 2105,6 |
+| Zbadana alfa tekstury po zdanym Z | 174,9 | 1711,2 |
+| Z tego cztery teksele z alfą zero | 83,6 | 668,9 |
+
+`gl/overdraw.h` modeluje Z w środkach pikseli co 16 px na obu osiach,
+zmienia fazę co klatkę, mnoży liczbę próbek przez 256 przy analizie.
+Obsługuje bufor do 2048×2048. Zakłada początkowe Z=1, uwzględnia prostokąt
+scissor, funkcję i maskę Z oraz Clear. Ograniczenia modelu to zaokrąglenia
+Z16, wspólne krawędzie, pominięcie szablonu, przesunięcia głębokości
+i testu alfa. Zapisy z offsetem lub testem alfa obejmowały ok. 1,5 tys. px
+na klatkę. Przy próbie alfa badamy tylko wnętrze poziomu bazowego RGBA4444
+przy równym 1/w. Nie odtwarzamy wyboru mipmapy. Nie wolno używać samych
+wyników symulacji do pomijania geometrii.
+
+**Decyzje.** Powtórne Clear można odłożyć. Choć jest ich 4,07 na klatkę,
+łącznie pokrywają 1,03 ekranu. Zmiana kolejności świata zamienia zapis
+w test Z. Dla 325 tys. nadpisań nawet przy darmowym odrzuceniu i koszcie
+14,47 ns/px z GLBENCH q3 dawałoby to ok. 4,7 ms. To skala dla tej grupy,
+bez kosztu sortowania i przy założeniu, że wszystkie te pary można odwrócić.
+Pozostaje ponad 3,4 ms do odzyskania innymi metodami. W segmencie 937–942
+warto policzyć przezroczystość także dla zmiennego 1/w, bo próbka alfa
+obejmuje tylko ok. 24% przechodzącego pola tej grupy.
+
+### Poprawka powrotu na pulpit
+
+Przed poprawką `goal35-od` kończył proces, ale po 1379 Flipach monitor
+nadal pokazywał bufor B. W `work/goal35prof/screen1.txt` ENGTEST a
+odczytał 0x216C = 0x061C0C00. Przy ostatnim `tgl_hw_close` funkcja
+`map_close` zerowała wskaźnik MMIO przed wywołaniem `tgl_surf_flip_off`
+z DLL_PROCESS_DETACH. W konsekwencji ustawienie początku obrazu i powrót CR51
+nie mogły się udać. Teraz ostatni kontekst wyłącza Flip przed oddaniem DirectDraw
+i MMIO. Log zapisuje błędy przywracania.
+
+Przed powtórką przełączenie trybu GLBENCH fk z `flip=0` przywróciło
+0x06000000 (`screen2.txt`). Po poprawce `goal35-exit` osiągnął 27,3 fps
+przy 1379 Flipach, bez przekroczeń limitów. Log potwierdza wyłączenie Flipa
+przed zamknięciem sprzętu. ENGTEST a zaraz po wyjściu potwierdził 0x06000000
+(`screen3.txt`). Kopia poprzedniego ICD w `work/goal35prof/before.dll`.
+
+## Kolejność rysowania świata (14.12.2026)
+
+Wersja pomiarowa w `work/order` zebrała po TNL pozycje XYZ, stan Z,
+scissor, numery wywołań i tekstur oraz Clear z 43 klatek `demo001`
+(`q35-trace`, co 32 prezentacje oraz klatka 974, 130 888 rekordów).
+Symulacja na hoście dla 1024×768 liczyła próbki na całym ekranie.
+Porównanie dotyczy identyfikatora zwycięskiego trójkąta po grupie, bez
+modelowania koloru, zaokrągleń układu i reguły wspólnej krawędzi.
+
+| Kolejność dwuteksturowych powierzchni z zapisem Z | Zapisy/klatkę | Różne próbki/klatkę | Grupy/klatkę |
+| --- | ---: | ---: | ---: |
+| Gra | 1 129 607 | 0 | 35,6 |
+| Bliższe najpierw wewnątrz jednego wywołania, z kontrolą zależności | 1 121 430 | 0 | 35,6 |
+| Całe wywołania z kontrolą zależności | 1 022 483 | 0 | 35,6 |
+| Pojedyncze trójkąty z kontrolą zależności | 993 516 | 0 | 115,7 |
+| Całe wywołania bez kontroli zależności | 993 705 | 84 | 35,6 |
+
+Wybrano całe wywołania. `frontsort=1` dopuszcza grupy trójkątów z dwiema
+teksturami, RGB565/Z16, pełną maską koloru, LEQUAL i zapisem Z. Wyklucza
+mieszanie, test alfa, offset, szablon i tryby krawędziowe. Przy przenoszeniu
+grupy w przód listy zatrzymujemy się na pierwszej wcześniejszej grupie, dla
+której mogą nakładać się wszystkie trzy przedziały X, Y, Z. Zapas 2 px
+i 3 jednostki Z16 to margines doświadczalny. Każda grupa zaczyna się pełnym
+stanem i od nowa ustawia gniazda wierzchołków. Remisy i efekty zachowują
+kolejność w modelu. Test relacji i permutacji na hoście w `tools/tecra/tests/front.c`.
+
+Wyniki na Tecrze przy 1024×768, `dither=0;flip=1;lazyfinish=1`, pełne efekty.
+`frametimes.py --last 1345` pomija ładowanie gry.
+
+| Przebieg | fps | s | p50 ms | p95 ms | p99 ms | klatki ≥40 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| goal35-exit | 27,3 | 49,36 | 34,1 | 57,2 | 78,9 | 393 |
+| q35-sort, prototyp z kopią całej listy | 27,9 | 48,31 | 33,0 | 57,2 | 78,0 | 371 |
+| q35-front, bufor tylko dla sortowanych grup | 27,9 | 48,23 | 32,8 | 57,1 | 78,2 | 366 |
+
+W `q35-front` przesunięto 22 979 z 48 913 grup. Limitów oczekiwania 0.
+Rezerwacja dotyczy bieżącej listy AGP. W RAM jest do 128 KiB i 96 grup.
+Zmiana celu, przerwa w ciągłości komend, brak miejsca lub wysłanie listy
+kończy serię. Kopia do AGP następuje przed opróżnieniem buforów WC.
+Zysk dotyczy głównie typowych klatek. Do osiągnięcia 35 fps nadal potrzeba
+ok. 7,29 ms na klatkę.
+
+### Kontrola płynności i obrazu
+
+GLBENCH z z wyłączonym ditheringiem dał 9/9 zgodnych obrazów w obu wersjach
+(`q35sort`, `q35front`). Tymczasowy pomiar pełnych sum kontrolnych obrazu
+w grze co 48 klatek i w sześciu klatkach efektów powodował widoczne pauzy.
+Wersje `q35-hash0/1` z odczytem VRAM zajęły 60,3 i 59,3 s. Odczyt i synchronizacja
+wydłużały typowy przebieg o ok. 11 s. Z 34 sum kontrolnych prototypu dwie
+były zgodne. Sam skrót nie mówi, ile pikseli różni się między przebiegami.
+W `q35-front` nie ma odczytów obrazu. Maksymalny odstęp w demie to 98,9 ms.
+
+Kontrola kolejki 128 KiB w osobnym tymczasowym ICD pobierała po zakończeniu
+listy Flipa 512 par pikseli RGB565 na klatkę z siatki 32×16 ze zmienną fazą.
+Porównano ostatnie 1346 prezentacji, czyli 1 378 304 próbki na parę.
+W `q35-grid0` i `q35-grid2` sortowanie wyłączone, w `q35-grid1` włączone.
+Odczyt wydłużał całe demo o około 0,5 s. Zestawienie dotyczy próbek,
+nie wszystkich pikseli. Odczyty występują tylko w lokalnym ICD diagnostycznym.
+
+| Para | Łącznie różnic | W lewym górnym obszarze 256×96 | Poza nim |
+| --- | ---: | ---: | ---: |
+| 0–2, powtórzenie kontrolne | 43 | 7 | 36 |
+| 0–1 | 208 | 161 | 47 |
+| 2–1 | 211 | 168 | 43 |
+
+W sześciu klatkach efektów (indeksy prezentacji 971–976, od zera)
+dla pary 0–1 zgodne wszystkie 6144 próbki. Różnice przy górnej krawędzi
+mogą pochodzić od czasu wyświetlania komunikatów gry, czego nie zweryfikowano.
+Porównanie nie dowodzi identyczności obrazu. `frontsort` domyślnie wyłączony.
+
+### Modele i nakładanie efektów, 14.12.2026
+
+W śladzie 43 klatek grupa z jedną teksturą, zapisem Z i bez mieszania
+(stan 106) ma 45 252 trójkąty. Obejmuje m.in. modele. ICD nie zna liczby
+postaci, jedna postać może mieć kilka tekstur, a kilka postaci używać tej
+samej. Dla każdej klatki śladu o numerze f porównano ten stan z odstępem
+f − 34 + 2 w ostatnich 1345 odstępach q35-aclip. Przesunięcie o dwa
+odstępy odpowiada maksimum korelacji czasu z polem efektów w całym demie.
+
+| f | Trójkąty grupy | Różne tekstury grupy | Czas [ms] |
+| ---: | ---: | ---: | ---: |
+| 160 | 2019 | 22 | 32,73 |
+| 448 | 1794 | 18 | 30,07 |
+| 974 | 1253 | 13 | 96,48 |
+
+Korelacja z czasem wynosi 0,33 dla liczby trójkątów i 0,09 dla liczby
+tekstur. Próba jest mała. W q35-aclip szczyt pamięci tekstur wyniósł
+6580 KiB, bez usunięć i braków miejsca. W symulacji Z16 co drugi piksel
+z 208 tys. px tej grupy na klatkę przechodzi 154,3 tys. Rozszerzenie
+sortowania całych wywołań o tę grupę zmienia wynik o zaledwie 102 px
+na klatkę. Nie rozszerzono frontsort. To nie rozstrzyga kosztu animacji
+modeli po stronie gry.
+
+### Obcinanie dużych efektów do niezerowej alfy
+
+W tymczasowym q35-persp z interpolacją UV przez 1/w, wśród 866 tys. px
+mieszania z celem innym niż ONE test Z odrzuca ok. 157 tys. Dla 618 tys.
+sprawdzono cztery sąsiednie teksele poziomu bazowego, z czego ok. 266 tys.
+miało wszystkie cztery alfy zerowe. Dla odstępów 937–942 odpowiednio
+9115, 2106, 6657 i 2544 tys. px. To oszacowanie na siatce z krokiem 16,
+bez symulacji wyboru mipmap. Zwykłe coverage=3 sprawdza alfę tylko przy
+jednakowym 1/w. Tekstura 1233 odpowiada za 48,83 Mpix pola w tych sześciu
+klatkach. Pole obejmuje też fragmenty później odrzucone przez Z.
+
+Opcja alphaclip=1 wyznacza przy ładowaniu kwadratowej tekstury RGBA4444
+cztery brzegi i cztery przekątne otoczki niezerowej alfy. Obcina trójkąty
+od 4096 px na CPU, przed rasteryzacją. Uwzględnia perspektywę i margines
+filtracji. Przy mipmapach wymaga ograniczenia pochodnych UV do 0,5 teksela
+na piksel i przesunięcia LOD do 3/32. Działa tylko w warunkach alphazero,
+bez zmiany progu alfa. Nowe krawędzie i interpolacja mogą zmienić wynik
+zaokrągleń. Wariant 2 zawęża obrys do pól siatki 16×16 przecinających
+zakres UV trójkąta, z uwzględnieniem zawijania brzegów.
+
+| Wersja przy dither=0, flip=1 i lazyfinish=1 | FPS | 1345 odstępów [s] | p95 [ms] | 68 wolnych [ms] | 937–942 z przesunięciem +2 [ms] |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| goal35-exit | 27,3 | 49,36 | 57,2 | 70,94 | 96,02 |
+| q35-front, frontsort=1 | 27,9 | 48,23 | 57,1 | 70,42 | 94,79 |
+| q35-aclip, dodatkowo alphaclip=1 | 28,2 | 47,72 | 56,2 | 68,98 | 94,51 |
+| q35-ac2, prototyp z lokalną siatką | 28,2 | 47,72 | 56,1 | 68,92 | 94,20 |
+
+Grupę 68 odstępów wybrano raz na podstawie goal35-exit.
+W q35-aclip przycięto 15 273 trójkąty, pominięto 592, dodano 28 829.
+Usunięto prototyp z lokalną siatką, bo nie skrócił czasu dema.
+W GLBENCH z uzyskano 9 zgodnych obrazów, ale obcinanie alfa nie
+zostało w nim użyte. W osobnej kontroli gry q35-grid1 i q35-grid3
+(frontsort w obu, alphaclip tylko w drugim) różniło się 147 z 1 378 304
+próbek RGB565, w tym 82 poza lewym górnym obszarem 256×96.
+Maksymalna różnica pojedynczego kanału przekroczyła 150/255.
+To nie gwarantuje zgodności całego obrazu. Pozostawiono opcję wyłączoną.
+
+### Dalsze zmiany lokalne po q35-aclip, bez wyniku FPS
+
+- Dla modeli i świata hwtex przechowuje zakodowane wymiary, skalę,
+  adresy i odstępy wierszy w obiekcie tekstury. Aktualizacja przy
+  przydziale i odtworzeniu przez DirectDraw. Przy zmianie stanu odpada
+  kopiowanie tablic poziomów do każdej jednostki, obliczanie logarytmów
+  i dzielenie przy budowie rejestrów 0x2DD4 i 0x2DD8. Pozostają bieżące
+  filtry, bias, łączenie kolorów i wybór gniazd. Lokalny test różnicowy
+  starej i nowej funkcji build_tex_block dał identyczne słowa dla 22 464
+  kombinacji wymiarów i liczby poziomów obu jednostek.
+- sqclip=2 wyznacza obrys na podstawie RGB, bez użycia alfy. Tylko przy
+  czarnych brzegach, CLAMP, bez mipmap, dla tekstur 16-bitowych 8–64
+  i pola od 4096 px. Mniejsze trójkąty zachowują obcięcie do kwadratu.
+  Przy nieaktywnym sqclip nie skanujemy RGB. Domyślne sqclip=1.
+- Wspólny algorytm obcinania liczy odległość od każdej płaszczyzny raz
+  na wierzchołek. Pomija powtórne przecięcie w wierzchołku leżącym na
+  granicy. Wylicza przecięcia od wewnątrz niezależnie od kierunku krawędzi.
+  Zmiana dotyczy także sqclip=1, wymaga ponownej kontroli obrazu na sprzęcie.
+  Testy lokalne w tools/tecra/tests/texlayout.c, alphaclip.c i clipplane.c.

@@ -13,17 +13,21 @@ from frametimes import read_times  # noqa: E402
 def load(path):
     times = read_times(path)
     # Log narasta między przebiegami. Weryfikujemy wyłącznie ostatni profil.
-    rows, cuts = [], []
+    rows, cuts, depth = [], [], []
     with path.open(encoding="latin-1") as src:
         for line in src:
-            if " start: tridgl " in line or " corners 0 " in line:
-                rows, cuts = [], []
+            if " start: tridgl " in line or " corners 0 " in line or " overdraw 0 " in line:
+                rows, cuts, depth = [], [], []
+            if " overdraw " in line:
+                depth.append(line.split(" overdraw ", 1)[1].split())
             if " corners " in line:
                 cuts.append(line.split(" corners ", 1)[1].split())
             if " cover 0 " in line and rows:
-                rows, cuts = [], []
+                rows, cuts, depth = [], [], []
             if " cover " in line:
                 rows.append(line.split(" cover ", 1)[1].split())
+    if depth and (cuts or len(depth) != len(rows)):
+        raise ValueError(f"{path}: niepełny lub mieszany profil Z")
     if cuts and len(cuts) != len(rows):
         raise ValueError(f"{path}: niepełny zapis narożników")
     for i, fields in enumerate(rows):
@@ -31,6 +35,14 @@ def load(path):
             raise ValueError(f"{path}: nieciągły lub uszkodzony profil")
         if int(fields[4]):
             raise ValueError(f"{path}: przepełnienie tablicy tekstur")
+        if depth:
+            if len(depth[i]) != 15 or int(depth[i][0]) != i:
+                raise ValueError(f"{path}: błąd indeksu profilu Z")
+            values = list(map(int, depth[i][1:]))
+            if (min(values) < 0 or values[13] or sum(values[5:8]) > values[4]
+                    or values[9] + values[10] > values[8] or values[11] > values[10]):
+                raise ValueError(f"{path}: niespójny profil Z lub poza siatką")
+            fields.extend(depth[i][1:])
         if cuts:
             if len(cuts[i]) != 5 or int(cuts[i][0]) != i:
                 raise ValueError(f"{path}: błąd indeksu narożników")
@@ -53,6 +65,18 @@ def report(title, data):
           f"    {mean(int(r[3]) for _, r in data):7.2f}")
     print("pole w tys. px   bez mieszania 0–1 / 2 tekstury   z mieszaniem dst=ONE / inne")
     print("                 ", *(f"{mean(int(r[i]) for _, r in data)/1000:10.1f}" for i in range(5, 9)))
+    if len(data[0][1]) == 39:
+        # Kolor i Z to pełne pola, trzecia oraz dalsze próbki pochodzą z siatki 16×16.
+        avg = [mean(int(row[i]) for _, row in data) for i in range(25, 39)]
+        def samples(indices):
+            return " ".join(f"{avg[i]*256/1000:.1f}" for i in indices)
+        print(f"Clear {avg[3]:.2f}/klatkę, tys. px kolor {avg[0]/1000:.1f}, "
+              f"Z {avg[1]/1000:.1f}, Z ponownie bez użycia {samples([2])}")
+        print("Szacunki w tys. px na klatkę, siatka co 16 px, Z16")
+        print("  2 tekstury z zapisem Z / odrzucone / nadpisane bliższym / remisy:",
+              samples(range(4, 8)))
+        print("  mieszanie dst inne / odrzucone / zbadana alfa / puste:", samples(range(8, 12)))
+        print("  zapis Z z testem alfa lub offsetem:", samples([12]))
     if len(data[0][1]) == 29:
         candidates, affected, eligible, cut = (
             sum(int(row[i]) for _, row in data) for i in range(25, 29))

@@ -871,10 +871,11 @@ static void flip_leave(struct tgl_vrb *v, const char *why)
         tgl_list_flush();
         tgl_list_idle(1000);
     }
-    if (shown)
-        tgl_hw_set_start(fl.a_off);
+    if (shown && !tgl_hw_set_start(fl.a_off))
+        tgl_log("surf: nie udało się przywrócić początku ekranu %06lx", fl.a_off);
     tgl_flip_wait = 0;
-    tgl_hw_novsync(0);
+    if (!tgl_hw_novsync(0))
+        tgl_log("surf: nie udało się przywrócić CR51");
     flip_target(0);
     tgl_log("surf: Flip wyłączony (%s), Flipów %lu, na ekranie był %s", why, fl.flips,
             shown ? "B" : "A");
@@ -885,7 +886,7 @@ static void flip_leave(struct tgl_vrb *v, const char *why)
 
 void tgl_surf_flip_off(void)
 {
-    flip_leave(NULL, "koniec procesu");
+    flip_leave(NULL, "zamknięcie ICD");
 }
 
 static int full_clip(LPDIRECTDRAWCLIPPER c, LONG w, LONG h)

@@ -6,18 +6,8 @@
 
 #include "main/mtypes.h"
 #include "corners.h"
-
-#define HWTEX_MAXLEV 12
-
-/* Tekstura gotowa dla układu: poziomy od BaseLevel w pamięci karty. */
-struct hwtex_info {
-    DWORD code;                     /* kod formatu układu (docs/08) */
-    int nlev;                       /* poziomy w karcie, od BaseLevel */
-    DWORD off[HWTEX_MAXLEV];        /* adresy w pamięci karty */
-    DWORD pitch[HWTEX_MAXLEV];
-    GLuint w[HWTEX_MAXLEV], h[HWTEX_MAXLEV];
-    GLuint lw, lh;                  /* log2 rozmiaru poziomu bazowego */
-};
+#include "alphaclip.h"
+#include "texlayout.h"
 
 /* Kopia pbuffer -> tekstura, bez konwersji przy odtwarzaniu identycznego obrazu. */
 void hwtex_track_pb(struct gl_renderbuffer *rb);
@@ -28,12 +18,15 @@ int hwtex_mirrored(struct gl_renderbuffer *rb, struct gl_texture_object *obj);
 void hwtex_init_functions(struct dd_function_table *f);
 
 /* Tekstura obiektu w karcie, aktualna (ładuje zmienione poziomy; keep: tekstura drugiej
- * jednostki, której nie wolno usunąć z karty). 1: gotowa, *info wypełnione. */
-int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
-                   struct gl_texture_object *keep, struct hwtex_info *info);
+ * jednostki, której nie wolno usunąć z karty). Wskaźnik ważny do zwolnienia lub odtworzenia powierzchni. */
+const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
+                                        struct gl_texture_object *keep);
 
 /* 1: brzeg wszystkich poziomów, z których układ może próbkować, ma RGB = 0 (sqclip). */
 int hwtex_black_edges(struct gl_texture_object *obj);
+
+const struct alpha_bounds *hwtex_light_bounds(struct gl_texture_object *obj);
+const struct alpha_bounds *hwtex_alpha_bounds(struct gl_texture_object *obj);
 
 /* Obrys przezroczystych narożników dla coverage=2 lub NULL. */
 const struct corners *hwtex_corners(struct gl_texture_object *obj);

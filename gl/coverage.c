@@ -3,6 +3,10 @@
  * obcięciu geometrii przez TNL, przed testami Z i alfa, z powtórzeniami. */
 #include <stdlib.h>
 #include "tgl.h"
+#include "overdraw.h"
+
+struct od_grid od_grid;
+struct od_stats od_current;
 
 #define BUCKETS 512
 #define TOP 2
@@ -17,6 +21,7 @@ struct sample {
     double eligible, cut;
     DWORD candidates, affected;
     struct layer top[TOP];
+    struct od_stats od;
 };
 
 static struct sample *samples;
@@ -88,7 +93,13 @@ void coverage_frame(DWORD cycles_ms)
             } else if (l->area > current.top[1].area)
                 current.top[1] = *l;
         }
+        if (tgl_cfg.coverage == 3)
+            current.od = od_current;
         samples[count++] = current;
+    }
+    if (tgl_cfg.coverage == 3) {
+        od_reset(&od_grid, count);
+        ZeroMemory(&od_current, sizeof od_current);
     }
     kick0 = tgl_prof.t[TP_KICKWAIT];
     finish0 = tgl_prof.t[TP_FINISH];
@@ -103,6 +114,13 @@ void coverage_log(void)
     for (i = 0; i < count; i++) {
         struct sample *s = &samples[i];
         struct layer *a = &s->top[0], *b = &s->top[1];
+        if (tgl_cfg.coverage == 3) {
+            struct od_stats *d = &s->od;
+            tgl_log("overdraw %lu %u %u %u %u %u %u %u %u %u %u %u %u %u %u",
+                    i, d->color, d->depth, d->again, d->clears,
+                    d->world, d->rejected, d->replaced, d->ties,
+                    d->blend, d->hidden, d->checked, d->empty, d->uncertain, d->outside);
+        }
         if (tgl_cfg.coverage == 2)
             tgl_log("corners %lu %lu %lu %lu %lu", i, s->candidates, s->affected,
                     (DWORD)s->eligible, (DWORD)s->cut);

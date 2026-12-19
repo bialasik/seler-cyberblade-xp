@@ -32,7 +32,7 @@ struct tgl_cfg {
     int log;        /* 1 = log wywołań Drv* do TGL_LOG */
     int earlyclear; /* pełny Clear do wolnego układu przed pierwszym trójkątem */
     int nokick;     /* diagnostyka: listy bez wysyłania do układu (koszt CPU, obraz czarny) */
-    int coverage;   /* 1 = pole i oczekiwanie, 2 = dodatkowo narożniki UV */
+    int coverage;   /* 1 = pole i oczekiwanie, 2 = narożniki UV, 3 = próbki Z16 */
     int frametimes; /* 1 = czasy między SwapBuffers do logu po zakończeniu pomiaru */
     int null;       /* 1 = bez rasteryzacji, bez Clear i bez wyświetlania */
     int hw;         /* 1 = dostęp do układu przez HAL (G2: na razie tylko test przy otwarciu) */
@@ -46,6 +46,7 @@ struct tgl_cfg {
     int lpresent;   /* 1 = SwapBuffers w oknie: kopia na ekran w liście ICD (G5), 0 = Blt HAL-a */
     int vreuse;     /* 1 = trójkąt dzielący krawędź z poprzednim wysyła jeden nowy wierzchołek (G5) */
     int alphazero;  /* pomijanie całkowicie przezroczystych fragmentów przy mieszaniu */
+    int alphaclip;  /* obcinanie dużych sprite’ów do otoczki niezerowej alfy */
     int alphacut;   /* z alphazero: pomijanie też fragmentów z alfa <= alphacut/255 (zmienia
                      * obraz, domyślnie 0) */
     int lazy;       /* lista rośnie, dopóki układ pracuje (G5) */
@@ -53,9 +54,12 @@ struct tgl_cfg {
     int lazyfinish; /* glFlush, glFinish i kopia na ekran bez czekania na układ, ICD najwyżej
                      * klatkę przed układem, zaległą listę uruchamia wątek, gdy układ stanie
                      * (odstępstwo od specyfikacji glFinish, domyślnie 0) */
+    int zalways;    /* próba: test Z ALWAYS bez zapisu zamiast wyłączonego testu */
+    int frontsort;  /* grupy nieprzezroczyste z dwiema teksturami bliższe najpierw */
     int flip;       /* 1 = SwapBuffers w pełnym ekranie przez zmianę początku obrazu (G5) */
     int sqclip;     /* 1 = obcinanie trójkątów do kwadratu tekstury z czarnym brzegiem przy
-                     * mieszaniu, w którym czerń nic nie zmienia (światła dynamiczne, docs/09) */
+                     * mieszaniu, w którym czerń nic nie zmienia (światła dynamiczne, docs/09).
+                     * 2 = dodatkowo obrys RGB dla dużych trójkątów bez mipmap */
 };
 
 extern struct tgl_cfg tgl_cfg;
@@ -83,7 +87,7 @@ void tgl_forget_window(HWND hwnd);
 void  tgl_surf_init(void);                  /* DllMain */
 int   tgl_dd_acquire(void);
 void  tgl_dd_release(void);
-void  tgl_surf_flip_off(void);              /* koniec procesu: ekran z powrotem na pulpit */
+void  tgl_surf_flip_off(void);              /* przed odłączeniem MMIO: powrót na pulpit */
 
 /* hw.c: dostęp do układu przez blok TRIDICD naszego HAL-a (hal/tridicd.h) */
 #define TGL_HW_OK       0
@@ -214,6 +218,7 @@ void  tgl_prof_frame(void);                 /* przy każdym SwapBuffers */
 void  tgl_prof_log(void);
 
 #define FRAME_SAMPLES 2048
+void hwtri_front_flush(void);   /* wypełnienie zarezerwowanego miejsca w AGP */
 void coverage_tri(int group, DWORD tex, DWORD blend, DWORD width, DWORD height,
                   DWORD flags, float area, int zero);
 void coverage_corners(float area, float fraction);

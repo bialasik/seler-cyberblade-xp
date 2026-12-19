@@ -18,7 +18,7 @@ Własny ICD podłączamy więc samym wpisem w rejestrze, bez zmian w `.drv`. ICD
 
 ## Co potrafi układ (caps oryginału, `docs/03`)
 
-2–3 tekstury w jednym przebiegu (`wMaxSimultaneousTextures` = 3), stencil 8 bit, Z 16 i 32 bit, bufor W, tekstury do 2048×2048, formaty 16 i 32 bpp, paletowe P4/P8, L8, A8L8, DXT1–5, filtrowanie dwu- i trójliniowe oraz anizotropowe 2×, LOD bias, Z bias. Brak sprzętowego T&L. Zmierzone (`docs/05`): ok. 220 Mpix/s bez tekstury, 123 Mpix/s z teksturą dwuliniową, trójkąt 10×10 px ok. 1,2 µs, lista komend 23 ns na słowo.
+2–3 tekstury w jednym przebiegu (`wMaxSimultaneousTextures` = 3), stencil 8 bit, Z 16 i 32 bit, bufor W, tekstury do 2048×2048, formaty 16 i 32 bpp, paletowe P4/P8, L8, A8L8, DXT1–5, filtrowanie dwu- i trójliniowe oraz anizotropowe 2×, LOD bias, Z bias. HAL nie udostępnia [sprzętowego T&L](12-tnl.md). Zmierzone (`docs/05`): ok. 220 Mpix/s bez tekstury, 123 Mpix/s z teksturą dwuliniową, trójkąt 10×10 px ok. 1,2 µs, lista komend 23 ns na słowo.
 
 ## Architektura
 
@@ -93,6 +93,9 @@ obrazu albo odstępstwa od specyfikacji i są domyślnie wyłączone; ustawia si
 | Opcja | Domyślnie | Działanie |
 | --- | --- | --- |
 | `alphacut=N` (0–255) | 0 (wyłączone) | Przy mieszaniu SRC_ALPHA/ONE_MINUS_SRC_ALPHA i SRC_ALPHA/ONE bez zapisu Z i bez testu alfa aplikacji pomija fragmenty z alfą ≤ N/255, a całe trójkąty, gdy alfa wszystkich wierzchołków ≤ N (dym, krew, zanikające cząstki). Każdy pominięty piksel zmieniłby obraz najwyżej o N/255 różnicy kolorów. Quake 3 `demo001` 1024×768×16: 23,4 fps bez, 23,7 / 23,9 / 24,4 fps przy N = 8 / 16 / 32 (`docs/09`). |
+| `alphaclip=1` | 0 (wyłączone) | Duże trójkąty z mieszaniem SRC_ALPHA i aktywnym alphazero są obcinane do ośmiokątnego obrysu niezerowej alfy tekstury RGBA4444. Pozostawia próg alfa bez zmian. Warunki i porównanie próbek w docs/09. |
+| `sqclip=2` | 1 (kwadrat) | Eksperymentalnie obcina także czarne narożniki dużych świateł bez mipmap. Dotyczy kwadratowych tekstur RGB565, ARGB1555 i ARGB4444 o boku 8–64. Nie sprawdzono na Tecrze. |
+| `frontsort=1` | 0 (wyłączone) | Eksperymentalne sortowanie grup z dwiema teksturami, zapisem Z16 i LEQUAL, bez mieszania i testu alfa. Grupy mogą się zamieniać przy rozłącznych zakresach X, Y lub Z. Pamięć robocza do 128 KiB na komendy. Pełny ekran Quake 3 `demo001` 1024×768×16 z `flip=1`, `lazyfinish=1`, `dither=0` daje 27,3 → 27,9 fps. Pomiar i ograniczenia dotyczące zgodności obrazu opisano w docs/09. |
 | `lazyfinish=1` | 0 (wyłączone) | `glFlush`, `glFinish` i kopia na ekran w SwapBuffers nie czekają na układ; ICD jest najwyżej klatkę przed układem, a zaległą listę po SwapBuffers uruchamia osobny wątek, gdy układ stanie. Obraz bez zmian. Odstępstwo: po `glFinish` układ może jeszcze rysować, więc program, który po nim czyta ekran przez GDI albo mierzy czas samego układu, zobaczy stan sprzed końca pracy (`glReadPixels` i rysowanie programowe dalej czekają). Dla gier, które wołają `glFinish` tylko przed SwapBuffers, jak Quake 3. Quake 3 `demo001` 640×480×16: pełny ekran 48,9 → 57,0 fps, okno 46,2 → 54,0 fps; 1024×768 23,4 → 23,6 fps (`docs/09`). |
 | `flip=1` | 0 (wyłączone) | W pełnym ekranie (okno na cały ekran, na pierwszym planie, niczym niezasłonięte, 16 bpp) SwapBuffers nie kopiuje obrazu, tylko na końcu listy klatki zmienia początek obrazu (0x216C) na bufor, do którego rysowano; następna klatka rysuje do drugiego bufora, dopiero gdy układ przyjmie zmianę. Na czas Flipa CR51 bit 2 (bez czekania na odświeżenie, jak przy kopii); przy wyjściu z pełnego ekranu, zmianie rozmiaru, utracie powierzchni i końcu procesu ekran wraca na pulpit. Obraz bez zmian. Zysk tylko razem z `lazyfinish=1`, gdy granicą jest układ: Quake 3 `demo001` 1024×768×16 23,6 → 27,3 fps, 640×480 bez zmian (57,0) (`docs/09`). |
 
@@ -126,9 +129,10 @@ Klatka: Clear koloru i Z, scena, SwapBuffers; 2000 trójkątów, czas do `glFini
   na trójkąt 10x10 px (`docs/05`), czyli ponad czterokrotnie więcej niż rdzeń w scenie q3.
   Bezpośredniego porównania z D3D na nieprzekształconych wierzchołkach (T&L runtime'u) jeszcze
   nie ma; ścieżka D3D z gotowymi wierzchołkami TL kosztuje w HAL-u 0,19 µs na trójkąt.
-- `q3pass` kosztuje dwa razy tyle co `q3`: Mesa 7.8 nie zachowuje przekształconych wierzchołków
-  między wywołaniami w obrębie `glLockArraysEXT`. Quake 3 z multiteksturą tej ścieżki nie
-  używa; do rozważenia w G5.
+- `q3pass` kosztuje dwa razy tyle co `q3`. Mesa 7.8 nie zachowuje przekształconych wierzchołków
+  między wywołaniami w obrębie `glLockArraysEXT`. Multitekstura pozwala nałożyć mapę światła
+  w pierwszym przebiegu. Powtórzenia pozycji w innych przebiegach z EQUAL opisuje
+  [analiza śladu i obsługi blokad](14-opengl-mesa-i-koszt-klatki.md).
 - Rasteryzacja programowa Mesy jest ok. 2 razy wolniejsza od Microsoftu (Clear z kopią
   RGBA8888 do DIB-u 565 i `SetDIBitsToDevice` 24 ms zamiast 11,5 ms). Bez znaczenia: w G3
   bufory przejdą do pamięci karty.
@@ -571,7 +575,8 @@ warstw tekstury RGBA z przezroczystym pasem i gradientem alfa. Pierwsza wersja
 bez warunku na dithering (`a0` i `a1`) dawała w Quake 3 43,3 i 44,0 fps, ale
 z ditheringiem w obu testach GLBENCH zmieniała 46 800 z 307 200 pikseli.
 Bez ditheringu (`d0` i `d1`) pary BMP są identyczne. Dlatego kod sprawdza
-bit EN_DITHER przy składaniu stanu. Ustawienie `dither=1` pozostaje domyślne.
+bit EN_DITHER przy składaniu stanu. W tej serii domyślne było `dither=1`.
+Obecnie `gl/icd.c` przyjmuje domyślnie `dither=0`.
 Wymuszenie `alphazero=0` wyłącza optymalizację niezależnie od ditheringu.
 
 Końcowy ICD, `dither=0`, porównanie `g0.log` i `g1.log` w tej samej wersji DLL:
@@ -612,8 +617,10 @@ bez przenoszenia kodu.
 **Budowa.** Bufory to powierzchnie DirectDraw (jak u nas, G3), SwapBuffers przez Blt. Z `.drv`
 rozmawia escape'em 0x1100 (`ExtEscape`, wejście 0x2C bajtów), stamtąd bierze adresy; blokada
 Win16Mutex przez KERNEL32 o numerach 93, 97, 98 (jak `hal/w16lock.h`). Rysuje albo przez port
-wierzchołka MMIO (0x2818–0x2864), albo przez listy komend z tymi samymi pakietami, co HAL;
-używa też pakietów pobierania wierzchołków 0x7FD0–0x7FD2 (ścieżka C). Rozszerzenia skromniejsze
+wierzchołka MMIO (0x2818–0x2864), albo przez listy komend z tymi samymi pakietami, co HAL.
+Nie potwierdzono w ICD pakietów 0x7FD0–0x7FD2. Wcześniejsze dopasowania
+bajtów w TRIDICDF.DLL obejmowały m.in. granice instrukcji i adresy w tablicach.
+Próby ścieżki C z HAL-a opisuje [docs/12](12-tnl.md). Rozszerzenia skromniejsze
 od naszych: `ARB_multitexture`, `EXT_abgr`, `EXT_bgra`, `EXT_compiled_vertex_array`,
 `EXT_packed_pixels`, `EXT_paletted_texture`, `EXT_vertex_array`, `WIN_swap_hint`.
 

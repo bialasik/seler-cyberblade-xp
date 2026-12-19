@@ -46,6 +46,8 @@
 #include "surf.h"
 #include "hwtex.h"
 #include "hwtri.h"
+#include "overdraw.h"
+#include "front.h"
 
 #define REG(r)      (0x7F88000Fu | (((DWORD)(r) - 0x2000u) / 4u) << 4)
 #define FMT_BASE    0xFFC30000u             /* słowo formatu: 0xFF80_0000 + stałe bity 22, 17, 16 */
@@ -162,6 +164,9 @@ struct hwtri {
     struct gl_renderbuffer *crb, *zrb;
     DWORD zfmt;
     const struct corners *corners;
+    const struct alpha_bounds *alpha, *light;
+    int alpha_mip;
+    DWORD alpha_clipped, alpha_dropped, alpha_extra;
     int logs;
     DWORD tris, culled, swprims, switches, clears, swclears, texblocks, reused;
     /* Gniazda wierzchołków układu po ostatnim trójkącie (indeksy w VB), ważne tylko, gdy
@@ -177,6 +182,7 @@ struct hwtri {
     int opt;                        /* wysyłać rejestry mgły i szablonu (od S2C08) */
     int spec;                       /* wierzchołek ma słowo koloru zwierciadlanego i mgły */
     int tex0;                       /* indeks u0 w wierzchołku */
+    int front, front_first;         /* sortowanie grup w obrębie listy */
     int scis_empty;                 /* nożyczki puste: nic nie rysować */
     int unfilled;                   /* glPolygonMode inny niż GL_FILL */
     int hwlines, hwpoints;          /* linie i punkty jako czworokąty w liście */
@@ -536,7 +542,7 @@ static int comb_chan(int u, const struct gl_tex_env_combine_state *c, int alpha,
 
 /* Jednostka tekstur gotowa dla układu. */
 struct tunit {
-    struct hwtex_info ti;
+    const struct hwtex_info *ti;
     DWORD cop, aop, wrap, filt;     /* filt: filtry pomniejszania i powiększania (0x2D30) */
     DWORD arg;                      /* argumenty koloru i alfy (0x2D04/0x2D14 bity 0-15) */
     int comb;                       /* GL_COMBINE */
@@ -621,12 +627,12 @@ static GLuint eval_unit(struct hwtri *h, int u, struct tunit *t)
         WHY(h, W_FILTER, u, obj->MinFilter, 0, 0);
         return F_TEX;
     }
-    if (!hwtex_validate(ctx, obj, u ? ctx->Texture.Unit[0]._Current : ctx->Texture.Unit[1]._Current,
-                        &t->ti)) {
+    t->ti = hwtex_validate(ctx, obj, ctx->Texture.Unit[1-u]._Current);
+    if (!t->ti) {
         WHY(h, W_LOAD, u, img->TexFormat, img->Width, img->Height);
         return F_TEX;
     }
-    t->nslot = t->mip ? t->ti.nlev : 1;
+    t->nslot = t->mip ? t->ti->nlev : 1;
     bias = tu->LodBias + obj->LodBias;
     /* Układ liczy log2 skali z liniowym przybliżeniem mantysy: zaniża lambda o 0-0,086
      * (GLBENCH m, docs/09) i bierze dokładniejszy poziom niż OpenGL. +3/32 zrównuje progi
@@ -638,12 +644,6 @@ static GLuint eval_unit(struct hwtri *h, int u, struct tunit *t)
     t->bias = (DWORD)IROUND(bias * 32.0f) & 0x3FFu;
     h->tobj[u] = obj;
     return 0;
-}
-
-static inline DWORD scale_of(GLuint w, GLuint hgt)
-{
-    DWORD sw = w == 1 ? 0x400u : 4096u / w, sh = hgt == 1 ? 0x4u : 4096u / hgt;
-    return sw << 16 | sh;
 }
 
 static inline void tb_put(struct hwtri *h, DWORD reg, DWORD v)
@@ -674,38 +674,27 @@ static void build_tex_block(struct hwtri *h, struct tunit *t)
     last0 = n0 - 1;
     first1 = n0;
     last1 = n0 + n1 - 1;
-    for (s = 0; s < NSLOT + 2; s++) {
-        addr[s] = 0;
+    for (s = last1 + 1; s < NSLOT + 2; s++) {
         pitch[s] = 0x2000u;
         wd[s] = ht[s] = 0;
     }
-    for (s = 0; s < n0; s++) {
-        GLuint w = t[0].ti.w[s], hh = t[0].ti.h[s], lw = 0, lh = 0;
-        while ((1u << lw) < w) lw++;
-        while ((1u << lh) < hh) lh++;
-        addr[s] = t[0].ti.off[s];
-        pitch[s] = (t[0].ti.pitch[s] & 0x1FFFu) | (dual && s == last0 ? 0 : 0x2000u);
-        wd[s] = lw << 12 | w;
-        ht[s] = lh << 12 | hh;
-    }
-    for (s = 0; s < n1; s++) {
-        GLuint w = t[1].ti.w[s], hh = t[1].ti.h[s], lw = 0, lh = 0;
-        while ((1u << lw) < w) lw++;
-        while ((1u << lh) < hh) lh++;
-        addr[first1 + s] = t[1].ti.off[s];
-        pitch[first1 + s] = t[1].ti.pitch[s] & 0x1FFFu;
-        wd[first1 + s] = lw << 12 | w;
-        ht[first1 + s] = lh << 12 | hh;
+    for (s = 0; s <= last1; s++) {
+        const struct hwtex_info *ti = t[s >= first1].ti;
+        int i = s >= first1 ? s - first1 : s;
+        addr[s] = ti->off[i];
+        pitch[s] = ti->pitch[i] | (dual && s >= last0 ? 0 : 0x2000u);
+        wd[s] = ti->wd[i];
+        ht[s] = ti->ht[i];
     }
 
-    r2d00 = t[0].wrap | t[0].ti.code << 10 | t[0].aop << 18;
+    r2d00 = t[0].wrap | t[0].ti->code << 10 | t[0].aop << 18;
     r2d38 = (dual ? (DWORD)first1 << 24 : 0)
           | (dual && (t[1].bord & 1) ? 0x8000u : 0) | (dual && (t[1].bord & 2) ? 0x4000u : 0);
-    r2dc8 = t[0].ti.lw << 28 | t[0].ti.lh << 20 | 0xFFu;
+    r2dc8 = t[0].ti->lw << 28 | t[0].ti->lh << 20 | 0xFFu;
     if (dual)
-        r2dc8 |= t[1].ti.lw << 24 | t[1].ti.lh << 16;
-    r2dd8 = dual ? scale_of(t[1].ti.w[0], t[1].ti.h[0]) : scale_of(t[0].ti.w[0], t[0].ti.h[0]);
-    r2d0c = 0x30000000u | (dual ? t[1].ti.code << 2 : 0);
+        r2dc8 |= t[1].ti->lw << 24 | t[1].ti->lh << 16;
+    r2dd8 = dual ? t[1].ti->scale : t[0].ti->scale;
+    r2d0c = 0x30000000u | (dual ? t[1].ti->code << 2 : 0);
     r2d10 = 0xC0000400u | (dual ? t[1].aop << 16 : 0)
           | ((t[0].bord & 1) ? 0x8000u : 0) | ((t[0].bord & 2) ? 0x4000u : 0);
 
@@ -721,7 +710,7 @@ static void build_tex_block(struct hwtri *h, struct tunit *t)
         tb_put(h, 0x2DB0 + 4 * k, ht[2 * k] << 16 | ht[2 * k + 1]);
     }
     tb_put(h, 0x2DC8, r2dc8);
-    tb_put(h, 0x2DD4, scale_of(t[0].ti.w[0], t[0].ti.h[0]));
+    tb_put(h, 0x2DD4, t[0].ti->scale);
     tb_put(h, 0x2DD8, r2dd8);
     tb_put(h, 0x2D30, (DWORD)last0 << 28 | t[0].mip << 24 | t[0].filt | t[0].bias);
     tb_put(h, 0x2D04, t[0].cop << 16 | t[0].arg);
@@ -731,7 +720,7 @@ static void build_tex_block(struct hwtri *h, struct tunit *t)
     tb_put(h, 0x2D28, h->bcolor);
     if (!dual)
         return;
-    r2d00 = t[1].wrap | t[0].ti.code << 10 | t[0].aop << 18 | 0x80u;
+    r2d00 = t[1].wrap | t[0].ti->code << 10 | t[0].aop << 18 | 0x80u;
     tb_put(h, 0x2D00, r2d00);
     tb_put(h, 0x2D0C, r2d0c);
     tb_put(h, 0x2D38, r2d38);
@@ -764,6 +753,7 @@ static GLuint eval_tex(struct hwtri *h)
     h->tobj[0] = h->tobj[1] = NULL;
     h->ntb = 0;
     h->corners = NULL;
+    h->alpha = NULL;
     if (!en)
         return 0;
     if (!(en & 1) || (en & ~3u)) {
@@ -805,6 +795,11 @@ static GLuint eval_tex(struct hwtri *h)
         && (t[0].aop == A_MOD || t[0].aop == A_SEL1)
         && h->tobj[0]->MinLod <= 0 && h->tobj[0]->MaxLod >= 0)
         h->corners = hwtex_corners(h->tobj[0]);
+    if (tgl_cfg.alphaclip && h->units == 1 && (h->aop0 == A_MOD || h->aop0 == A_SEL1)
+        && t[0].bias <= 3 && !t[0].bord && h->tobj[0]->MinLod <= 0 && h->tobj[0]->MaxLod >= 0) {
+        h->alpha = hwtex_alpha_bounds(h->tobj[0]);
+        h->alpha_mip = t[0].mip != 0;
+    }
     build_tex_block(h, t);
     return 0;
 }
@@ -846,6 +841,10 @@ static void eval_regs(struct hwtri *h)
         if (ctx->Depth.Mask)
             en |= EN_ZWRITE;
         h->regs[S2C28] = (h->regs[S2C28] & 0x1FFFFFFFu) | (DWORD)(ctx->Depth.Func - GL_NEVER) << 29;
+    } else if (tgl_cfg.zalways && h->zrb) {
+        /* Próba (G5): test Z ALWAYS bez zapisu zamiast wyłączonego testu, obraz bez zmian. */
+        en |= EN_ZTEST;
+        h->regs[S2C28] = (h->regs[S2C28] & 0x1FFFFFFFu) | 7u << 29;
     }
     h->regs[S2C34] = 0xE0000000u;           /* test alfa: zawsze */
     if (ctx->Color.AlphaEnabled) {
@@ -941,10 +940,9 @@ static void eval_viewport(struct hwtri *h)
 
 /* ------------------------------------------------------------- lista */
 
-static void emit_state(struct hwtri *h)
+static DWORD *emit_state(struct hwtri *h, DWORD *p)
 {
     int full = tgl_list.fresh || tgl_list.owner != h;
-    DWORD *p = tgl_list.p;
     int i, n = h->opt ? NSTATE : NBASE;
 
     tgl_prof_mark();
@@ -969,7 +967,6 @@ static void emit_state(struct hwtri *h)
         *p++ = h->fmt;
         h->sent_fmt = h->fmt;
     }
-    tgl_list.p = p;
     tgl_list.fresh = 0;
     tgl_list.owner = h;
     h->dirty = 0;
@@ -979,6 +976,104 @@ static void emit_state(struct hwtri *h)
         hwtex_used(h->tobj[0]);
         if (h->tobj[1])
             hwtex_used(h->tobj[1]);
+    }
+    return p;
+}
+
+/* frontsort. Miejsce w AGP rezerwujemy od razu (tgl_list.p i epoki tekstur
+ * działają normalnie), ale słowa kolejnych grup składamy w RAM. Przed każdym
+ * uruchomieniem listy wypełniamy rezerwację w jednym przebiegu, bez odczytów
+ * AGP. Jedna kolejka na listę, pod tą samą ochroną tgl_list_take. */
+#define FRONT_WORDS 32768
+static struct {
+    DWORD *dst;
+    struct hwtri *owner;
+    DWORD color, depth;
+    DWORD words[FRONT_WORDS];
+    struct front_box boxes[FRONT_MAX];
+    unsigned count, used;
+    DWORD groups, moved;
+} fq;
+
+void hwtri_front_flush(void)
+{
+    unsigned order[FRONT_MAX], i;
+    DWORD *dst = fq.dst;
+    if (!fq.count)
+        return;
+    fq.moved += front_order(fq.boxes, fq.count, order);
+    fq.groups += fq.count;
+    for (i = 0; i < fq.count; i++) {
+        const struct front_box *b = &fq.boxes[order[i]];
+        unsigned n = b->end - b->begin;
+        memcpy(dst, fq.words + b->begin, n * sizeof(DWORD));
+        dst += n;
+    }
+    fq.count = fq.used = 0;
+}
+
+static int front_ok(struct hwtri *h, const struct vertex_buffer *vb)
+{
+    GLcontext *ctx = h->ctx;
+    DWORD en = h->regs[S2C04];
+    unsigned i;
+    if (h->units != 2 || h->opt || h->unfilled || h->zfmt != 0
+        || (en & (EN_BLEND | EN_ATEST | EN_ZWRITE | EN_ZTEST)) != (EN_ZWRITE | EN_ZTEST)
+        || (h->regs[S2C00] & C00_STENCIL) || ctx->Polygon.OffsetFill
+        || ctx->Depth.Func != GL_LEQUAL || h->regs[S2C94] != 0xffffffffu)
+        return 0;
+    for (i = 0; i < vb->PrimitiveCount; i++)
+        if (vb->Primitive[i].mode < GL_TRIANGLES || vb->Primitive[i].mode > GL_POLYGON)
+            return 0;
+    return 1;
+}
+
+static DWORD *front_reserve(struct hwtri *h, const GLfloat *a, const GLfloat *b, const GLfloat *c)
+{
+    struct front_box *box;
+    DWORD *p;
+    DWORD need = 2 * (NSTATE + h->ntb) + 2 + 3 * h->vw;
+    if (fq.count && (fq.dst + fq.used != tgl_list.p || fq.used + need > FRONT_WORDS
+                     || fq.owner != h || fq.color != h->regs[S2C50] || fq.depth != h->regs[S2C24]
+                     || (h->front_first && fq.count == FRONT_MAX)))
+        hwtri_front_flush();
+    if ((DWORD)(tgl_list.end - tgl_list.p) < need)
+        tgl_list_room(need);        /* może opróżnić fq i zmienić odcinek */
+    p = fq.words + fq.used;
+    if (!fq.count || h->front_first) {
+        if (!fq.count) {
+            fq.dst = tgl_list.p;
+            fq.owner = h;
+            fq.color = h->regs[S2C50];
+            fq.depth = h->regs[S2C24];
+        }
+        box = &fq.boxes[fq.count++];
+        box->begin = fq.used;
+        memcpy(box->lo, a, sizeof box->lo);
+        memcpy(box->hi, a, sizeof box->hi);
+        h->front_first = 0;
+        h->sv_p = NULL;
+        /* Każda grupa jest samodzielna. Po sortowaniu nie znamy stanu
+         * końcowego, więc następny zwykły reserve też wyśle pełny stan. */
+        tgl_list.owner = NULL;
+        p = emit_state(h, p);
+        tgl_list.owner = NULL;
+    } else {
+        box = &fq.boxes[fq.count-1];
+        front_extend(box, a);
+    }
+    front_extend(box, b);
+    front_extend(box, c);
+    return p;
+}
+
+static inline void tri_commit(struct hwtri *h, DWORD *end)
+{
+    if (h->front) {
+        fq.boxes[fq.count-1].end = fq.used = (unsigned)(end - fq.words);
+        tgl_list.p = fq.dst + fq.used;
+    } else {
+        tgl_list.p = end;
     }
 }
 
@@ -992,7 +1087,7 @@ static inline DWORD *reserve(struct hwtri *h, DWORD words)
     if (needed > (DWORD)(tgl_list.end - tgl_list.p))
         tgl_list_room(needed);
     if (tgl_list.fresh || tgl_list.owner != h || h->dirty)
-        emit_state(h);
+        tgl_list.p = emit_state(h, tgl_list.p);
     return tgl_list.p;
 }
 
@@ -1335,28 +1430,49 @@ static int sqclip_ok(struct hwtri *h)
     return hwtex_black_edges(obj);
 }
 
-#define SQ_MAXV 10
-#define SQ_N    10                      /* x, y, z, rhw, s·rhw, t·rhw, B, G, R, A */
-
 static inline int sq_out(const GLfloat *v)
 {
     return (v[5] < 0.0f) | (v[5] > 1.0f) << 1 | (v[6] < 0.0f) << 2 | (v[6] > 1.0f) << 3;
 }
 
-/* Trójkąt wymaga obcinania: 0 bez zmian, 1 obcięty (wysłany), -1 poza kwadratem. */
-static int sq_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const GLfloat *v2)
+/* Obcięcie do kwadratu światła albo do otoczki alfa. Wartości u*r, v*r i r
+ * są liniowe w ekranie. Po ośmiu cięciach zostaje najwyżej 11 wierzchołków.
+ * 0 bez zmian, 1 obcięty (wysłany), -1 całkiem poza. */
+static int sq_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const GLfloat *v2,
+                  const struct alpha_bounds *mask, float cc)
 {
     const GLfloat *src[3] = { v0, v1, v2 };
     GLfloat P[2][SQ_MAXV][SQ_N];
     const GLfloat *orig[2][SQ_MAXV];
-    int o0 = sq_out(v0), o1 = sq_out(v1), o2 = sq_out(v2);
+    int o0, o1, o2;
     int n = 3, cur = 0, i, k, vw = h->vw;
+    int alpha = mask != NULL;
     DWORD *p;
 
+    if (alpha) {
+        o0 = alpha_out(mask, v0);
+        o1 = alpha_out(mask, v1);
+        o2 = alpha_out(mask, v2);
+        if ((o0 | o1 | o2) < 0 ||
+            (h->alpha_mip && !alpha_base(v0, v1, v2, cc, mask->side)))
+            return 0;
+    } else if (h->light && FABSF(cc) >= 8192 && v0[3] > 0 && v1[3] > 0 && v2[3] > 0) {
+        /* CLAMP i czarne brzegi pozwalają także na UV poza kwadratem. */
+        mask = h->light;
+        o0 = bounds_out(mask, v0);
+        o1 = bounds_out(mask, v1);
+        o2 = bounds_out(mask, v2);
+    } else {
+        o0 = sq_out(v0);
+        o1 = sq_out(v1);
+        o2 = sq_out(v2);
+    }
     if (!(o0 | o1 | o2))
         return 0;
-    if (o0 & o1 & o2)
+    if (o0 & o1 & o2) {
+        if (alpha) h->alpha_dropped++;
         return -1;
+    }
     for (i = 0; i < 3; i++) {
         const GLfloat *v = src[i];
         const GLubyte *c = (const GLubyte *)&v[4];
@@ -1366,32 +1482,16 @@ static int sq_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const G
         d[6] = c[0]; d[7] = c[1]; d[8] = c[2]; d[9] = c[3];
         orig[0][i] = v;
     }
-    for (k = 0; k < 4 && n >= 3; k++) {
-        int bit = 1 << k, c2 = 4 + (k >> 1), m = 0, j;
-        GLfloat lim = (k & 1) ? 1.0f : 0.0f, sg = (k & 1) ? -1.0f : 1.0f;
-        if (!((o0 | o1 | o2) & bit))
+    for (k = 0; k < (mask ? 8 : 4) && n >= 3; k++) {
+        if (!((o0 | o1 | o2) & (1 << k)))
             continue;
-        for (i = 0; i < n; i++) {
-            const GLfloat *a = P[cur][i], *b = P[cur][i + 1 < n ? i + 1 : 0];
-            GLfloat da = sg * (a[c2] - lim * a[3]), db = sg * (b[c2] - lim * b[3]);
-            if (da >= 0 && m < SQ_MAXV) {
-                memcpy(P[!cur][m], a, sizeof P[0][0]);
-                orig[!cur][m++] = orig[cur][i];
-            }
-            if ((da >= 0) != (db >= 0) && m < SQ_MAXV) {
-                GLfloat t = da / (da - db);
-                for (j = 0; j < SQ_N; j++)
-                    P[!cur][m][j] = a[j] + t * (b[j] - a[j]);
-                /* Dokładnie na prostej: bez zaokrągleń w s albo t. */
-                P[!cur][m][c2] = lim * P[!cur][m][3];
-                orig[!cur][m++] = NULL;
-            }
-        }
-        n = m;
+        n = tex_clip_plane(k, mask, n, P[cur], orig[cur], P[!cur], orig[!cur]);
+        if (n < 0) return 0;
         cur = !cur;
     }
     if (n < 3) {
-        h->sq_dropped++;
+        if (alpha) h->alpha_dropped++;
+        else h->sq_dropped++;
         return -1;
     }
     p = reserve(h, 1 + 3 * vw + (n - 3) * (1 + vw));
@@ -1421,8 +1521,13 @@ static int sq_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const G
     tgl_list.p = p + 1 + 3 * vw + (n - 3) * (1 + vw);
     h->sv_p = NULL;
     h->tris += n - 2;
-    h->sq_clipped++;
-    h->sq_extra += n - 3;
+    if (alpha) {
+        h->alpha_clipped++;
+        h->alpha_extra += n - 3;
+    } else {
+        h->sq_clipped++;
+        h->sq_extra += n - 3;
+    }
     return 1;
 }
 
@@ -1453,6 +1558,26 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         struct gl_texture_image *img = obj ? obj->Image[0][obj->BaseLevel] : NULL;
         int blend = ctx->Color.BlendEnabled & 1;
         int group = blend ? (ctx->Color.BlendDstRGB == GL_ONE ? 2 : 3) : (h->units == 2);
+        if (tgl_cfg.coverage == 3) {
+            DWORD en = h->regs[S2C04], sx = h->regs[S2C84], sy = h->regs[S2C80];
+            int write = !!(en & EN_ZWRITE);
+            int uncertain = write && (ctx->Color.AlphaEnabled || ctx->Polygon.OffsetFill);
+            struct od_alpha alpha = {0};
+            if (group == 3 && (en & EN_ATEST) && !ctx->Color.AlphaEnabled
+                && h->units == 1 && !h->spec && (h->aop0 == A_MOD || h->aop0 == A_SEL1)
+                && v0[3] == v1[3] && v0[3] == v2[3] && img
+                && img->TexFormat == MESA_FORMAT_ARGB4444 && img->_BaseFormat == GL_RGBA
+                && img->Width > 1 && img->Height > 1 && img->RowStride >= img->Width) {
+                alpha.pixels = img->Data;
+                alpha.w = img->Width;
+                alpha.h = img->Height;
+                alpha.stride = img->RowStride;
+            }
+            od_triangle(&od_grid, &od_current, v0, v1, v2, cc,
+                        (sx >> 16) & 0x1fff, sy >> 16, sx & 0xffff, sy & 0x7fff,
+                        (en & EN_ZTEST) ? h->regs[S2C28] >> 29 : 7, write,
+                        group == 1 && write && !uncertain, group == 3, uncertain, &alpha);
+        }
         if (h->corners && !h->spec && FABSF(cc) >= 8192 && blend && !ctx->Color.AlphaEnabled
             && (h->regs[S2C04] & EN_ATEST) && !ctx->Polygon.OffsetFill)
             coverage_corners(FABSF(cc) * 0.5f, corners_estimate(h->corners, v0, v1, v2, cc));
@@ -1470,10 +1595,12 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         h->ac_dropped++;
         return;
     }
-    if (h->sqclip && sq_tri(h, v0, v1, v2))
+    if (h->alpha && !h->spec && FABSF(cc) >= 8192 && sq_tri(h, v0, v1, v2, h->alpha, cc))
+        return;
+    if (h->sqclip && sq_tri(h, v0, v1, v2, NULL, cc))
         return;
     vw = h->vw;
-    p = reserve(h, 1 + 3 * vw);
+    p = h->front ? front_reserve(h, v0, v1, v2) : reserve(h, 1 + 3 * vw);
     if (p == h->sv_p && tgl_list.serial == h->sv_serial && e0 < h->sv_limit
         && e1 < h->sv_limit && e2 < h->sv_limit) {
         DWORD code = 0;
@@ -1491,7 +1618,8 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         if (code) {
             p[0] = (h->cmd & ~CMD_SLOTS) | code;
             put_vertex(p + 1, vert(ctx, nv), vw);
-            tgl_list.p = h->sv_p = p + 1 + vw;
+            h->sv_p = p + 1 + vw;
+            tri_commit(h, h->sv_p);
             h->tris++;
             h->reused++;
             return;
@@ -1520,13 +1648,13 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
             p[3 + vw * i] = *(const DWORD *)&z;
         }
     }
-    tgl_list.p = p + 1 + 3 * vw;
+    tri_commit(h, p + 1 + 3 * vw);
     h->tris++;
     /* Wierzchołki zmienione dla tego trójkąta (kolor płaski, przesunięcie Z) nie nadają się
      * do ponownego użycia. */
     if (tgl_cfg.vreuse && ctx->Light.ShadeModel != GL_FLAT && !ctx->Polygon.OffsetFill) {
         h->sv[0] = e0; h->sv[1] = e1; h->sv[2] = e2;
-        h->sv_p = tgl_list.p;
+        h->sv_p = p + 1 + 3 * vw;
         h->sv_serial = tgl_list.serial;
     } else {
         h->sv_p = NULL;
@@ -1619,6 +1747,7 @@ static void hw_start(GLcontext *ctx)
     hw_install_attrs(h);
     h->sv_p = NULL;                         /* nowy VB: indeksy znaczą co innego */
     h->sv_limit = VB->Count;
+    h->front_first = h->front = tgl_cfg.frontsort && front_ok(h, VB);
 }
 
 static void hw_finish(GLcontext *ctx)
@@ -1758,6 +1887,12 @@ void hwtri_destroy(struct hwtri *h)
     if (!h)
         return;
     tgl_list_take();
+    if (tgl_cfg.frontsort && fq.owner == h) {
+        hwtri_front_flush();
+        fq.owner = NULL;
+        tgl_log("hwtri: frontsort: grup %lu, przesuniętych %lu", fq.groups, fq.moved);
+        fq.groups = fq.moved = 0;
+    }
     if (tgl_list.owner == h)
         tgl_list.owner = NULL;
     tgl_log("hwtri: trójkątów %lu, odrzuconych %lu, linii i punktów przez swrast %lu, przełączeń %lu,"
@@ -1766,6 +1901,9 @@ void hwtri_destroy(struct hwtri *h)
             h->swprims, h->switches, h->clears, h->swclears, h->texblocks, h->reused);
     tgl_log("hwtri: linii %lu, punktów %lu (czworokąty w liście), Clear czworokątem %lu",
             h->lines, h->points, h->qclears);
+    if (tgl_cfg.alphaclip)
+        tgl_log("hwtri: alphaclip: obciętych %lu, pominiętych %lu, dodatkowych %lu",
+                h->alpha_clipped, h->alpha_dropped, h->alpha_extra);
     if (tgl_cfg.alphacut)
         tgl_log("hwtri: alphacut %d: pominiętych trójkątów %lu", tgl_cfg.alphacut, h->ac_dropped);
     if (tgl_cfg.sqclip)
@@ -1810,6 +1948,11 @@ static void update(GLcontext *ctx)
         eval_regs(h);
         eval_viewport(h);
         h->sqclip = sqclip_ok(h);
+        h->light = h->sqclip && tgl_cfg.sqclip == 2 ? hwtex_light_bounds(h->tobj[0]) : NULL;
+        /* EN_ATEST bez testu aplikacji oznacza bezpieczną ścieżkę alphazero. */
+        if (!(h->regs[S2C04] & EN_ATEST) || ctx->Color.AlphaEnabled
+            || ctx->Polygon.OffsetFill || ctx->Light.ShadeModel == GL_FLAT || h->sqclip)
+            h->alpha = NULL;
     } else {
         h->units = 0;
         h->tobj[0] = h->tobj[1] = NULL;
@@ -1965,6 +2108,10 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
     if (w <= 0 || hh <= 0)
         return mask & ~(BUFFER_BITS_COLOR | BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL);
     cbit = 1u << fb->_ColorDrawBufferIndexes[0];
+    if (tgl_cfg.coverage == 3)
+        od_clear(&od_grid, &od_current, x, y, w, hh, !!(mask & cbit),
+                 (mask & BUFFER_BIT_DEPTH) && h->zrb && ctx->Depth.Mask,
+                 (unsigned)(ctx->Depth.Clear * 65535));
     /* Kolor z maską, Z 24 bit i szablon: czworokąt 3D (quad_clear). */
     if ((mask & cbit) && (ctx->Color.ColorMask[0][0] || ctx->Color.ColorMask[0][1]
                           || ctx->Color.ColorMask[0][2])

@@ -53,6 +53,8 @@ struct ttex {
     DWORD frame;
     DWORD black;                    /* bity poziomów (od first) z czarnym brzegiem (RGB = 0) */
     struct corners corners;
+    struct alpha_bounds alpha, light;
+    struct hwtex_info layout;
     DWORD pal_gen;                  /* zmiany palety obiektu (UpdateTexturePalette) */
     DWORD pal_key;                  /* paleta, z której jest zawartość karty (0: brak) */
     gl_format ci_fmt;               /* format w karcie dla tekstury z paletą */
@@ -413,6 +415,20 @@ static void tex_load(struct ttex *t, int i)
     BYTE *dst = t->lev[i].mem;
     LONG pitch = t->lev[i].pitch;
 
+    if (!i && tgl_cfg.sqclip == 2) {
+        unsigned rgb = img->TexFormat == MESA_FORMAT_RGB565 ? 0xffff :
+                       img->TexFormat == MESA_FORMAT_ARGB4444 ? 0x0fff :
+                       img->TexFormat == MESA_FORMAT_ARGB1555 ? 0x7fff : 0;
+        t->light.side = 0;
+        if (rgb && img->Width == img->Height && img->Width >= 8 && img->Width <= 64)
+            tex_bounds_scan(&t->light, img->Width, img->RowStride, (const GLushort *)src, rgb);
+    }
+    if (!i && tgl_cfg.alphaclip) {
+        t->alpha.side = 0;
+        if (img->TexFormat == MESA_FORMAT_ARGB4444 && img->_BaseFormat == GL_RGBA
+            && img->Width == img->Height && img->Width >= 8 && img->Width <= 256)
+            alpha_scan(&t->alpha, img->Width, img->RowStride, (const GLushort *)src);
+    }
     if (i == 0 && tgl_cfg.coverage == 2) {
         t->corners.side = 0;
         if (img->TexFormat == MESA_FORMAT_ARGB4444 && img->_BaseFormat == GL_RGBA
@@ -431,8 +447,17 @@ static void tex_load(struct ttex *t, int i)
 
 /* ------------------------------------------------------------- zewnętrzne */
 
-int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
-                   struct gl_texture_object *keep, struct hwtex_info *info)
+static void tex_layout(struct ttex *t)
+{
+    int i;
+    t->layout.code = t->code;
+    t->layout.nlev = t->nlev;
+    for (i = 0; i < t->nlev; i++)
+        tex_set_level(&t->layout, i, t->lev[i].off, t->lev[i].pitch, t->w[i], t->h[i]);
+}
+
+const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
+                                        struct gl_texture_object *keep)
 {
     struct ttex *t = T_(obj);
     struct gl_texture_image *img;
@@ -522,6 +547,10 @@ int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
             return 0;
         }
         t->dirty = ~0u;
+        tex_layout(t);
+    } else if (t->lost_gen != tgl_surf_lost_gen) {
+        /* DirectDraw mógł zmienić adresy i odstępy wierszy. */
+        tex_layout(t);
     }
     t->lost_gen = tgl_surf_lost_gen;
     mask = (n >= 32 ? ~0u : (1u << n) - 1) << first;
@@ -546,19 +575,7 @@ int hwtex_validate(GLcontext *ctx, struct gl_texture_object *obj,
     t->frame = tx.frame;
     lru_front(t);
 
-    info->code = t->code;
-    info->nlev = n;
-    for (i = 0; i < n; i++) {
-        info->off[i] = t->lev[i].off;
-        info->pitch[i] = (DWORD)t->lev[i].pitch;
-        info->w[i] = t->w[i];
-        info->h[i] = t->h[i];
-    }
-    for (info->lw = 0; (1u << info->lw) < t->w[0]; info->lw++)
-        ;
-    for (info->lh = 0; (1u << info->lh) < t->h[0]; info->lh++)
-        ;
-    return 1;
+    return &t->layout;
 }
 
 int hwtex_black_edges(struct gl_texture_object *obj)
@@ -573,6 +590,22 @@ int hwtex_black_edges(struct gl_texture_object *obj)
     else
         need = t->nlev >= 32 ? ~0u : (1u << t->nlev) - 1;
     return (t->black & need) == need;
+}
+
+/* Po sprawdzeniu czarnych brzegów i CLAMP w sqclip_ok. */
+const struct alpha_bounds *hwtex_light_bounds(struct gl_texture_object *obj)
+{
+    const struct alpha_bounds *a = &T_(obj)->light;
+    return a->side && (obj->MinFilter == GL_LINEAR || obj->MinFilter == GL_NEAREST) ? a : NULL;
+}
+
+const struct alpha_bounds *hwtex_alpha_bounds(struct gl_texture_object *obj)
+{
+    const struct alpha_bounds *a = &T_(obj)->alpha;
+    if (!a->side || obj->Image[0][obj->BaseLevel]->TexFormat != MESA_FORMAT_ARGB4444
+        || (a->border && (obj->WrapS == GL_REPEAT || obj->WrapT == GL_REPEAT)))
+        return NULL;
+    return a;
 }
 
 const struct corners *hwtex_corners(struct gl_texture_object *obj)
