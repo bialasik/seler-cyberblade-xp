@@ -42,6 +42,9 @@ DWORD new_groups(void);
 #define NEW_STATUS 0x08u        /* status= GetBltStatus, GetFlipStatus */
 #define NEW_QUEUE  0x10u        /* queue=  kolejka zapisów w pamięci karty dla Blt */
 #define NEW_E1     0x20u        /* e1=     eksperyment E1: kontekst D3D w oknie bez opróżniania
-                                   (docs/06); jedyna grupa domyślnie wyłączona */
+                                   (docs/06); domyślnie wyłączona */
+#define NEW_NOVSYNC 0x40u       /* novsync= każdy Flip bez czekania na odświeżenie (dodaje
+                                   DDFLIP_NOVSYNC, także gdy Flip robi oryginał przy D3D);
+                                   wymaga flip=1, domyślnie wyłączona */
 
 #endif

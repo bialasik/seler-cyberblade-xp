@@ -244,3 +244,22 @@ Zapis list oryginału, koszt pakietów (`LISTTEST`) i warianty `D3DBENCH`, wynik
 | Zależność od wnętrza oryginału w N1 i N2 | kontrola wersji, przejście do `measure` przy niezgodności; N3 ją usuwa |
 | Bufory AGP oryginału w N2 | używamy ich tylko przy pustym pierścieniu oryginału; przed oddaniem silnika czekamy na nasze listy |
 | Sprzętowe obejścia (blity 1×1, kolejność 2D i 3D) | zachowujemy je, dopóki test na Tecrze nie pokaże, że są zbędne |
+
+## Vsync wyłączony na stałe (`[new] novsync`, 19.12.2026)
+
+Użytkownik nie chce vsync. Wcześniej o vsync w pełnym ekranie decydowała aplikacja flagą
+`DDFLIP_NOVSYNC` przy każdym Flipie; oryginał i nasz Flip ją honorują (bit 2 CR51), ustawienia
+wymuszającego w sterowniku nie ma. Opcja `[new] novsync=1` (wymaga `flip=1`, domyślnie 0) dopisuje
+`DDFLIP_NOVSYNC` do każdego Flipa na wejściu naszego callbacku, także gdy przy kontekście D3D
+Flip robi oryginał. Na Tecrze włączona. `FLIPTEST` (testy 1–3): Flip, o który program prosi
+z vsync, 21 µs zamiast ok. 16,4 ms; klatka 2D z vsync 1,5 ms zamiast 16,4 ms (pewne). Koszt:
+rozdarcie obrazu; gry odmierzające tempo klatkami mogłyby chodzić za szybko.
+
+**3DMark 2000 Pro** (build 340, `C:\Program Files\MadOnion.com\3DMark2000`), domyślny zestaw:
+1024×768, kolor i tekstury 16 bit, potrójny bufor, Z 16 bit, wierzchołki na CPU (optymalizacje
+Pentium III), tryb `new` przed `novsync`: **1668 punktów** (`work/results/3dm/new1.txt`, treść okien
+wyniku zapisana przez `LOGWAIT -win successfully -dump … -close`). Zdarzenia CALL
+(`tools/tecra/flipflags.py`) pokazały, że 3DMark sam woła Flip z `DDFLIP_NOVSYNC` (1612 z 1615
+Flipów w ok. 100 s), więc vsync nie ograniczał wyniku. Wersja darmowa nie ma `/batchrun`; Pro ma
+(plik `.brs` z kreatora), jeszcze nieużyte.
+

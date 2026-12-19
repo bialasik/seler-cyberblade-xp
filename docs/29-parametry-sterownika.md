@@ -76,6 +76,7 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 | `[hal] mode` | `orig` | `orig`: tylko oryginał; `measure`: liczniki i zdarzenia; `new`: nasze callbacki (docs/06). ICD rysuje układem tylko w `new` | bez zmian |
 | `[hal] capture=KB` | 0 | Zapis list komend oryginału do pamięci współdzielonej (CAPDUMP) | bez zmian |
 | `[new] blt`, `lock`, `flip`, `status`, `queue` | 1 | Grupy podmian N1 (Blt, Lock, Flip, statusy, kolejka zapisów 0x2F00) | bez zmian |
+| `[new] novsync` | 0 (na Tecrze 1) | Każdy Flip bez czekania na odświeżenie (dodaje `DDFLIP_NOVSYNC`, także dla Flipa oryginału przy D3D); wymaga `flip=1` | możliwe rozdarcie obrazu (tearing) |
 | `[new] e1` | 0 | D3D w oknie bez opróżniania potoku (eksperyment E1) | bez zmian w testach; niesprawdzone przełączanie na DOS |
 
 ## 5. Domyślna konfiguracja w skrócie

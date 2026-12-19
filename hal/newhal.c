@@ -769,6 +769,10 @@ static DWORD impl_flip(void *data, CB1 orig)
     LPDDRAWI_DDRAWSURFACE_LCL cur = f->lpSurfCurr, tgt = f->lpSurfTarg;
     DWORD g, old_off, new_off, start, pan, size;
 
+    /* novsync=1: bez vsync niezależnie od aplikacji (przed przekazaniem do oryginału, który
+     * przy D3D robi Flip sam i też honoruje tę flagę). */
+    if (g_groups & NEW_NOVSYNC)
+        f->dwFlags |= DDFLIP_NOVSYNC;
     if (g_contexts || !cur || !tgt || special(cur) || special(tgt) || (f->dwFlags & ~FLIP_OK_FLAGS)
         || (*(volatile DWORD *)(g_G + G_FLAGS62) & 0xC))
         return call_orig(orig, data);       /* nakładki, przeplot, stereo, inna ścieżka ekranu */
@@ -916,6 +920,8 @@ static DWORD read_groups(void)
             g |= k[i].bit;
     if (GetPrivateProfileIntA("new", "e1", 0, MODE_FILE))
         g |= NEW_E1;
+    if (GetPrivateProfileIntA("new", "novsync", 0, MODE_FILE))
+        g |= NEW_NOVSYNC;
     return g;
 }
 
