@@ -192,6 +192,12 @@ struct hwtri {
     double asc_saved;               /* pole obrysu trójkąta poza zawężonymi nożyczkami */
     int zcand;                      /* zskip: test LESS/LEQUAL bez zapisu, można go pominąć */
     int zskipping;                  /* zskip=2: w regs test Z zdjęty dla udowodnionego trójkąta */
+    int bgsky;                      /* bgdefer: stan tła (LEQUAL z zapisem Z16, bez mieszania) */
+    int bgsafe;                     /* bgdefer: 1 = nieprzezroczysty zapis Z (LESS/LEQUAL),
+                                     * 2 = EQUAL; 0 = kończy odroczenie */
+    int bgnew;                      /* następne zebrane tło zaczyna się pełnym stanem */
+    GLuint bsv[3];                  /* bgdefer: jak sv, dla słów tła w RAM */
+    DWORD *bsv_p;
     int unfilled;                   /* glPolygonMode inny niż GL_FILL */
     int hwlines, hwpoints;          /* linie i punkty jako czworokąty w liście */
     DWORD lines, points, qclears;
@@ -1487,6 +1493,231 @@ static inline void put_vertex(DWORD *dst, const GLfloat *v, int words)
     }
 }
 
+
+/* ------------------------------------------------------------- bgdefer (W3.1, docs/27) */
+
+/*
+ * Tło Z=1 (niebo) po pełnym Clear Z16 do 0xFFFF. Zamiast rysować je od razu, zbieramy jego
+ * słowa w RAM (ten sam stan, LEQUAL z zapisem Z, te same pasy wierzchołków) i wysyłamy
+ * później: rysuje się wtedy tylko tam, gdzie nic go nie zakryło.
+ * Dopóki odroczenie trwa, utrzymujemy dla każdego piksela: Z = 0xFFFF wtedy i tylko
+ * wtedy, gdy nic po Clear nie zmieniło koloru. Dopuszczamy w międzyczasie tylko:
+ *  - nieprzezroczyste trójkąty z LESS/LEQUAL i zapisem Z, bez mieszania, z pełną maską
+ *    koloru (kolor zastąpiony bez zależności od tła, Z < 0xFFFF);
+ *  - trójkąty z EQUAL (nie trafią w piksel z 0xFFFF);
+ * oba z Z wierzchołków i zapasem z błędu interpolacji (zb_slack) poniżej 0xFFFF. Wszystko
+ * inne (mieszanie z LEQUAL, Clear Z, swrast, kopia, Finish, zmiana tekstur) najpierw
+ * wysyła tło. Tło z LEQUAL rysuje się dokładnie tam, gdzie Z nadal 0xFFFF. Kolor może się
+ * różnić o 1-2 poziomy przy krawędziach zasłon (układ liczy teksturę inaczej obok pikseli
+ * odrzuconych testem Z; to samo daje sama zmiana kolejności w programie, GLBENCH n 255/256).
+ */
+#define BG_WORDS 32768
+#define BG_HDR   256
+enum { BG_STATE, BG_ZMAX, BG_TARGET, BG_NR };
+static const char *const bg_reason[BG_NR] = { "stan", "Z blisko 1", "cel" };
+static struct {
+    int open;                       /* od pełnego Clear Z16 do 0xFFFF */
+    int flushing;
+    struct hwtri *owner;
+    struct gl_renderbuffer *crb, *zrb;
+    unsigned gen;                   /* tgl_surf_lost_gen przy Clear */
+    unsigned used, nhdr;
+    struct gl_texture_object *tex[BG_HDR][2];
+    DWORD words[BG_WORDS];
+    DWORD opens, held, sent, dropped, flushes, closes[BG_NR], steep;
+    double area;
+} bgq;
+
+void hwtri_bg_flush(int close)
+{
+    if (bgq.flushing)
+        return;
+    if (bgq.used) {
+        unsigned i, n = bgq.used;
+        bgq.flushing = 1;
+        int room = -1;
+        if (bgq.gen != tgl_surf_lost_gen || !tgl_list.ok
+            || (room = tgl_list_room_big(n)) != TGL_HW_OK || !tgl_list.ok
+            || (DWORD)(tgl_list.end - tgl_list.p) < n) {
+            if (bgq.dropped++ < 4)
+                tgl_log("hwtri: bgdefer: tło utracone (pokolenie %lu/%lu, lista %d, miejsce %d,"
+                        " wolne %ld, słów %u)", (DWORD)bgq.gen, (DWORD)tgl_surf_lost_gen,
+                        tgl_list.ok, room, (long)(tgl_list.end - tgl_list.p), n);
+        } else {
+            memcpy(tgl_list.p, bgq.words, n * sizeof(DWORD));
+            tgl_list.p += n;
+            tgl_list.owner = NULL;          /* następne rysowanie wyśle pełny stan */
+            for (i = 0; i < bgq.nhdr; i++) {
+                if (bgq.tex[i][0])
+                    hwtex_used(bgq.tex[i][0]);
+                if (bgq.tex[i][1])
+                    hwtex_used(bgq.tex[i][1]);
+            }
+            bgq.sent += n;
+            bgq.flushes++;
+        }
+        bgq.used = bgq.nhdr = 0;
+        if (bgq.owner) {
+            bgq.owner->bgnew = 1;
+            bgq.owner->sv_p = NULL;
+            bgq.owner->bsv_p = NULL;
+        }
+        bgq.flushing = 0;
+    }
+    if (close)
+        bgq.open = 0;
+}
+
+static void bg_close(int reason)
+{
+    if (bgq.open)
+        bgq.closes[reason]++;
+    hwtri_bg_flush(1);
+}
+
+/* Trójkąt tła: słowa do RAM. Pierwszy po zmianie stanu zaczyna się pełnym stanem. Zapis Z
+ * zostaje: tło przechodzi tylko tam, gdzie Z nadal 0xFFFF, i zapisuje tam to samo co
+ * w oryginale, więc bufor Z po klatce się nie zmienia. */
+static void bg_hold(struct hwtri *h, GLuint e0, GLuint e1, GLuint e2, const GLfloat *v0,
+                    const GLfloat *v1, const GLfloat *v2, GLfloat cc)
+{
+    DWORD need = 2 * (NSTATE + h->ntb) + 2 + 3 * h->vw, *p;
+    int vw = h->vw;
+
+    if (bgq.used + need > BG_WORDS || (h->bgnew && bgq.nhdr == BG_HDR))
+        hwtri_bg_flush(0);
+    p = bgq.words + bgq.used;
+    if (h->bgnew) {
+        int fresh = tgl_list.fresh;
+        DWORD *s = p;
+        tgl_list.owner = NULL;              /* pełny stan, jak w front_reserve */
+        p = emit_state(h, p);
+        tgl_list.owner = NULL;
+        tgl_list.fresh = fresh;
+        bgq.tex[bgq.nhdr][0] = h->tobj[0];
+        bgq.tex[bgq.nhdr][1] = h->tobj[0] ? h->tobj[1] : NULL;
+        bgq.nhdr++;
+        h->bgnew = 0;
+        h->bsv_p = NULL;
+    }
+    /* Te same pasy i wachlarze co w zwykłej drodze (hw_tri): układ zaokrągla inaczej przy
+     * innej kolejności wierzchołków, a obraz ma być ten sam (W3.1, pełne zrzuty). */
+    if (p == h->bsv_p && e0 < h->sv_limit && e1 < h->sv_limit && e2 < h->sv_limit) {
+        DWORD code = 0;
+        GLuint nv = 0;
+        if (e0 == h->bsv[2] && e1 == h->bsv[1]) {
+            code = CMD_STRIP; nv = e2;
+            h->bsv[0] = h->bsv[2]; h->bsv[2] = e2;
+        } else if (e0 == h->bsv[0] && e1 == h->bsv[2]) {
+            code = CMD_FAN; nv = e2;
+            h->bsv[1] = h->bsv[2]; h->bsv[2] = e2;
+        } else if (e0 == h->bsv[1] && e2 == h->bsv[2]) {
+            code = CMD_QUAD2; nv = e1;
+            h->bsv[0] = h->bsv[1]; h->bsv[1] = e1;
+        }
+        if (code) {
+            p[0] = (h->cmd & ~CMD_SLOTS) | code;
+            put_vertex(p + 1, vert(h->ctx, nv), vw);
+            h->bsv_p = p + 1 + vw;
+            bgq.used = (unsigned)(h->bsv_p - bgq.words);
+            h->sv_p = NULL;
+            h->tris++;
+            h->reused++;
+            bgq.held++;
+            bgq.area += FABSF(cc) * 0.5f;
+            return;
+        }
+    }
+    p[0] = h->cmd;
+    put_vertex(p + 1, v0, vw);
+    put_vertex(p + 1 + vw, v1, vw);
+    put_vertex(p + 1 + 2 * vw, v2, vw);
+    if (h->ctx->Light.ShadeModel == GL_FLAT)
+        p[5] = p[5 + vw] = ((const DWORD *)v2)[4];
+    bgq.used = (unsigned)(p + 1 + 3 * vw - bgq.words);
+    if (tgl_cfg.vreuse && h->ctx->Light.ShadeModel != GL_FLAT) {
+        h->bsv[0] = e0; h->bsv[1] = e1; h->bsv[2] = e2;
+        h->bsv_p = bgq.words + bgq.used;
+    } else
+        h->bsv_p = NULL;
+    h->sv_p = NULL;
+    h->tris++;
+    bgq.held++;
+    bgq.area += FABSF(cc) * 0.5f;
+}
+
+/* 1: trójkąt zebrany jako tło. 0: rysować zwykłą drogą (wcześniej, gdy trzeba, wysłane tło). */
+static int bg_tri(struct hwtri *h, GLuint e0, GLuint e1, GLuint e2, const GLfloat *v0,
+                  const GLfloat *v1, const GLfloat *v2, GLfloat cc)
+{
+    GLfloat A, B, g16, zmax;
+    int slack;
+
+    if (bgq.owner != h || bgq.crb != h->crb || bgq.zrb != h->zrb) {
+        bg_close(BG_TARGET);
+        return 0;
+    }
+    if (bgq.open && h->bgsky && v0[2] == 1.0f && v1[2] == 1.0f && v2[2] == 1.0f) {
+        bg_hold(h, e0, e1, e2, v0, v1, v2, cc);
+        return 1;
+    }
+    if (!h->bgsafe) {
+        bg_close(BG_STATE);
+        return 0;
+    }
+    /* Zapas ponad największe Z wierzchołków. Zwykły trójkąt: błąd interpolacji z GLBENCH q
+     * (zb_slack). Zdegenerowany (pole < 0,5 px) i stromy: GLBENCH d, ok. 25 tys. trójkątów
+     * z rozstępem Z do 0,41, wynik układu najwyżej 1 jednostkę Z16 ponad wierzchołkami. */
+    if (!zb_plane(v0, v1, v2, &A, &B, &g16) || g16 >= ZB_GWRITE) {
+        bgq.steep++;
+        slack = ZB_MARGIN + 1;
+    } else
+        slack = zb_slack(g16);
+    zmax = MAX2(MAX2(v0[2], v1[2]), v2[2]);
+    if (!(zmax * 65535.0f + (GLfloat)slack < 65535.0f)) {
+        bg_close(BG_ZMAX);
+        return 0;
+    }
+    return 0;
+}
+
+static void bg_eval(struct hwtri *h)
+{
+    GLcontext *ctx = h->ctx;
+    DWORD en = h->regs[S2C04];
+    int base = tgl_cfg.bgdefer && h->zfmt == 0 && h->zrb && !h->unfilled
+               && !(h->regs[S2C00] & C00_STENCIL) && !ctx->Polygon.OffsetFill
+               && (en & EN_ZTEST);
+    int opaque = base && (en & EN_ZWRITE) && !(en & EN_BLEND)
+                 && h->regs[S2C94] == 0xffffffffu
+                 && (ctx->Depth.Func == GL_LESS || ctx->Depth.Func == GL_LEQUAL);
+    h->bgsafe = opaque ? 1 : base && ctx->Depth.Func == GL_EQUAL ? 2 : 0;
+    h->bgsky = opaque && ctx->Depth.Func == GL_LEQUAL && !(en & EN_ATEST);
+    h->bgnew = 1;
+}
+
+/* Po Clear: odroczenie od nowa, gdy Z16 całego bufora wypełnione 0xFFFF przez układ. */
+static void bg_open(struct hwtri *h)
+{
+    bgq.open = 1;
+    bgq.owner = h;
+    bgq.crb = h->crb;
+    bgq.zrb = h->zrb;
+    bgq.gen = tgl_surf_lost_gen;
+    bgq.opens++;
+    h->bgnew = 1;
+}
+
+static void bg_log(void)
+{
+    tgl_log("hwtri: bgdefer: otwarć %lu, trójkątów tła %lu (%lu tys. px), słów %lu w %lu"
+            " wysłaniach, utraconych %lu, zamknięć: %s %lu, %s %lu, %s %lu; po drodze trójkątów"
+            " zdegenerowanych lub stromych %lu",
+            bgq.opens, bgq.held, (DWORD)(bgq.area / 1000), bgq.sent, bgq.flushes, bgq.dropped,
+            bg_reason[0], bgq.closes[0], bg_reason[1], bgq.closes[1], bg_reason[2],
+            bgq.closes[2], bgq.steep);
+}
+
 /* ------------------------------------------------------------- linie, punkty, tryby wielokątów */
 
 /* Czworokąt (a, b, c, d): trójkąt (a, b, c) i (a, c, d) z jednym nowym wierzchołkiem. */
@@ -1495,6 +1726,7 @@ static void emit_quad(struct hwtri *h, GLfloat q[4][10])
     int vw = h->vw;
     DWORD *p;
 
+    bg_close(BG_STATE);
     asc_restore(h);
     if (tgl_cfg.zskip && h->zrb) {
         zs_restore(h);
@@ -1917,6 +2149,8 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         h->ac_dropped++;
         return;
     }
+    if ((bgq.open || bgq.used) && bg_tri(h, e0, e1, e2, v0, v1, v2, cc))
+        return;
     if (h->alpha && !h->spec && FABSF(cc) >= 8192) {
         if (tgl_cfg.alphaclip == 2) {
             if (asc_tri(h, v0, v1, v2, cc) < 0)
@@ -2073,6 +2307,7 @@ static void hw_start(GLcontext *ctx)
     VB->AttribPtr[VERT_ATTRIB_POS] = VB->NdcPtr;
     hw_install_attrs(h);
     h->sv_p = NULL;                         /* nowy VB: indeksy znaczą co innego */
+    h->bsv_p = NULL;
     h->sv_limit = VB->Count;
     h->front_first = h->front = tgl_cfg.frontsort && front_ok(h, VB);
 }
@@ -2216,6 +2451,12 @@ void hwtri_destroy(struct hwtri *h)
     if (!h)
         return;
     tgl_list_take();
+    if (bgq.owner == h) {
+        hwtri_bg_flush(1);
+        bgq.owner = NULL;
+        if (tgl_cfg.bgdefer)
+            bg_log();
+    }
     if (tgl_cfg.frontsort && fq.owner == h) {
         hwtri_front_flush();
         fq.owner = NULL;
@@ -2288,6 +2529,7 @@ static void update(GLcontext *ctx)
                    && (ctx->Depth.Func == GL_LESS || ctx->Depth.Func == GL_LEQUAL)
                    && !(h->regs[S2C00] & C00_STENCIL) && !ctx->Polygon.OffsetFill;
         h->sqclip = sqclip_ok(h);
+        bg_eval(h);
         h->light = h->sqclip && tgl_cfg.sqclip == 2 ? hwtex_light_bounds(h->tobj[0]) : NULL;
         /* EN_ATEST bez testu aplikacji oznacza bezpieczną ścieżkę alphazero. */
         if (!(h->regs[S2C04] & EN_ATEST) || ctx->Color.AlphaEnabled
@@ -2297,6 +2539,7 @@ static void update(GLcontext *ctx)
         h->units = 0;
         h->tobj[0] = h->tobj[1] = NULL;
         h->ntb = 0;
+        h->bgsafe = h->bgsky = 0;
     }
     h->dirty = 1;
     if (r != h->reasons && h->logs < 40) {
@@ -2435,13 +2678,16 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
 {
     struct hwtri *h = H_(ctx);
     struct gl_framebuffer *fb = ctx->DrawBuffer;
-    int x, y, w, hh, did = 0, flushed = 0, qc = 0, qd = 0, qs = 0;
+    int x, y, w, hh, did = 0, flushed = 0, qc = 0, qd = 0, qs = 0, zfull = 0;
     GLbitfield cbit;
 
     tgl_list_take();
     if (!h || (h->reasons & F_BUFMASK))
         return mask;
     tgl_prof_mark();
+    /* Odroczone tło przed Clear. Clear koloru albo szablonu odroczenia nie kończy:
+     * piksele z Z = 0xFFFF nadal mają kolor sprzed tła. Clear Z zaczyna je od nowa. */
+    hwtri_bg_flush(!!(mask & BUFFER_BIT_DEPTH));
     x = fb->_Xmin;
     w = fb->_Xmax - fb->_Xmin;
     hh = fb->_Ymax - fb->_Ymin;
@@ -2491,9 +2737,12 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
             mask &= ~cbit;
     }
     if ((mask & BUFFER_BIT_DEPTH) && h->zrb && h->zfmt == 0 && ctx->Depth.Mask) {
+        DWORD zv = (DWORD)(ctx->Depth.Clear * fb->_DepthMaxF);
         did++;
-        if (hw_fill(h->zrb, x, y, w, hh, (DWORD)(ctx->Depth.Clear * fb->_DepthMaxF), &flushed))
+        if (hw_fill(h->zrb, x, y, w, hh, zv, &flushed)) {
             mask &= ~BUFFER_BIT_DEPTH;
+            zfull = zv == 0xFFFFu && !x && !y && (GLuint)w == h->W && (GLuint)hh == h->H;
+        }
     }
     if (did)
         h->clears++;
@@ -2501,6 +2750,8 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
         tgl_list_after_clear();
     if (mask & (BUFFER_BITS_COLOR | BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL))
         h->swclears++;
+    else if (tgl_cfg.bgdefer && zfull && h->crb)
+        bg_open(h);                         /* po tgl_list_after_clear, które kończy odroczenie */
     return mask;
 }
 

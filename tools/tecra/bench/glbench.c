@@ -45,6 +45,18 @@
  *       i przezroczystymi narożnikami, CLAMP_TO_EDGE, SRC_ALPHA/ONE_MINUS_SRC_ALPHA, na tle
  *       z teksturą, w perspektywie. Zrzuty GLB240 (bez mipmap), 241 (mipmapy, pochylone),
  *       242 (bez mipmap, pochylone), potem czas klatki z 60 sprite'ami
+ *   n   zamiast testów: tło Z=1 (W3.1, bgdefer): Clear, niebo z glDepthRange(1,1) z dwiema
+ *       teksturami, nieprzezroczysty świat z zapisem Z, drugie przejście EQUAL z mieszaniem,
+ *       sprite'y z mieszaniem. Zrzuty GLB250 (niebo na początku), 251 (niebo w dwóch częściach,
+ *       druga po świecie, mały skrawek nieba po sprite'ach), 252 (płaskie cieniowanie, test
+ *       alfa w świecie, osobny Clear koloru po Clear Z), 253/254 (samo niebo w perspektywie
+ *       z zapisem Z i bez), 255/256 (niebo przed i po ścianie z innymi teksturami), potem
+ *       czas klatki 250
+ *   d   zamiast testów: Z zdegenerowanych trójkątów (W3.1): 2000×mnożnik trójkątów o polu
+ *       poniżej 0,5 px (dwa wierzchołki wspólne, prawie współliniowe, mikroskopijne) i cienkich
+ *       (pole 0,5–4 px), Z wierzchołków 0,95–0,9999 z rozstępem do 1e-4 (co czwarty do 3e-3),
+ *       każdy sam po Clear Z do 0, ALWAYS z zapisem; odczyt Z16 obrysu: piksele zapisane,
+ *       największe przekroczenie Z wierzchołków w górę i w dół, zapisy 0xFFFF
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -122,7 +134,7 @@ static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
 static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill, g_mip, g_mipbias;
-static int g_dlight, g_feat, g_comb, g_gate, g_zacc, g_spr;
+static int g_dlight, g_feat, g_comb, g_gate, g_zacc, g_spr, g_sky, g_degen;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
@@ -2094,6 +2106,333 @@ static int run_sprites(DWORD mult)
     return glGetError() ? -1 : 0;
 }
 
+
+/* ---------- n: tło Z=1 (W3.1) ---------- */
+
+static void sky_quad(float x0, float y0, float x1, float y1, float z, float rep)
+{
+    glBegin(GL_QUADS);
+    if (p_mtc) {
+        p_mtc(0x84C0, 0, 0); p_mtc(0x84C1, 0, 0); glVertex3f(x0, y0, z);
+        p_mtc(0x84C0, rep, 0); p_mtc(0x84C1, 1, 0); glVertex3f(x1, y0, z);
+        p_mtc(0x84C0, rep, rep); p_mtc(0x84C1, 1, 1); glVertex3f(x1, y1, z);
+        p_mtc(0x84C0, 0, rep); p_mtc(0x84C1, 0, 1); glVertex3f(x0, y1, z);
+    } else {
+        glTexCoord2f(0, 0); glVertex3f(x0, y0, z);
+        glTexCoord2f(rep, 0); glVertex3f(x1, y0, z);
+        glTexCoord2f(rep, rep); glVertex3f(x1, y1, z);
+        glTexCoord2f(0, rep); glVertex3f(x0, y1, z);
+    }
+    glEnd();
+}
+
+static void sky_units(int two)
+{
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_tex);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    if (p_active) {
+        p_active(0x84C1);
+        if (two) {
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, g_lm);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        } else
+            glDisable(GL_TEXTURE_2D);
+        p_active(0x84C0);
+    }
+}
+
+/* Niebo: siatka 4×3 czworokątów na cały ekran albo jego część (rząd od y0 do y1). */
+static void sky_part(int y0, int y1)
+{
+    int i, j;
+    glDepthRange(1, 1);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    sky_units(1);
+    glColor4f(0.8f, 0.9f, 1.0f, 1);
+    for (j = y0; j < y1; j++)
+        for (i = 0; i < 4; i++)
+            sky_quad(i * g_w / 4.0f, j * g_h / 3.0f, (i + 1) * g_w / 4.0f, (j + 1) * g_h / 3.0f,
+                     0.5f, 2);
+    glDepthRange(0, 1);
+}
+
+/* Świat: nachodzące prostokąty na różnych głębokościach, część pochylona w Z. */
+static void sky_world(int first, int n, int flat)
+{
+    int i;
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    sky_units(1);
+    if (flat)
+        glShadeModel(GL_FLAT);
+    for (i = first; i < first + n; i++) {
+        float x = (float)((i * 97) % (g_w - 200)), y = (float)((i * 61) % (g_h - 150));
+        float z = -0.9f + 0.15f * (float)(i % 11);
+        float w = 140.0f + (float)((i * 37) % 160), h = 90.0f + (float)((i * 23) % 120);
+        glBegin(GL_QUADS);
+        glColor3ub((BYTE)(80 + i * 13), (BYTE)(255 - i * 9), (BYTE)(120 + i * 5));
+        if (p_mtc) { p_mtc(0x84C0, 0, 0); p_mtc(0x84C1, 0, 0); }
+        glVertex3f(x, y, z);
+        glColor3ub(255, (BYTE)(i * 20), 90);
+        if (p_mtc) { p_mtc(0x84C0, 3, 0); p_mtc(0x84C1, 1, 0); }
+        glVertex3f(x + w, y, z + 0.05f * (float)(i % 3));
+        if (p_mtc) { p_mtc(0x84C0, 3, 2); p_mtc(0x84C1, 1, 1); }
+        glVertex3f(x + w, y + h, z + 0.08f * (float)(i % 4));
+        glColor3ub(40, 90, (BYTE)(200 - i * 3));
+        if (p_mtc) { p_mtc(0x84C0, 0, 2); p_mtc(0x84C1, 0, 1); }
+        glVertex3f(x, y + h, z);
+        glEnd();
+    }
+    glShadeModel(GL_SMOOTH);
+}
+
+/* Drugie przejście na te same prostokąty: EQUAL bez zapisu, mieszanie DST_COLOR, ZERO. */
+static void sky_equal(int first, int n)
+{
+    int i;
+    glDepthFunc(GL_EQUAL);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_DST_COLOR, GL_ZERO);
+    sky_units(0);
+    glColor4f(1, 0.8f, 0.6f, 1);
+    for (i = first; i < first + n; i++) {
+        float x = (float)((i * 97) % (g_w - 200)), y = (float)((i * 61) % (g_h - 150));
+        float z = -0.9f + 0.15f * (float)(i % 11);
+        float w = 140.0f + (float)((i * 37) % 160), h = 90.0f + (float)((i * 23) % 120);
+        glBegin(GL_QUADS);
+        glTexCoord2f(0, 0); glVertex3f(x, y, z);
+        glTexCoord2f(1, 0); glVertex3f(x + w, y, z + 0.05f * (float)(i % 3));
+        glTexCoord2f(1, 1); glVertex3f(x + w, y + h, z + 0.08f * (float)(i % 4));
+        glTexCoord2f(0, 1); glVertex3f(x, y + h, z);
+        glEnd();
+    }
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+}
+
+/* Sprite'y z mieszaniem, LEQUAL bez zapisu: kończą odroczenie tła. */
+static void sky_sprites(void)
+{
+    int i;
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    sky_units(0);
+    glBindTexture(GL_TEXTURE_2D, g_rgba);
+    for (i = 0; i < 6; i++) {
+        float x = 40.0f + (float)i * 95.0f, y = 60.0f + (float)((i * 71) % 300);
+        glColor4f(1, 1, 1, 0.7f);
+        glBegin(GL_QUADS);
+        glTexCoord2f(0, 0); glVertex3f(x, y, -0.95f);
+        glTexCoord2f(1, 0); glVertex3f(x + 120, y, -0.95f);
+        glTexCoord2f(1, 1); glVertex3f(x + 120, y + 120, -0.95f);
+        glTexCoord2f(0, 1); glVertex3f(x, y + 120, -0.95f);
+        glEnd();
+    }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+}
+
+static void sky_scene(int variant)
+{
+    glClearColor(0.3f, 0.1f, 0.1f, 1);
+    if (variant == 2) {
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glClear(GL_COLOR_BUFFER_BIT);
+    } else
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_ALPHA_TEST);
+    if (variant == 1) {
+        sky_part(0, 2);
+        sky_world(0, 8, 0);
+        sky_part(2, 3);
+        sky_world(8, 8, 0);
+        sky_equal(0, 16);
+        sky_sprites();
+        glDepthRange(1, 1);
+        sky_units(1);
+        glColor4f(1, 1, 1, 1);
+        sky_quad(500, 20, 620, 140, 0.5f, 1);
+        glDepthRange(0, 1);
+    } else {
+        sky_part(0, 3);
+        if (variant == 2) {
+            glEnable(GL_ALPHA_TEST);
+            glAlphaFunc(GL_GREATER, 0.5f);
+        }
+        sky_world(0, 16, variant == 2);
+        glDisable(GL_ALPHA_TEST);
+        sky_equal(0, 16);
+        sky_sprites();
+    }
+    if (p_active) {
+        p_active(0x84C1);
+        glDisable(GL_TEXTURE_2D);
+        p_active(0x84C0);
+    }
+    glDisable(GL_TEXTURE_2D);
+}
+
+static int run_sky(DWORD mult)
+{
+    unsigned long long t0;
+    DWORD f, frames = 30 * mult, tu;
+
+    glViewport(0, 0, g_w, g_h);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, g_w, g_h, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    sky_scene(0);
+    ft_frame(250);
+    sky_scene(1);
+    ft_frame(251);
+    sky_scene(2);
+    ft_frame(252);
+    /* 253/254: samo niebo w perspektywie (pochylone ściany pudła), z zapisem Z i bez:
+     * czy wyłączony zapis Z zmienia kolor (W3.1). */
+    {
+        int m;
+        for (m = 0; m < 2; m++) {
+            glClearColor(0.3f, 0.1f, 0.1f, 1);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            set_3d();
+            glDisable(GL_CULL_FACE);
+            glEnable(GL_DEPTH_TEST);
+            glDepthRange(1, 1);
+            glDepthFunc(GL_LEQUAL);
+            glDepthMask(m ? GL_FALSE : GL_TRUE);
+            glDisable(GL_BLEND);
+            sky_units(1);
+            glColor4f(0.8f, 0.9f, 1.0f, 1);
+            glRotatef(23, 0, 1, 0);
+            glRotatef(-17, 1, 0, 0);
+            glBegin(GL_QUADS);      /* przód i lewa ściana pudła 20x20x20 */
+            if (p_mtc) {
+                p_mtc(0x84C0, 0, 0); p_mtc(0x84C1, 0, 0); glVertex3f(-10, -10, -10);
+                p_mtc(0x84C0, 3, 0); p_mtc(0x84C1, 1, 0); glVertex3f(10, -10, -10);
+                p_mtc(0x84C0, 3, 3); p_mtc(0x84C1, 1, 1); glVertex3f(10, 10, -10);
+                p_mtc(0x84C0, 0, 3); p_mtc(0x84C1, 0, 1); glVertex3f(-10, 10, -10);
+                p_mtc(0x84C0, 0, 0); p_mtc(0x84C1, 0, 0); glVertex3f(-10, -10, 10);
+                p_mtc(0x84C0, 3, 0); p_mtc(0x84C1, 1, 0); glVertex3f(-10, -10, -10);
+                p_mtc(0x84C0, 3, 3); p_mtc(0x84C1, 1, 1); glVertex3f(-10, 10, -10);
+                p_mtc(0x84C0, 0, 3); p_mtc(0x84C1, 0, 1); glVertex3f(-10, 10, 10);
+            }
+            glEnd();
+            glDepthRange(0, 1);
+            glDepthMask(GL_TRUE);
+            if (!m) {
+                /* Z16 po niebie z zapisem: ile pikseli nie ma 0xFFFF (Clear) */
+                static GLushort zl[640];
+                DWORD below = 0, minz = 0xFFFF, y, x;
+                glPixelStorei(GL_PACK_ALIGNMENT, 2);
+                for (y = 0; y < g_h; y++) {
+                    glReadPixels(0, (GLint)y, (GLsizei)g_w, 1, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, zl);
+                    for (x = 0; x < g_w; x++)
+                        if (zl[x] != 0xFFFF) {
+                            below++;
+                            if (zl[x] < minz) minz = zl[x];
+                        }
+                }
+                out("sky: Z po niebie z zapisem: pikseli ponizej 0xFFFF %lu, najmniejsze %lu\r\n",
+                    below, minz);
+            }
+            ft_frame(253 + m);
+        }
+        /* 255/256: niebo jak w 253 i ściana po lewej z innymi teksturami (mipmapy 64x64,
+         * RGBA); 255 niebo najpierw, 256 ściana najpierw. Prawa część (samo niebo) powinna być
+         * taka sama: czy układ zależy od poprzednich trójkątów (W3.1). */
+        {
+            GLuint wt = spr_tex(1);
+            for (m = 0; m < 2; m++) {
+                int pass;
+                glClearColor(0.3f, 0.1f, 0.1f, 1);
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                set_3d();
+                glDisable(GL_CULL_FACE);
+                glEnable(GL_DEPTH_TEST);
+                glDepthFunc(GL_LEQUAL);
+                glDepthMask(GL_TRUE);
+                glDisable(GL_BLEND);
+                for (pass = 0; pass < 2; pass++) {
+                    if ((pass == 0) == (m == 0)) {
+                        glPushMatrix();
+                        glDepthRange(1, 1);
+                        sky_units(1);
+                        glColor4f(0.8f, 0.9f, 1.0f, 1);
+                        glRotatef(23, 0, 1, 0);
+                        glRotatef(-17, 1, 0, 0);
+                        glBegin(GL_QUADS);
+                        if (p_mtc) {
+                            p_mtc(0x84C0, 0, 0); p_mtc(0x84C1, 0, 0); glVertex3f(-10, -10, -10);
+                            p_mtc(0x84C0, 3, 0); p_mtc(0x84C1, 1, 0); glVertex3f(10, -10, -10);
+                            p_mtc(0x84C0, 3, 3); p_mtc(0x84C1, 1, 1); glVertex3f(10, 10, -10);
+                            p_mtc(0x84C0, 0, 3); p_mtc(0x84C1, 0, 1); glVertex3f(-10, 10, -10);
+                            p_mtc(0x84C0, 0, 0); p_mtc(0x84C1, 0, 0); glVertex3f(-10, -10, 10);
+                            p_mtc(0x84C0, 3, 0); p_mtc(0x84C1, 1, 0); glVertex3f(-10, -10, -10);
+                            p_mtc(0x84C0, 3, 3); p_mtc(0x84C1, 1, 1); glVertex3f(-10, 10, -10);
+                            p_mtc(0x84C0, 0, 3); p_mtc(0x84C1, 0, 1); glVertex3f(-10, 10, 10);
+                        }
+                        glEnd();
+                        glDepthRange(0, 1);
+                        glPopMatrix();
+                    } else {
+                        /* ściana: dwie jednostki z innymi teksturami, lewa połowa ekranu */
+                        glEnable(GL_TEXTURE_2D);
+                        glBindTexture(GL_TEXTURE_2D, wt);
+                        if (p_active) {
+                            p_active(0x84C1);
+                            glEnable(GL_TEXTURE_2D);
+                            glBindTexture(GL_TEXTURE_2D, g_rgba);
+                            p_active(0x84C0);
+                        }
+                        glColor4f(1, 1, 1, 1);
+                        glBegin(GL_QUADS);
+                        if (p_mtc) {
+                            p_mtc(0x84C0, 0, 0); p_mtc(0x84C1, 0, 0); glVertex3f(-1.2f, -0.6f, -1);
+                            p_mtc(0x84C0, 8, 0); p_mtc(0x84C1, 2, 0); glVertex3f(-0.1f, -0.6f, -3);
+                            p_mtc(0x84C0, 8, 8); p_mtc(0x84C1, 2, 2); glVertex3f(-0.1f, 0.6f, -3);
+                            p_mtc(0x84C0, 0, 8); p_mtc(0x84C1, 0, 2); glVertex3f(-1.2f, 0.6f, -1);
+                        }
+                        glEnd();
+                    }
+                }
+                ft_frame(255 + m);
+            }
+            glDeleteTextures(1, &wt);
+        }
+        glViewport(0, 0, g_w, g_h);
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glOrtho(0, g_w, g_h, 0, -1, 1);
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+    }
+    glFinish();
+    t0 = now();
+    for (f = 0; f < frames; f++) {
+        sky_scene(0);
+        glFinish();
+        SwapBuffers(g_dc);
+        pump();
+    }
+    tu = us(now() - t0);
+    out("sky: %lu us na klatke (scena 250, glFinish co klatke)\r\n", tu / frames);
+    return glGetError() ? -1 : 0;
+}
+
+
 /* ---------- q: dokładność Z układu ---------- */
 
 static int g_zlog;
@@ -2105,6 +2444,130 @@ static DWORD zq_rnd(void)
     return x;
 }
 static float zq_f(float lo, float hi) { return lo + (hi - lo) * (float)(zq_rnd() & 0xFFFFFF) / 16777215.0f; }
+
+/* ---------- d: Z zdegenerowanych trójkątów (W3.1) ---------- */
+
+static int run_degen(DWORD mult)
+{
+    static const char *const kname[6] = { "wspolny wierzcholek", "prawie wspolliniowe",
+                                          "mikroskopijne", "cienkie 0,5-4 px", "cienkie, rozstep do 0,5",
+                                          "strome, pole 4-100 px, rozstep do 0,5" };
+    static GLushort zb[64 * 64];
+    DWORD tris[6] = {0}, pix[6] = {0}, ffff[6] = {0}, over8[6] = {0};
+    double up[6] = {0}, down[6] = {0}, rel[6] = {0};
+    int t;
+
+    glViewport(0, 0, g_w, g_h);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, g_w, 0, g_h, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_ALWAYS);
+    glDepthMask(GL_TRUE);
+    glClearDepth(0.0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 2);
+    for (t = 0; t < 2000 * (int)mult; t++) {
+        double v[3][2], z[3], cc, zmin, zmax, base, span;
+        int i, x, y, x0, y0, x1, y1, k = t % 6, w, h;
+        float cx = zq_f(40, (float)g_w - 40), cy = zq_f(40, (float)g_h - 40);
+        float len = zq_f(2, 40), dx = zq_f(-1, 1) * len, dy = zq_f(-1, 1) * len;
+        double n2 = (double)dx * dx + (double)dy * dy;
+        if (n2 < 1)
+            continue;
+        v[0][0] = cx; v[0][1] = cy;
+        v[1][0] = cx + dx; v[1][1] = cy + dy;
+        if (k == 0) {
+            v[2][0] = v[1][0]; v[2][1] = v[1][1];
+            if (t & 8) { v[1][0] = cx; v[1][1] = cy; v[2][0] = cx - dx; v[2][1] = cy - dy; }
+        } else if (k == 1 || k >= 3) {
+            double u = zq_f(-0.2f, 1.2f);
+            double e = (k == 1 ? zq_f(-0.9f, 0.9f) : k == 5 ? zq_f(4.0f, 200.0f) * ((t & 16) ? 1 : -1)
+                        : zq_f(-8.0f, 8.0f)) / n2;                                  /* cc = e * n2 */
+            v[2][0] = cx + dx * u - dy * e;
+            v[2][1] = cy + dy * u + dx * e;
+        } else {
+            for (i = 1; i < 3; i++) {
+                v[i][0] = cx + zq_f(-0.7f, 0.7f);
+                v[i][1] = cy + zq_f(-0.7f, 0.7f);
+            }
+        }
+        cc = (v[0][0] - v[2][0]) * (v[1][1] - v[2][1]) - (v[0][1] - v[2][1]) * (v[1][0] - v[2][0]);
+        if (cc < 0) cc = -cc;
+        if (k < 3 ? cc >= 1.0 : k == 5 ? (cc < 4.0 || cc >= 100.0) : (cc < 1.0 || cc >= 8.0))
+            continue;
+        if (k >= 4) {
+            span = 1e-4;
+            for (i = zq_rnd() % 13; i > 0; i--)
+                span *= 2;                  /* 1e-4 ... 0,41 */
+            base = zq_f(0.5f, 0.9999f - (float)span);
+        } else {
+            base = zq_f(0.95f, 0.9999f);
+            span = (t & 3) == 0 ? 3e-3 : 1e-4;
+        }
+        for (i = 0; i < 3; i++) {
+            z[i] = base + zq_f(0, 1) * span;
+            if (z[i] > 0.99995) z[i] = 0.99995;
+        }
+        zmin = z[0] < z[1] ? z[0] : z[1]; if (z[2] < zmin) zmin = z[2];
+        zmax = z[0] > z[1] ? z[0] : z[1]; if (z[2] > zmax) zmax = z[2];
+        tris[k]++;
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glBegin(GL_TRIANGLES);
+        for (i = 0; i < 3; i++)
+            glVertex3f((float)v[i][0], (float)v[i][1], (float)(1.0 - 2.0 * z[i]));
+        glEnd();
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        x0 = (int)g_w; y0 = (int)g_h; x1 = 0; y1 = 0;
+        for (i = 0; i < 3; i++) {
+            if ((int)v[i][0] - 2 < x0) x0 = (int)v[i][0] - 2;
+            if ((int)v[i][1] - 2 < y0) y0 = (int)v[i][1] - 2;
+            if ((int)v[i][0] + 3 > x1) x1 = (int)v[i][0] + 3;
+            if ((int)v[i][1] + 3 > y1) y1 = (int)v[i][1] + 3;
+        }
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > (int)g_w) x1 = (int)g_w;
+        if (y1 > (int)g_h) y1 = (int)g_h;
+        w = x1 - x0; h = y1 - y0;
+        if (w > 64) w = 64;
+        if (h > 64) h = 64;
+        glReadPixels(x0, y0, w, h, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, zb);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                GLushort zz = zb[y * w + x];
+                double e;
+                if (!zz)
+                    continue;
+                pix[k]++;
+                if (zz == 0xFFFF)
+                    ffff[k]++;
+                e = (double)zz - zmax * 65535.0;
+                if (e > up[k]) up[k] = e;
+                if (e / ((zmax - zmin) * 65535.0 + 1) > rel[k]) rel[k] = e / ((zmax - zmin) * 65535.0 + 1);
+                if (e > 8) over8[k]++;
+                e = zmin * 65535.0 - (double)zz;
+                if (e > down[k]) down[k] = e;
+                if ((zz == 0xFFFF || zz > zmax * 65535.0 + 8) && g_zlog < 20) {
+                    g_zlog++;
+                    out("degen: t %d (%s, cc %d/1000) piksel %d,%d z %u, Z wierzcholkow %u..%u\r\n",
+                        t, kname[k], (int)(cc * 1000), x0 + x, y0 + y, zz,
+                        (unsigned)(zmin * 65535.0), (unsigned)(zmax * 65535.0));
+                }
+            }
+    }
+    for (t = 0; t < 6; t++)
+        out("degen: %s: trojkatow %lu, pikseli %lu, ponad Z wierzcholkow najwyzej %d (ponad 8: %lu),"
+            " ponizej najwyzej %d, zapisow 0xFFFF %lu, przekroczenie/(rozstep+1) najwyzej %d/1000\r\n",
+            kname[t], tris[t], pix[t], (int)(up[t] + 0.999), over8[t], (int)(down[t] + 0.999), ffff[t],
+            (int)(rel[t] * 1000));
+    return glGetError() ? -1 : 0;
+}
 
 static int run_zacc(DWORD mult)
 {
@@ -2512,6 +2975,10 @@ void WinMainCRTStartup(void)
                 g_zacc = 1;
             else if (*a == 'v')
                 g_spr = 1;
+            else if (*a == 'n')
+                g_sky = g_fill = 1;
+            else if (*a == 'd')
+                g_degen = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }
@@ -2520,7 +2987,7 @@ void WinMainCRTStartup(void)
     out("GLBENCH, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     build_geometry();
-    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : g_gate ? run_gate(mult) : g_zacc ? run_zacc(mult) : g_spr ? run_sprites(mult) : run_all(mult)) < 0) {
+    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : g_gate ? run_gate(mult) : g_zacc ? run_zacc(mult) : g_spr ? run_sprites(mult) : g_sky ? run_sky(mult) : g_degen ? run_degen(mult) : run_all(mult)) < 0) {
         out("BLAD w kroku %d, GetLastError %lu, glGetError %04x\r\n", g_step, GetLastError(),
             g_rc ? glGetError() : 0);
         code = g_step ? g_step : 1;

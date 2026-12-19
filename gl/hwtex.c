@@ -282,6 +282,7 @@ static void tex_unload(struct ttex *t)
 {
     int i;
 
+    hwtri_bg_flush(1);                      /* odroczone tło może używać tej tekstury */
     if (t->nlev && maybe_busy(t))
         engine_sync();
     for (i = 0; i < t->nlev; i++)
@@ -555,6 +556,7 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
     t->lost_gen = tgl_surf_lost_gen;
     mask = (n >= 32 ? ~0u : (1u << n) - 1) << first;
     if (t->dirty & mask) {
+        hwtri_bg_flush(1);
         if (maybe_busy(t) && !synced) {
             engine_sync();
             synced = 1;

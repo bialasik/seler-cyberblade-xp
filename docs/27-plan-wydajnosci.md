@@ -173,7 +173,8 @@ niewiele, 07 odpada.
 
 **W3.1. Zadanie 07, wariant prosty:** tło Z=1 bezpośrednio po pełnym Clear do 1, bez testu
 i zapisu Z. Wartość Clear sprawdzać na faktycznej powierzchni. Wariant z odroczeniem do
-EQUAL tylko przy wyraźnym zysku prostego.
+EQUAL tylko przy wyraźnym zysku prostego. *Wynik bramki W3.0 (sekcja 6): wariant prosty
+przegrywa z `frontsort`, zrobiony wariant z odroczeniem (`bgdefer`).*
 
 **W3.2. Zadanie 08:** pełna kontrola obrazu `frontsort` (całe klatki zamiast siatki próbek
 w scenach z 09), potem decyzja o domyślnym włączeniu. Znany zysk: 36,70 → 35,86 ms.
@@ -412,3 +413,67 @@ względem W1 (te sceny nie mają kandydatów).
 a wąskie pasy kosztują 100–150 ns na początek wiersza (W2.0). W2 zakończone: razem z
 `zskip` układ zyskuje w 1024×768 najwyżej ok. 0,7 ms na klatkę, daleko od 13,5 ms
 potrzebnych do 35 fps w profilu Z.
+
+### W3.0 i W3.1 (19.12.2026)
+
+**Bramka W3.0** (model na hoście `tools/tecra/q3/skyz1.cpp`, ślad `work/order/tri.bin`,
+43 klatki, 1024×768, rasteryzacja przybliżona jak w `visibility.cpp`). Tło: trójkąty stanu
+115 z trzema Z równymi 1 (35 z 43 klatek).
+
+| Kolejność | Tło sprawdzone [px/klatkę] | Tło zapisane | Zapisane, potem zakryte |
+| --- | ---: | ---: | ---: |
+| gra | 226 171 | 226 171 | 207 844 |
+| `frontsort` | 226 171 | 120 969 | 103 542 |
+| odroczenie do pierwszego rysowania z mieszaniem | 226 171 | 25 500 | |
+| jak wyżej, stromy lub zdegenerowany trójkąt kończy odroczenie | 226 171 | 190 787 | |
+
+Skala z 14 §3–4 (dwie tekstury: 14,47 ns/px z Z, 10,89 bez, odrzucenie Z 2,42): gra ok.
+3,3 ms tła na klatkę, `frontsort` ok. 2,0, wariant prosty z planu (tło bez Z, przed
+światem) ok. 2,5, odroczenie ok. 0,8. Wariant prosty przegrywa więc z samym `frontsort`;
+zrobione odroczenie (wariant „ciekawszy” z 14 §4), opcja `bgdefer=1` (opis w 07).
+
+**W3.1, `bgdefer`.** Odroczone tło zostaje z LEQUAL i zapisem Z: rysuje się tylko na
+pikselach z Z = 0xFFFF i zapisuje tam to samo Z co oryginał. Po drodze dozwolone tylko
+rysowanie, które całkowicie zastępuje kolor (nieprzezroczyste z zapisem Z) albo nie trafi
+w tło (EQUAL), z Z wierzchołków z zapasem pod 0xFFFF; każde jawne uruchomienie listy,
+Clear Z, swrast, kopia, Flip i zmiana tekstur najpierw wysyłają tło. Wysyłanie potrzebowało
+`tgl_list_room_big` (`gl/hw.c`): przy `listkb=1` nowa lista ma tylko 256 słów, a tło klatki
+ok. 1000.
+
+Trójkąty zdegenerowane (pole < 0,5 px, w śladzie wszystkie „strome”) kończyły odroczenie
+w 1282 z 1345 klatek. GLBENCH d (nowa opcja; ok. 25 tys. trójkątów zdegenerowanych,
+cienkich i stromych, Z 0,5–0,99995, rozstęp do 0,41, `work/results/w3/degen*.txt`): Z
+układu najwyżej 1 jednostkę ponad największe Z wierzchołków, ani jednego zapisu 0xFFFF.
+Duże błędy z GLBENCH q (do 31 090) dotyczą odchylenia od płaszczyzny, nie zakresu
+wierzchołków. Takie trójkąty dostają zapas `zmargin`+1.
+
+| demo001, profil Z | Suma [s] | p95 / p99 [ms] | ≥ 40 ms | fps |
+| --- | ---: | ---: | ---: | ---: |
+| 1024×768, `bgdefer=0` | 56,04 | 61,0 / 84,5 | 613 | 24,0 |
+| 1024×768, pierwsza wersja (zdegenerowane kończą) | 54,99 / 55,02 | 60,4 / 83,0 | 552 | 24,5 |
+| 1024×768, `bgdefer=1` | 54,22 / 54,23 | 60,0 / 82,2 | 519 / 524 | 24,8 |
+| 640×480, `bgdefer=0` | 27,61 | 28,6 / 36,6 | 11 | 48,7 |
+| 640×480, `bgdefer=1` | 27,12 / 27,06 | 28,2 / 36,3 | 10 | 49,6 |
+
+W 1024×768 −1,35 ms na klatkę (największy zysk z dotychczasowych zmian W1–W3), w 640×480
+−0,39 ms. Log: 59 440 trójkątów tła, 1,38 mln słów w 1095 wysłaniach, zamknięcia: 1286
+przez stan (mieszanie), 57 przez Z blisko 1.
+
+**Obraz.** GLBENCH z 9/9, l 3/3, x 7/7, c 3/3 bez różnic. GLBENCH n (nowa scena: niebo,
+świat, EQUAL, sprite'y; niebo w częściach, płaskie cieniowanie, test alfa, osobny Clear
+koloru): różnice w szumie układu (12–23 px na obraz także między przebiegami
+kontrolnymi), czas klatki sceny 20,30 → 17,10 ms. Gra: siatka (`grid=1`) i pełne zrzuty 12
+klatek (`fullshot`, nowe `rawdiff.py` i `rawsys.py`). Same przebiegi kontrolne różnią się
+o 8–84 px na klatkę. Z `bgdefer=1` dochodzi ok. 20–40 px na klatkę w niebie, przy
+krawędziach zasłon, prawie wyłącznie o 1 poziom składowej (do 9/255). Wykluczone: szybkość
+przebiegu (`delayus=1490` wyrównuje czas; `bgdefer=1` przy 61,2 s ma te same piksele,
+`bgdefer=0` przy 63,1 s ich nie ma), kolejność wierzchołków (te same pasy co zwykła droga,
+bez zmian) i zapis Z (GLBENCH n 253/254: niebo z zapisem i bez identyczne; po niebie Z16
+= 0xFFFF w każdym pikselu). Przyczyna w układzie: GLBENCH n 255/256 to samo niebo przed
+i po ścianie z innymi teksturami, bez udziału ICD, daje 92 px różnicy (do 15/255) w niebie
+obok ściany. Prawdopodobnie układ liczy teksturę (LOD lub interpolację) inaczej obok
+pikseli odrzuconych testem Z. Każda zmiana kolejności (także `frontsort`) ma ten efekt.
+
+Opcja zmienia obraz na poziomie zmiany kolejności rysowania; użytkownik zdecydował
+19.12.2026: domyślnie włączona (`bgdefer=1`, `bgdefer=0` wyłącza). Następne: W3.2 (`frontsort`, kontrola pełnymi zrzutami) i ich
+połączenie z `bgdefer`.

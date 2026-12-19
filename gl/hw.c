@@ -554,7 +554,7 @@ void tgl_list_after_clear(void)
     }
 }
 
-int tgl_list_flush(void)
+static int flush_why(void *ra)
 {
     unsigned long long t0;
     int r;
@@ -563,8 +563,18 @@ int tgl_list_flush(void)
     t0 = tgl_tsc();
     r = list_flush();
     TP_ADD(TP_FLUSH, t0);
-    why_add(__builtin_return_address(0), tgl_tsc() - t0);
+    why_add(ra, tgl_tsc() - t0);
     return r;
+}
+
+/* Każde jawne uruchomienie listy (Finish, kopia na ekran, dostęp swrast, tekstury) kończy
+ * odroczenie tła (bgdefer, hwtri.c): tło trafia do listy przed resztą. Tylko brak miejsca
+ * w trakcie rysowania (tgl_list_room) uruchamia listę bez tego. */
+int tgl_list_flush(void)
+{
+    tgl_list_take();
+    hwtri_bg_flush(1);
+    return flush_why(__builtin_return_address(0));
 }
 
 static int list_flush(void)
@@ -674,6 +684,7 @@ int tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w,
     if (w <= 0 || h <= 0 || dx < 0 || dy < 0 || sx < 0 || sy < 0
         || dx + w > 0x7FFF || dy + h > 0x7FFF || sx + w > 0x7FFF || sy + h > 0x7FFF)
         return 0;
+    hwtri_bg_flush(1);
     if (!tgl_list.ok || tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok)
         return 0;
     cmd = 0xCC000000u | tgl_hw_cmd2d_extra() | 1u << 8 | 1u;
@@ -800,11 +811,33 @@ int tgl_list_room(DWORD words)
         if (tgl_list.p + words <= tgl_list.end)
             return TGL_HW_OK;
     }
-    return tgl_list_flush();
+    return flush_why(__builtin_return_address(0));
+}
+
+/* Miejsce na większy blok niż próg listkb (odroczone tło, do 128 KB): przesuwa próg,
+ * a gdy odcinek się kończy albo jest ucięty przed Flipem, uruchamia listę i bierze nowy. */
+int tgl_list_room_big(DWORD words)
+{
+    int r;
+
+    tgl_list_take();
+    if (tgl_list.ok && list_revoked())
+        return TGL_HW_D3D;
+    if (!tgl_list.ok || ls.cut || tgl_list.p + words > tgl_list.cap) {
+        r = flush_why(__builtin_return_address(0));
+        if (r != TGL_HW_OK)
+            return r;
+        if (!tgl_list.ok || ls.cut || tgl_list.p + words > tgl_list.cap)
+            return TGL_HW_NONE;
+    }
+    if (tgl_list.p + words > tgl_list.end)
+        tgl_list.end = tgl_list.p + words;
+    return TGL_HW_OK;
 }
 
 void tgl_list_cut_flip(void)
 {
+    hwtri_bg_flush(1);
     ls.flip_in = 1;
     ls.cut = 1;
     tgl_list.end = tgl_list.p;
@@ -813,6 +846,7 @@ void tgl_list_cut_flip(void)
 int tgl_list_kick_idle(void)
 {
     tgl_list_take();
+    hwtri_bg_flush(1);
     if (tgl_list.ok && tgl_list.p != tgl_list.base && engine_idle())
         return tgl_list_flush();
     return TGL_HW_OK;
@@ -821,6 +855,7 @@ int tgl_list_kick_idle(void)
 void tgl_list_sync(void)
 {
     tgl_list_take();
+    hwtri_bg_flush(1);
     if (tgl_list.ok) {
         unsigned long long t0 = tgl_tsc();
         list_flush();
@@ -873,6 +908,7 @@ void tgl_list_take_slow(void)
 
 void tgl_list_handoff(void)
 {
+    hwtri_bg_flush(1);
     if (!tgl_cfg.lazyfinish || tgl_cfg.nokick || !tgl_list.ok || tgl_list.p == tgl_list.base)
         return;
     if (!kq_thr) {

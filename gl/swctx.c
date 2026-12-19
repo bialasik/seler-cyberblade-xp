@@ -822,7 +822,14 @@ static int swap(HDC hdc);
 int tgl_swap(HDC hdc)
 {
     unsigned long long t0 = tgl_tsc();
-    int r = swap(hdc);
+    int r;
+
+    if (tgl_cfg.delayus > 0) {
+        unsigned long long end = t0 + tgl_cyc_ms() * (unsigned long long)tgl_cfg.delayus / 1000;
+        while (tgl_tsc() < end)
+            ;
+    }
+    r = swap(hdc);
 
     TP_ADD(TP_SWAP, t0);
     tgl_prof_frame();

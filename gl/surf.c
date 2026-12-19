@@ -799,6 +799,19 @@ void tgl_vrb_grid(struct gl_renderbuffer *rb)
     if (!grid || grid_count >= GRID_FRAMES)
         return;
     r = &grid[grid_count++];
+    for (i = 0; i < (DWORD)tgl_cfg.nfullshot; i++)
+        if (tgl_cfg.fullshot[i] == grid_frame) {
+            char name[32];
+            HANDLE f;
+            DWORD n;
+            wsprintfA(name, "C:\\TRIDTEST\\F%05lu.RAW", grid_frame);
+            f = CreateFileA(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (f != INVALID_HANDLE_VALUE) {
+                for (j = 0; j < rb->Height; j++)
+                    WriteFile(f, v->mem + j * v->pitch, rb->Width * 2, &n, NULL);
+                CloseHandle(f);
+            }
+        }
     sx = rb->Width / GRID_N;
     sy = rb->Height / GRID_N;
     r->frame = grid_frame;
@@ -886,6 +899,7 @@ static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG 
             || r->right - p.x > 0x7FFF || r->bottom - p.y > 0x7FFF)
             return 0;
     }
+    hwtri_bg_flush(1);
     if (tgl_list_room(24 * rd.h.nCount) != TGL_HW_OK || !tgl_list.ok)
         return 0;
     for (i = 0; i < rd.h.nCount; i++) {
@@ -1024,6 +1038,7 @@ static int present_flip(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, HWND hwnd, POI
         tgl_log("surf: Flip włączony: A %06lx, B %06lx, pitch %ld, %ldx%ld", fl.a_off, fl.b_off,
                 (long)v->pitch, (long)w, (long)h);
     }
+    hwtri_bg_flush(1);                      /* odroczone tło przed zmianą początku obrazu */
     if (tgl_list_room(2) != TGL_HW_OK || !tgl_list.ok)
         return 0;
     q = tgl_list.p;

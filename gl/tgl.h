@@ -58,9 +58,16 @@ struct tgl_cfg {
     int zalways;    /* próba: test Z ALWAYS bez zapisu zamiast wyłączonego testu */
     int zmargin;    /* zskip: zapas Z w jednostkach 1/65535 (domyślnie 8) */
     int grid;       /* diagnostyka: próbki obrazu przy SwapBuffers do GRID.BIN (surf.c) */
+    DWORD fullshot[16];     /* przy grid: numery klatek (jak w GRID.BIN) z pełnym zrzutem
+                             * tylnego bufora do C:\TRIDTEST\Fnnnnn.RAW (RGB565, wiersze od góry) */
+    int nfullshot;
+    int delayus;    /* diagnostyka: aktywne czekanie przy każdym SwapBuffers (µs), do wyrównania
+                     * szybkości przebiegów przy porównaniu obrazu */
     int zskip;      /* W2.3: 1 = liczniki dowodów przejścia testu Z (granice w RAM),
                      * 2 = także test Z zdjęty dla udowodnionych trójkątów bez zapisu */
     int frontsort;  /* grupy nieprzezroczyste z dwiema teksturami bliższe najpierw */
+    int bgdefer;    /* W3.1: tło Z=1 po pełnym Clear Z16 zbierane i wysyłane po zasłaniającym świecie
+                     * (domyślnie 1, 0 wyłącza) */
     int flip;       /* 1 = SwapBuffers w pełnym ekranie przez zmianę początku obrazu (G5) */
     int sqclip;     /* 1 = obcinanie trójkątów do kwadratu tekstury z czarnym brzegiem przy
                      * mieszaniu, w którym czerń nic nie zmienia (światła dynamiczne, docs/09).
@@ -141,6 +148,7 @@ void  tgl_list_after_clear(void);
 int   tgl_list_flush(void);                 /* uruchamia zapisaną część; TGL_HW_* */
 int   tgl_list_idle(DWORD ms);              /* czeka na koniec list, 2D i kolejki; 0 = bezczynny */
 int   tgl_list_room(DWORD words);           /* miejsce na words słów, w razie potrzeby flush */
+int   tgl_list_room_big(DWORD words);       /* to samo ponad próg listkb (do końca odcinka) */
 int   tgl_list_kick_idle(void);
 void  tgl_list_cut_flip(void);              /* w liście jest zapis 0x216C: koniec listy */             /* uruchamia zapisaną część tylko w bezczynny układ */
 /* lazyfinish: po SwapBuffers lista przechodzi do wątku, który uruchomi ją, gdy układ stanie.
@@ -223,6 +231,7 @@ void  tgl_prof_frame(void);                 /* przy każdym SwapBuffers */
 void  tgl_prof_log(void);
 
 #define FRAME_SAMPLES 2048
+void hwtri_bg_flush(int close);  /* bgdefer: zebrane tło do listy; close: koniec odroczenia */
 void hwtri_front_flush(void);   /* wypełnienie zarezerwowanego miejsca w AGP */
 void hwtri_front_discard(void); /* listy odebrane: zebrane grupy przepadają */
 void hwtri_zskip_frame(void);   /* zskip: koniec klatki (liczniki) */
