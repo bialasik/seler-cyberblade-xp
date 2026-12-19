@@ -95,9 +95,8 @@ static void execute(const char *tests)
 {
     DWORD orig = R(0x236C), o2364 = R(0x2364), o2368 = R(0x2368);
     unsigned i;
-    int r;
+    int r = 0;
 
-    (void)tests;
     logf("przed: 0x2364 %08lx  0x2368 %08lx  0x236C %08lx\r\n", o2364, o2368, orig);
     for (i = 0; i < sizeof variants / sizeof variants[0]; i++) {
         W(0x236C, orig | variants[i].bits);
@@ -109,6 +108,19 @@ static void execute(const char *tests)
             probe("po przywroceniu");
             break;
         }
+    }
+    /* Drugi tryb uruchamiania z oryginału (0x2368 = 0xA0000, bez bitu 0; HAL wybiera go
+     * według flagi P+0x543 bit 1): czy czas na słowo zależy od sposobu pobierania. */
+    if (r >= 0 && !(tests && *tests == 'a')) {
+        DWORD mode = g_start_mode;
+        g_start_mode = 0xA0000u;
+        r = probe("start 0xA0000");
+        g_start_mode = mode;
+        if (r < 0) {
+            cr3a_pulse();
+            logf("puls CR3A\r\n");
+        }
+        probe("start jak HAL (kontrola)");
     }
     logf("po: 0x2364 %08lx  0x2368 %08lx  0x236C %08lx\r\n", R(0x2364), R(0x2368), R(0x236C));
 }

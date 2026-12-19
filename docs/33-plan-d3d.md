@@ -162,8 +162,17 @@ który może go zamknąć.
    pełny i najkrótszy (0x2818), perspektywa, kolor zwierciadlany, mgła, Z, culling w układzie
    (0x2C04 bit 27) włączone i wyłączone. Wynik: µs na trójkąt dla każdego bitu. Jeśli któryś
    włącznik ustawiany przez oryginał bez potrzeby kosztuje dużo, mamy D2.
-3. **Lista w pamięci karty.** LISTTEST z buforem listy w VRAM zamiast AGP (o ile 0x2350 przyjmie
-   adres pamięci karty): czy 23 ns na słowo to granica czytnika, czy opóźnienie AGP.
+3. **Lista w pamięci karty: zrobione, w XP niedostępna** (20.12.2026, `LISTFB.EXE`,
+   `work/results/d3d/listfb-*.txt`). Kanał 0 z i1 („FB Command List”, 0x2340 początek, 0x2344
+   rozmiar, 0x2368 bit 0 włączenie, 0x2370 bit 0 zajętość) nie istnieje albo działa inaczej:
+   0x2340 i 0x2344 przyjmują wszystkie 32 bity (w i1 bity 31–19 „zawsze 0”, więc to raczej zwykła
+   pamięć), a lista w powierzchni w pamięci karty (zapis 0x2130 i NOP-y, początek w bajtach albo
+   w słowach 8 B) nie wykonuje się ani po zapisie rozmiaru, ani po włączeniu kanału 0; bit
+   zajętości się nie zapala. Lista z AGP działa normalnie po próbie (pewne). Żaden sterownik
+   Tridenta tych rejestrów nie używa. Drugi tryb uruchamiania list z oryginału
+   (0x2368 = 0xA0000) daje te same 23,3 ns na słowo (`agpctl-3.txt`). Rozstrzygnięcia „czytnik
+   czy AGP” nie ma, ale wniosek praktyczny jest ten sam w obu przypadkach: ścieżki z pominięciem
+   AGP nie ma, więc liczy się liczba słów listy na trójkąt (D2).
 4. **Clear.** Wypełnienie Z i koloru silnikiem 2D (32 bit na piksel podwójny) wobec czworokąta 3D
    oryginału, w MB/s.
 5. **3DMark w rozbiciu.** Tryb wsadowy (`/batchrun`) albo okno szczegółów przez `LOGWAIT -dump`:
