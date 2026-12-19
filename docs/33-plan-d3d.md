@@ -183,10 +183,39 @@ który może go zamknąć.
    buforem tylnym a Z: przesunięcie Z o 0, 512 KB, 1, 2, 4 MB i o połowę wiersza SDRAM; ten sam
    test Z (123 Mpix/s) i dwie tekstury z Z (69 Mpix/s). Jeśli wynik zależy od przesunięcia,
    mamy D1.
-2. **Koszt przygotowania trójkąta.** Własne listy z tysiącami trójkątów 2×2 px: format wierzchołka
-   pełny i najkrótszy (0x2818), perspektywa, kolor zwierciadlany, mgła, Z, culling w układzie
-   (0x2C04 bit 27) włączone i wyłączone. Wynik: µs na trójkąt dla każdego bitu. Jeśli któryś
-   włącznik ustawiany przez oryginał bez potrzeby kosztuje dużo, mamy D2.
+2. **Koszt przygotowania trójkąta: zrobione** (20.12.2026, `TRICOST.EXE`,
+   `work/results/d3d/tricost-2..5.txt`, cztery przebiegi zgodne co do kilku ns). Własne listy,
+   cel 64×64, trójkąty 2×2 px, czas na trójkąt = (t(4000) − t(1000)) / 3000:
+
+   | Wariant | Słowa na trójkąt | ns na trójkąt | Samo pobranie słów |
+   | --- | ---: | ---: | ---: |
+   | x y z rhw kolor, trzy nowe wierzchołki (jak oryginał dla trójkątów bez tekstury) | 16 | 372 | 372 |
+   | to samo + kolor zwierciadlany | 19 | 442 | 442 |
+   | to samo + u0 v0 (jak jedna tekstura) | 22 | 512 | 512 |
+   | x y z kolor, trzy nowe | 13 | 345–349 | 302 |
+   | wachlarz, jeden nowy wierzchołek (5–6 słów) | 5–6 | 345 | 116–139 |
+   | wachlarz odrzucony przez culling w układzie | 5 | 119 | 116 |
+   | 16 słów, odrzucony przez culling / 0 px / 8 px / płaskie | 16 | 372 | 372 |
+   | 16 słów z testem i zapisem Z | 16 | 392–399 | 372 |
+
+   Wnioski (pewne dla tych list):
+   - **Narysowany trójkąt kosztuje co najmniej ok. 345 ns** (ok. 46 taktów przy 133 MHz, najwyżej
+     ok. 2,9 mln trójkątów na sekundę), niezależnie od formatu, cieniowania i wielkości do 8 px.
+   - **Powyżej ok. 15 słów decyduje pobieranie listy:** 23,3 ns na słowo. Format oryginału bez
+     tekstury (16 słów) jest więc tylko 8% nad podłogą, z jedną teksturą (22 słowa) 48%, z dwiema
+     teksturami (28 słów, 652 ns) prawie dwa razy.
+   - **Trójkąt odrzucony cullingiem w układzie kosztuje tylko pobranie swoich słów** (119 ns przy
+     5 słowach, 372 ns przy 16): układ pomija przygotowanie, ale słowa i tak musi pobrać. Culling na
+     CPU oszczędza całe pobranie.
+   - Trójkąt 0 px kosztuje tyle samo co 2 px: wczesnego odrzucenia pustych trójkątów nie ma.
+   - Format bez rhw i bez koloru (tylko x, y, z) zatrzymuje czytnik list (zawieszenie do restartu).
+   - W D3DBENCH mały trójkąt w oryginale kosztował 0,46–0,68 µs, a tu z Z 0,39–0,40 µs; różnicę
+     dokłada ścieżka oryginału (do sprawdzenia w zapisie jego list).
+
+   Co z tego wynika dla D2: przy trójkątach z teksturą wysyłanych jako trzy nowe wierzchołki
+   krótszy zapis (wierzchołki dzielone przez gniazda, culling na CPU zamiast w układzie) skraca
+   czas układu na trójkąt o ok. 1/3 dla narysowanych i całkowicie dla odrzuconych. Zysk w FPS
+   zależy od tego, ile czasu klatki gra spędza na przygotowaniu trójkątów, a nie na wypełnianiu.
 3. **Lista w pamięci karty: zrobione, w XP niedostępna** (20.12.2026, `LISTFB.EXE`,
    `work/results/d3d/listfb-*.txt`). Kanał 0 z i1 („FB Command List”, 0x2340 początek, 0x2344
    rozmiar, 0x2368 bit 0 włączenie, 0x2370 bit 0 zajętość) nie istnieje albo działa inaczej:
