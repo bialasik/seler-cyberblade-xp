@@ -106,9 +106,16 @@
 
 /* Stan we wspólnej sekcji: callbacki przychodzą z różnych procesów, a silnik jest jeden. */
 static BYTE *g_G;
+
+/* Bity 16 i 17 słowa komendy 2D z G+0x5E, czytane przy każdej komendzie jak w oryginale
+ * (bit 17 = tryb 0x2126 bit 1; zmiana flagi w G w trakcie pracy, docs/33). */
+static DWORD cmd_extra(void)
+{
+    DWORD x = *(volatile DWORD *)(g_G + G_FLAGS5E);
+    return (x & 4 ? 0x20000u : 0) | (x & 0x10 ? 0 : 0x10000u);
+}
 static volatile BYTE *g_mmio;
 static DWORD g_fb;                          /* liniowy adres framebuffera */
-static DWORD g_extra;                       /* bity 16 i 17 słowa komendy 2D */
 static DWORD g_groups;                      /* NEW_*, z HAL.INI */
 static int g_cmdlist_ok;                    /* oryginał może używać list (bit 18 nie od niego) */
 static volatile LONG g_contexts;            /* żywe konteksty D3D oryginału */
@@ -595,7 +602,7 @@ static DWORD impl_blt(void *data, CB1 orig)
         wr(R_FG, b->bltFX.dwFillColor & 0xFFFF);
         wr(R_BG, 0xFFFF);
         wr(R_FLAGS, FL_FILL);
-        wr(R_CMD, 0xF0000000u | g_extra | 1u << 8 | 2u);    /* ROP 0xF0, 16 bpp, wypełnienie */
+        wr(R_CMD, 0xF0000000u | cmd_extra() | 1u << 8 | 2u);    /* ROP 0xF0, 16 bpp, wypełnienie */
     } else {
         DWORD fl = FL_COPY, k;
         wr(R_SRC, src);
@@ -612,7 +619,7 @@ static DWORD impl_blt(void *data, CB1 orig)
             fl |= FL_DKEY;
         }
         wr(R_FLAGS, fl);
-        wr(R_CMD, 0xCC000000u | g_extra | 1u << 8 | 1u);    /* ROP 0xCC, 16 bpp, kopia */
+        wr(R_CMD, 0xCC000000u | cmd_extra() | 1u << 8 | 1u);    /* ROP 0xCC, 16 bpp, kopia */
     }
     eng_leave();
     busy_add(vid(b->lpDDDestSurface));
@@ -747,6 +754,54 @@ static void crtc_wr(BYTE idx, BYTE v)
     __asm__ __volatile__("outb %0, %1" : : "a"(v), "Nd"((WORD)0x3D5));
 }
 
+/* bus128 (diagnoza, docs/33): .drv przy każdej zmianie trybu przelicza G+0x5E bit 2 ze zworki
+ * (GR B8), a oba HAL-e budują z niego bit 17 dwordu 0x2124 (bajt 0x2126 bit 1). Ustawiamy flagę
+ * i bit, a potem resetujemy jednostkę AGP (dwa impulsy CR3A bit 2, jak .drv i mini-VDD): bez
+ * resetu listy komend przestają działać do wyłączenia zasilania. Pierścień oryginału jest
+ * po DriverInit pusty; przy zajętym silniku nic nie zmieniamy. */
+static void agp_reset(void)
+{
+    BYTE v = crtc_rd(0x3A);
+    crtc_wr(0x3A, (BYTE)(v | 4));
+    crtc_wr(0x3A, (BYTE)(v & ~4));
+    crtc_wr(0x3A, (BYTE)(v | 4));
+    crtc_wr(0x3A, (BYTE)(v & ~4));
+}
+
+/* Cały układ bezczynny (lista, 2D, 3D): ten sam warunek co .drv przy obiekcie DirectDraw. */
+static int all_idle(void)
+{
+    return !eng_wait(R_LIST, LIST_BUSY, 0, 100) && !eng_wait(R_ENGINE, 0xC1FF77FFu, 0x80AA02FFu, 100);
+}
+
+static int g_bus128;                        /* bus128=1 w HAL.INI przy ostatnim DriverInit */
+
+/* .drv przelicza flagę ze zworki przy zmianie trybu, także po naszym DriverInit, więc
+ * sprawdzamy ją też przy każdym Flipie. */
+static void bus128_check(void)
+{
+    if (!g_bus128 || (g_G[G_FLAGS5E] & 4) || !all_idle())
+        return;
+    g_G[G_FLAGS5E] |= 4;
+    g_mmio[0x2126] |= 2;
+    agp_reset();
+}
+
+/* Czytane przy każdym DriverInit, żeby włączać i wyłączać bez restartu Windows. Po wyłączeniu
+ * .drv sam przywraca flagę i 0x2126 ze zworki, a my dokładamy reset AGP. */
+static void bus128_apply(void)
+{
+    int was = g_bus128;
+
+    g_bus128 = GetPrivateProfileIntA("new", "bus128", 0, MODE_FILE) != 0;
+    if (!g_bus128) {
+        if (was && !(g_G[G_FLAGS5E] & 4) && !(g_mmio[0x2126] & 2) && all_idle())
+            agp_reset();
+        return;
+    }
+    bus128_check();
+}
+
 /* NOVSYNC: bit 2 CR51 (nowy początek obrazu od razu, nie przy odświeżeniu; ENGTEST)
  * i bit 14 G+0x56, który czyta oryginał (przy nim nie śledzi oczekujących Flipów). */
 static void set_novsync(int on)
@@ -769,6 +824,7 @@ static DWORD impl_flip(void *data, CB1 orig)
     LPDDRAWI_DDRAWSURFACE_LCL cur = f->lpSurfCurr, tgt = f->lpSurfTarg;
     DWORD g, old_off, new_off, start, pan, size;
 
+    bus128_check();
     /* novsync=1: bez vsync niezależnie od aplikacji (przed przekazaniem do oryginału, który
      * przy D3D robi Flip sam i też honoruje tę flagę). */
     if (g_groups & NEW_NOVSYNC)
@@ -1012,15 +1068,12 @@ void new_pre_init(HMODULE original)
 int new_init(HMODULE original, BYTE *g)
 {
     if (!g_G) {
-        DWORD x;
         if (!original_known(original) || !g)
             return -1;
         g_mmio = *(volatile BYTE **)(g + G_MMIO);
         g_fb = *(DWORD *)(g + G_FB);
         if (!g_mmio || !g_fb)
             return -2;
-        x = *(DWORD *)(g + G_FLAGS5E);
-        g_extra = (x & 4 ? 0x20000u : 0) | (x & 0x10 ? 0 : 0x10000u);
         g_cmdlist_ok = !(*(DWORD *)(g + G_FLAGS56) & F56_NO_CMDLIST);
         g_crtc_mmio = (*(DWORD *)(g + G_FLAGS62) & 0x04000000u) != 0;
         g_cyc_ms = calibrate();
@@ -1031,6 +1084,7 @@ int new_init(HMODULE original, BYTE *g)
     /* Po każdym DriverInit (pierścień oryginału jest wtedy pusty): poza D3D oryginał na MMIO. */
     if (!g_contexts)
         orig_mmio(1);
+    bus128_apply();
     icd_publish();
     return 0;
 }

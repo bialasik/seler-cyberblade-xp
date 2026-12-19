@@ -80,6 +80,7 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 | `[new] forcevsync` | 0 | Diagnoza: zdejmuje `DDFLIP_NOVSYNC` z każdego Flipa (`novsync` ma pierwszeństwo). Przy D3D oryginał i tak nie czeka na odświeżenie, więc tempo Flipów się nie zmienia (GTA3, 19.12.2026) | jak z vsync tam, gdzie Flip robi nasz kod |
 | `[new] e1` | 0 | D3D w oknie bez opróżniania potoku (eksperyment E1) | bez zmian w testach; niesprawdzone przełączanie na DOS |
 
+| `[new] bus128` | 0 | Diagnoza (docs/33): po każdym `DriverInit` i przy `Flip` ustawia flagę 128-bit w G+0x5E, 0x2126 bit 1 i resetuje jednostkę AGP (CR3A bit 2). Czytane przy każdym `DriverInit`, działa bez restartu Windows. Bez zysku w D3DBENCH (20.12.2026) | bez zmian |
 ## 5. Domyślna konfiguracja w skrócie
 
 Włączone i zmieniające obraz: `guard=1`, `bgdefer=1`, `alphaclip=2`, `lodfix=1` (w stronę

@@ -1,0 +1,240 @@
+# Direct3D na CyberBlade XP: analiza i plan przyspieszenia
+
+19.12.2026 · Tecra 8200, 1023:9910 rev. 63h, Win98 SE, HAL 6046 w trybie `new`
+(D3D w całości w oryginale Tridenta, nasz pośrednik tylko mierzy i obsługuje 2D).
+
+**Wniosek.** W pełnym ekranie 1024×768 Direct3D czeka na układ: w 3DMark 2000 aplikacja
+stoi w `Flip` (wolne miejsce w kolejce klatek) przez 53–74% czasu każdego testu. To nie znaczy,
+że układ pracuje na granicy swoich możliwości. Część jego pracy zależy od tego, jak sterownik
+go ustawia i karmi: gdzie leżą bufory, w jakim formacie idą trójkąty, skąd układ pobiera listy,
+jak robi Clear. Odczyt rejestrów (punkt 2) pokazał, że w Tecrze układ jest taktowany niżej niż
+w danych katalogowych, a jego surowe możliwości są blisko TNT2 M64. Tymczasem w 3DMark jest
+15–20% za M64, a w OpenGL nasz ICD doszedł do poziomu M64 (docs/28). Ta różnica to przestrzeń,
+którą może odzyskać sterownik. Największe znaki zapytania to wolne przygotowanie trójkąta
+w układzie i niewykorzystane pasmo pamięci przy teście Z. Oba trzeba najpierw zmierzyć własnymi
+listami (etap D0), bo mogą wynikać z ustawień, a nie z krzemu.
+
+## 1. Co wiemy (pomiary)
+
+| Fakt | Wartość | Pewność, źródło |
+| --- | --- | --- |
+| 3DMark 2000, 1024×768×16, Z16, potrójny bufor | 1668 pkt (TNT2 M64 na podobnym P III: ok. 1900–2000) | pewne / szacunek, docs/06 |
+| Czas w `Flip` (czekanie na układ) w testach 3DMark | 53–74% czasu, łącznie 38,0 s z 81,6 s | pewne, `udp-20261219-195423.bin` |
+| Czas procesora w `DrawPrimitives2` | 4–12% czasu, śr. 23 µs, 374 B komend, 143 wierzchołki | pewne, ten sam zapis |
+| Kolejka klatek w pełnym ekranie | do 4 klatek, DP2 i Clear nie czekają | pewne, docs/05 |
+| Wypełnianie 16 bpp (GLBENCH p): sam kolor / Z / jedna tekstura / dwie tekstury z Z | 260 / 123 / 151 / 69 Mpix/s | pewne, docs/09 |
+| Wypełnianie 16 bpp w D3D (D3DBENCH): bez Z i tekstury / z teksturą / z Z | 221 / 123 / 97 Mpix/s | pewne, docs/05 |
+| Clear koloru i Z 640×480 | 1,84 ms (1024×768 ok. 4,7 ms) | pewne / wyliczone |
+| Trójkąt bez tekstury: 2×2 px / 10×10 px | 0,46–0,68 µs / 1,18 µs | pewne, docs/05 D2 |
+| Trójkąt 10×10 w paskach (6 słów zamiast 16) | 1,18 µs, bez zmiany | pewne, docs/05 D2 |
+| Pobieranie listy komend z AGP | 23 ns na słowo (174 MB/s), narzut listy 7 µs | pewne, LISTTEST |
+| Trójkąt listy bez wspólnych wierzchołków | 16 słów (3 × 5 + komenda); z ponownym użyciem 6 | pewne, capdec `cap-d3d.bin` |
+| AGP | 4× z SBA, kolejka 32 żądań (maksimum mostka), bez fast writes | pewne, `AGPINFO.EXE` |
+| Zmiana tekstury | 1,7–2,2 µs | pewne, docs/05 |
+| Wierzchołki | zawsze z pamięci systemowej, kopiowane przez CPU do listy (ścieżka B) | pewne, docs/05 |
+
+## 2. Konfiguracja układu w Tecrze (odczyt rejestrów, 19.12.2026)
+
+`VGAREGS.EXE` (tylko odczyt, `work/results/d3d/vgaregs.txt`) i kod `.drv`/mini-VDD.
+
+| Co | Odczyt | Znaczenie | Pewność |
+| --- | --- | --- | --- |
+| Zworki pamięci GR B8 | 0x74 | bit 4 = 1: wewnętrzna szyna 64-bit; bit 3 = 0: bez drugiego portu pamięci | pewne co do kodu `.drv`, znaczenie bitów prawdopodobne |
+| 0x2126 | 0x01 | bit 1 (szyna 128-bit) zgaszony | pewne |
+| Zegar pamięci SR16/SR17 | 0xD7 / 0x84 | (215 + 8) × 14,318 / ((4 + 2) × 2²) ≈ 133 MHz | prawdopodobne: ten sam wzór na SR18/SR19 daje 65,0 MHz, zegar obrazu 1024×768@60 |
+| CR28 bity 0–2 | 3 | w X.org 120 MHz, ale tylko dla układów z SGRAM | do sprawdzenia, czy dotyczy 9910 |
+| Zegar silnika | nieznany | wypełnianie samym kolorem 260 Mpix/s pasuje do 2 pikseli na takt przy ok. 130 MHz | prawdopodobne |
+
+**Sterownik nie obcina tu układu.** `.drv` ustala szerokość szyny i drugi port na podstawie zworek
+GR B8 (przełączniki rejestru `InternalBusIs128` i `EnableDualPort` z docs/03 są w praktyce
+nadpisywane przy starcie), mini-VDD robi to samo na podstawie CR5D. `ZDualPort` i `TDualPort`
+w HAL-u dotyczą powierzchni powyżej 16 MB od początku pamięci karty, której w Tecrze nie ma
+(prawdopodobne). `EnableAGPAdjust` nie ma w rejestrze Tecry. Zegarów nie zmieniamy (CLAUDE.md).
+
+**Dane katalogowe a Tecra.** 332 Mpix/s, 1328 Mtex/s i szyna 128-bit opisują desktopowy
+Blade XP przy 166 MHz. Tecra ma 64-bit i ok. 133 MHz: szczyt 266 Mpix/s i 1,06 GB/s.
+
+| | CyberBlade XP w Tecrze | TNT2 M64 |
+| --- | --- | --- |
+| Potoki × zegar | 2 × ok. 133 MHz (prawdopodobne) | 2 × 125 MHz |
+| Wypełnianie szczytowe | ok. 266 Mpix/s | 250 Mpix/s |
+| Pamięć | 64 bit × ok. 133 MHz SDR = 1,06 GB/s | 64 bit × 143–150 MHz = 1,14–1,2 GB/s |
+
+Na papierze oba układy są blisko siebie, z lekką przewagą M64 w pamięci (7–12%). Wcześniejsze
+zdanie, że przewaga TNT2 w 3DMark „wynika z układu”, było za mocne: z liczb wynika najwyżej
+kilka procent różnicy w pamięci. Resztę może tłumaczyć sterownik.
+
+**Gdzie układ jest wykorzystany, a gdzie nie** (pasmo liczone przy 1,06 GB/s, 16 bpp):
+
+| Praca | Pomiar | Wykorzystanie | Wniosek |
+| --- | --- | --- | --- |
+| Sam kolor | 260 Mpix/s, 520 MB/s | ok. 98% z 2 pikseli na takt | potoki pracują pełnym tempem |
+| Z test i zapis | 123 Mpix/s × 6 B = 738 MB/s | ok. 69% pasma | możliwe straty na zmianach wierszy SDRAM (kolor i Z w tym samym banku); położenie buforów wybiera sterownik |
+| Odrzucenie przez Z | 413 Mpix/s × 2 B = 826 MB/s | ok. 78% pasma | j.w. |
+| Clear koloru i Z | 1,23 MB w 1,84 ms = 667 MB/s | ok. 63% pasma | wypełnienie mogłoby być szybsze innym sposobem |
+| Przygotowanie trójkąta | 0,46–0,68 µs, czyli 60–90 taktów | nie wiadomo | bardzo wolno; TNT2 ma kilka razy szybszy setup. Nie wiadomo, ile zależy od formatu wierzchołka i włączników ustawianych przez oryginał |
+| Pobieranie listy | 174 MB/s z AGP 4× (ok. 16% magistrali) | kolejka AGP na maksimum | granica czytnika poleceń; nie sprawdzono list w pamięci karty |
+
+### Szyna 128-bit i AGP: co da się zmienić
+
+**Szyna 128-bit: sprawdzone na Tecrze (19–20.12.2026), bez zysku, temat zamknięty.**
+GR B8 bit 4 i CR5D bit 0 to zworki odczytywane przy starcie. Sterownik bierze z nich bity
+`InternalBusIs128` i `EnableDualPort` (G+0x5E bity 2 i 3), nadpisując wpis w rejestrze Windows,
+i wpisuje 0x2126 = 0x01 (bit 1 = 128-bit). Próby (`BUS128.EXE`, `AGP128.EXE`, wyniki
+w `work/results/d3d/`):
+
+| Próba | Wynik | Pewność |
+| --- | --- | --- |
+| Wpis `tConfig\InternalBusIs128`="1" i restart | bez skutku: po starcie 0x2126 = 0x01 (zworka wygrywa) | pewne |
+| 0x2126 bit 1 przy działającym sterowniku: wzorce w pamięci karty, kopia 2D | 0 błędów, także dla danych zapisanych przed przełączeniem; wypełnienie 876 MB/s i kopia 541 MB/s jak w 64-bit | pewne |
+| To samo bez resetu AGP (CR3A bit 2), potem 3D | silnik 3D z list przestaje rysować (czarne klatki, natychmiastowy koniec), restart Windows nie pomaga, dopiero wyłączenie zasilania | pewne |
+| Zmiana 0x2126 pod blokadą, przy bezczynnym silniku, z dwoma impulsami CR3A bit 2 („AGP Software Reset” w i1; robią to też `.drv` przy starcie i mini-VDD po wybudzeniu) | listy działają, pobieranie 23 ns na słowo jak w 64-bit, zapis rejestru z listy poprawny, 3D po powrocie sprawne | pewne |
+| D3DBENCH w oknie w trybie 128-bit | czasy jak w 64-bit (w granicach szumu) | pewne |
+| D3DBENCH w pełnym ekranie z podtrzymywaniem bitu przez program obok | zawieszenie (bit ustawiany ponownie w trakcie zmiany trybu, bez resetu AGP) | pewne |
+| Flaga w pamięci sterownika (G+0x5E bit 2) ustawiona raz przez `BUS128 gflag` | `.drv` przy przejściu na pełny ekran przelicza ją ze zworki (G+0x5E e4 → e0, 0x2126 → 01), benchmark idzie w 64-bit | pewne |
+| HAL `[new] bus128=1` (diagnoza): flaga, 0x2126 bit 1 i reset AGP po każdym `DriverInit` i przy `Flip`, gdy flaga zgaśnie, tylko przy bezczynnym układzie | tryb utrzymany przez cały D3DBENCH w pełnym ekranie (od 1,6 s do 16,1 s z 17 s), obraz rysowany; wszystkie 19 testów jak w 64-bit (clear 1840 µs, fill 11 162 µs, filltex 20 049 µs, tris 4287 µs), 3D sprawne po powrocie | pewne |
+
+Dword 0x2124 to słowo komendy silnika 2D: bajt 0x2124 to komenda (`.drv` pisze tylko ten bajt),
+a bity 16 i 17 (bajt 0x2126) oba HAL-e biorą z G+0x5E przy każdej komendzie Blt. Bit 17 to więc
+tryb 128-bit. Nasz HAL czyta te bity teraz przy każdej komendzie, jak oryginał (wcześniej raz przy
+starcie). `.drv` przelicza flagę ze zworki przy każdej zmianie trybu, także już po `DriverInit`.
+
+Wynik: tryb utrzymany w pełnym ekranie nie zmienia żadnego czasu, także w testach ograniczonych
+wypełnianiem (fill, filltex, big). Bit najpewniej przełącza wewnętrzną ścieżkę układu, a nie
+zewnętrzną szynę, bo dane w pamięci karty zostają poprawne (prawdopodobne). Opcja `bus128`
+zostaje w HAL-u jako diagnoza, domyślnie wyłączona. Wniosek dla sterownika: każda zmiana
+0x2126 wymaga resetu AGP (CR3A bit 2).
+
+**AGP po stronie mostka i protokołu: wszystko na maksimum.** 4× (najwyższy tryb AGP 2.0 i 815EM),
+SBA włączone, kolejka 32 żądań. Fast Writes: bit 4 statusu AGP zgaszony i w 815EM, i w karcie,
+więc żadna strona ich nie obsługuje. `EnableAGPAdjust` (GR A1/GR A2) wygląda na strojenie
+elektryczne interfejsu (opóźnienia, impedancja): tego nie ruszamy, tak jak timingów.
+
+**AGP i arbitraż po stronie układu: niewykorzystane pola.** Blok 0x2300–0x2370 w XP zgadza się
+z kartą katalogową CyberBlade i1 (VIA VT8601A, rozdział „Graphics Accelerator AGP Registers”,
+s. 61–64), co potwierdza użycie 0x234C, 0x2350, 0x2368 i 0x2370 w HAL-u. Odczyt z Tecry
+(`work/results/tl/MMIO1.BIN`) i znaczenie pól według i1:
+
+| Rejestr | Tecra | Pole według i1 | Co może dać | Pewność dla XP |
+| --- | --- | --- | --- | --- |
+| 0x236C bit 22 | 0 | Long Read Command Enable: długie żądania odczytu AGP (do 4 × długość) | szybsze pobieranie list (174 MB/s, 16% magistrali) | sprawdzone: bez zmiany (niżej) |
+| 0x236C bit 23 | 0 | High Priority Command Enable | żądania list z wysokim priorytetem w mostku | sprawdzone: bez zmiany |
+| 0x236C bity 19–21, 16–17 | 0 | priorytety kanałów 0–2 po stronie systemu i pamięci karty | kolejność kanałów (lista, tekstury AGP, kopie) | sprawdzone (20, 16–17): bez zmiany |
+| 0x2364 | 0 | progi liczników arbitrażu kanałów | j.w. | do sprawdzenia |
+| 0x2340/0x2344 | wartości przypadkowe | i1: lista komend w pamięci karty (start, rozmiar) | lista bez AGP, inne opóźnienie | wątpliwe: w XP kolejka w pamięci karty przeszła z 0x23B0 do 0x2F00, a odczyt wygląda na nieużywany rejestr |
+| SR0D bity 7–4 | 6 | próg żądań kolejki obrazu (pusta o 24 poziomy) | rzadsze przerywanie silnika przez odświeżanie ekranu | prawdopodobne (VGA rozszerzone mogą się różnić) |
+| CR1A–CR1C | 00 / 75 / 9D | liczniki „kill” arbitra: ile żądań przyjąć przed zmianą właściciela | dłuższe serie silnika, mniej zmian wierszy SDRAM | wątpliwe dla XP |
+| CR62 bity 1–2 | 0 / 0 | polityka arbitrażu: stały priorytet albo karuzela | j.w. | wątpliwe dla XP |
+
+**Pomiar pól AGP (20.12.2026, `AGPCTL.EXE`, `work/results/d3d/agpctl-2.txt`): bez zysku.** Zapis
+0x236C przez MMIO z bitem 22, 23, oboma, bitem 20, bitami 16–17 i wszystkimi 16–23, przy pustym
+ringu oryginału, a po każdym wariancie przywrócenie 0x10000000. We wszystkich wariantach odczyt
+0x236C zostaje 0x10000000, zapis rejestru z listy dochodzi, a 256 K NOP-ów idzie 6113–6115 µs,
+czyli 23,3 ns na słowo (171 MB/s), tak samo jak bez zmian. Pola albo nie istnieją w XP, albo są
+tylko do zapisu i nic nie zmieniają (blok jest częściowo tylko do zapisu: HAL wpisuje do 0x2368
+0xA0001, odczyt daje 0x20001). Pewne: te bity nie przyspieszają pobierania list. 23,3 ns to ok.
+3,1 taktu przy 133 MHz na słowo; równy czas niezależnie od ustawień AGP sugeruje, że ogranicza
+czytnik poleceń, nie AGP (prawdopodobne; rozstrzygnie D0.3, lista w pamięci karty). 0x2364 nie
+ruszaliśmy: w i1 opisuje tylko kanał 2, którego listy nie używają.
+
+Pola AGP są czystymi ustawieniami protokołu i kolejności żądań, nie zegarami ani timingami.
+Najgorszy skutek błędnego ustawienia to zawieszenie układu, z którego wychodzi się restartem.
+Pola arbitrażu pamięci przy złym ustawieniu mogą dać migotanie albo śmieci na ekranie (kolejka obrazu
+nie nadąża); to też znika po restarcie, ale wymaga większej ostrożności.
+
+## 3. Lista usprawnień według priorytetu
+
+Priorytet = szansa na wyraźny wzrost FPS w pełnoekranowych grach D3D. Najpierw punkty, w których
+sterownik może ograniczać układ; każdy zaczyna się pomiarem na własnych listach (bez kodu Tridenta),
+który może go zamknąć.
+
+### D0. Pomiary (warunek reszty, 2–3 dni)
+
+0. **Pola AGP układu: zrobione, bez zysku** (punkt 2, `AGPCTL.EXE`). Pierwotny opis: Ta sama lista NOP-ów i zapisów rejestrów, mierzona w ns
+   na słowo, z 0x236C bit 22 (długie odczyty), potem bit 23 (wysoki priorytet), potem progi 0x2364.
+   Po każdym przebiegu przywrócić 0x10000000 i 0. Jeśli pobieranie przyspieszy, ten sam bit
+   wpisuje nasz HAL przed startem list oryginału (D2) i ICD.
+1. **Położenie Z względem koloru.** LISTTEST albo D3DBENCH z powierzchnią wypełniającą między
+   buforem tylnym a Z: przesunięcie Z o 0, 512 KB, 1, 2, 4 MB i o połowę wiersza SDRAM; ten sam
+   test Z (123 Mpix/s) i dwie tekstury z Z (69 Mpix/s). Jeśli wynik zależy od przesunięcia,
+   mamy D1.
+2. **Koszt przygotowania trójkąta.** Własne listy z tysiącami trójkątów 2×2 px: format wierzchołka
+   pełny i najkrótszy (0x2818), perspektywa, kolor zwierciadlany, mgła, Z, culling w układzie
+   (0x2C04 bit 27) włączone i wyłączone. Wynik: µs na trójkąt dla każdego bitu. Jeśli któryś
+   włącznik ustawiany przez oryginał bez potrzeby kosztuje dużo, mamy D2.
+3. **Lista w pamięci karty.** LISTTEST z buforem listy w VRAM zamiast AGP (o ile 0x2350 przyjmie
+   adres pamięci karty): czy 23 ns na słowo to granica czytnika, czy opóźnienie AGP.
+4. **Clear.** Wypełnienie Z i koloru silnikiem 2D (32 bit na piksel podwójny) wobec czworokąta 3D
+   oryginału, w MB/s.
+5. **3DMark w rozbiciu.** Tryb wsadowy (`/batchrun`) albo okno szczegółów przez `LOGWAIT -dump`:
+   wyniki testów osobno, dwa przebiegi; `[hal] capture` (pierścień) w czasie testów: słowa
+   na trójkąt, formaty wierzchołka, Clear, stany. Do tego przełączniki diagnostyczne w pośredniku
+   (bez Z, bez tekstur, bez mieszania, viewport 1×1), żeby rozdzielić czas na wypełnianie, Z,
+   tekstury i geometrię.
+
+### D1. Położenie buforów (P1, jeśli D0.1 pokaże zależność)
+
+- W trybie `new` przy tworzeniu powierzchni Z (i łańcucha Flip) ustawić przydział tak, żeby Z
+  i bufor koloru trafiały do różnych banków SDRAM, np. powierzchnią wypełniającą z wolnej sterty.
+  Ten sam mechanizm przejdzie do ICD (`gl/surf.c`).
+- Zysk (szacunek): do 10–25% na pikselach z testem Z, czyli w większości scen 3D. Bez zmiany obrazu.
+
+### D2. Krótszy i tańszy trójkąt (P1, jeśli D0.2 albo D0.3 pokażą zysk)
+
+- Własna emisja trójkątów dla zamkniętych partii D3DTLVERTEX (część N3 z docs/06): najkrótszy
+  format wierzchołka dla stanu, bez zbędnych włączników z D0.2, ponowne użycie wierzchołków
+  w paskach i listach indeksowanych (16 → 6–7 słów), pomijanie powtórzonej komendy (docs/30).
+  Kod emisji istnieje w ICD (`gl/hwtri.c`). Reszta DP2 zostaje w oryginale.
+- Jeśli D0.3 pokaże szybsze pobieranie z VRAM: bufory list w pamięci karty dla scen z dużą liczbą
+  trójkątów.
+- Zysk: w scenach z 30–50 tys. trójkątów (3DMark „high detail”) 6–10 ms na klatkę samego
+  pobierania, więcej, jeśli setup zależy od formatu. Ryzyko średnie (stan kontekstu oryginału).
+
+### D3. Test alfa przy mieszaniu przezroczystości (P1, bez zmiany obrazu)
+
+- Przy mieszaniu SRCALPHA/INVSRCALPHA albo SRCALPHA/ONE bez testu alfa dopisać test alfa > 0:
+  fragment z alfą 0 nic nie zmienia, a układ nie czyta wtedy i nie zapisuje celu. W ICD
+  (`alphazero`) dało to w Quake 3 +1,6% i mniej długich klatek.
+- Realizacja w pośredniku: stany dopisane do DP2 albo poprawka rejestrów cieniowych kontekstu.
+
+### D4. Clear (P2, według D0.4)
+
+- 4,7 ms pracy układu na klatkę w 1024×768 przy 63% pasma. Szybsze wypełnienie albo pominięcie
+  Clear koloru, gdy klatka jest w całości nadpisywana bez mieszania (trudne do udowodnienia).
+- Zysk: do ok. 1,5 ms na klatkę.
+
+### D5. Opcje zmieniające obraz (P2, domyślnie wyłączone, zakładka „3D Driver”)
+
+| Opcja | Mechanizm | Spodziewany efekt |
+| --- | --- | --- |
+| Tekstury 16-bitowe | nie zgłaszać formatów 8888 (`TextureFormatCnt`) | połowa pasma tekstur w grach z 32-bitowymi |
+| Filtr dwuliniowy zamiast trójliniowego | `MIPFILTER_LINEAR` → `POINT` | szybsze próbkowanie |
+| Przesunięcie LOD +0,5 | dopisanie do LODBIAS | mniej pasma tekstur, lekko rozmyty obraz |
+| Z 16-bitowy | nie zgłaszać Z24/32 | połowa pasma Z |
+| Kompresja tekstur DXT przy wgrywaniu | zamiana RGB565/4444 na DXT1/3 (układ obsługuje DXT, docs/08) | 4–8× mniej pasma tekstur, straty jakości |
+
+### D6. D3D w oknie bez opróżniania potoku (P2, tylko okno)
+
+- E1 (`[new] e1=1`): test `vb` w oknie 9,7 → 6,7 ms. Brakuje testu przełączania na DOS,
+  zmiany trybu i wielu kontekstów (docs/06). Zysk 30–45% w oknie, zero w pełnym ekranie.
+
+### D7. Tekstury w AGP (P3)
+
+- Oryginał zgłasza 15 MB lokalnie i 20 MB w AGP (`AGPTexSys=1`). Zmierzyć w „Texture rendering
+  speed”, ile kosztuje próbkowanie z AGP; ewentualnie lepszy wybór tekstur lokalnych.
+
+### D8. CPU w `DrawPrimitives2` i badania (P3)
+
+- 0,19 µs na trójkąt w oryginale, 4–12% czasu w 3DMark: przy grach czekających na układ nie da FPS.
+- Ścieżka C (wierzchołki pobierane przez układ) była wolniejsza i zawieszała układ; T&L bez dowodu
+  w rev. 63 (docs/12, docs/17).
+
+## 4. Kolejność
+
+1. D0.0 (pola AGP), D0.1–D0.4 (własne listy, ok. 1–2 dni) i D0.5 (3DMark w rozbiciu).
+2. D1 i D2 według wyników D0, potem D3.
+3. D4–D6 jako kolejne kroki; D5 jako opcje dla użytkownika.
+
+Kryteria: 3DMark 2000 Pro wsadowo (dwa przebiegi, wynik i testy osobno), D3DBENCH i zrzuty
+`shots-orig` bez różnic dla punktów bez zmiany obrazu, pętla stabilności z GDI i przełączaniem
+na DOS. Cel: poziom TNT2 M64 w 3DMark (ok. 1900–2000 pkt, +15–20%).
