@@ -773,6 +773,8 @@ static DWORD impl_flip(void *data, CB1 orig)
      * przy D3D robi Flip sam i też honoruje tę flagę). */
     if (g_groups & NEW_NOVSYNC)
         f->dwFlags |= DDFLIP_NOVSYNC;
+    else if (g_groups & NEW_FORCEVSYNC)
+        f->dwFlags &= ~DDFLIP_NOVSYNC;      /* diagnoza: zawsze z vsync, także gdy aplikacja nie chce */
     if (g_contexts || !cur || !tgt || special(cur) || special(tgt) || (f->dwFlags & ~FLIP_OK_FLAGS)
         || (*(volatile DWORD *)(g_G + G_FLAGS62) & 0xC))
         return call_orig(orig, data);       /* nakładki, przeplot, stereo, inna ścieżka ekranu */
@@ -922,6 +924,8 @@ static DWORD read_groups(void)
         g |= NEW_E1;
     if (GetPrivateProfileIntA("new", "novsync", 0, MODE_FILE))
         g |= NEW_NOVSYNC;
+    if (GetPrivateProfileIntA("new", "forcevsync", 0, MODE_FILE))
+        g |= NEW_FORCEVSYNC;
     return g;
 }
 

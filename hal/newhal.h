@@ -46,5 +46,7 @@ DWORD new_groups(void);
 #define NEW_NOVSYNC 0x40u       /* novsync= każdy Flip bez czekania na odświeżenie (dodaje
                                    DDFLIP_NOVSYNC, także gdy Flip robi oryginał przy D3D);
                                    wymaga flip=1, domyślnie wyłączona */
+#define NEW_FORCEVSYNC 0x80u    /* forcevsync= diagnoza: każdy Flip z vsync (zdejmuje
+                                   DDFLIP_NOVSYNC); novsync ma pierwszeństwo, domyślnie wyłączona */
 
 #endif
