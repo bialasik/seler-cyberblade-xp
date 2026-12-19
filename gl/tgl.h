@@ -46,7 +46,8 @@ struct tgl_cfg {
     int lpresent;   /* 1 = SwapBuffers w oknie: kopia na ekran w liście ICD (G5), 0 = Blt HAL-a */
     int vreuse;     /* 1 = trójkąt dzielący krawędź z poprzednim wysyła jeden nowy wierzchołek (G5) */
     int alphazero;  /* pomijanie całkowicie przezroczystych fragmentów przy mieszaniu */
-    int alphaclip;  /* obcinanie dużych sprite’ów do otoczki niezerowej alfy */
+    int alphaclip;  /* 1 = obcinanie dużych sprite’ów do otoczki niezerowej alfy, 2 = obrys jako
+                     * nożyczki układu bez nowych wierzchołków (domyślnie, W2.1) */
     int alphacut;   /* z alphazero: pomijanie też fragmentów z alfa <= alphacut/255 (zmienia
                      * obraz, domyślnie 0) */
     int lazy;       /* lista rośnie, dopóki układ pracuje (G5) */

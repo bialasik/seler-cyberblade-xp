@@ -427,7 +427,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (tgl_cfg.coverage)
             tgl_cfg.frametimes = 1;
         tgl_cfg.alphazero = GetPrivateProfileIntA("gl", "alphazero", 1, TGL_INI);
-        tgl_cfg.alphaclip = GetPrivateProfileIntA("gl", "alphaclip", 0, TGL_INI);
+        tgl_cfg.alphaclip = GetPrivateProfileIntA("gl", "alphaclip", 2, TGL_INI);
         tgl_cfg.alphacut = GetPrivateProfileIntA("gl", "alphacut", 0, TGL_INI);
         tgl_cfg.lazy = GetPrivateProfileIntA("gl", "lazy", 1, TGL_INI);
         tgl_cfg.lazyfinish = GetPrivateProfileIntA("gl", "lazyfinish", 0, TGL_INI);

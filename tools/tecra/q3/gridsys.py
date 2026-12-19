@@ -45,7 +45,12 @@ def main():
                     inmsg += 1
                 else:
                     out.append((k, x, y, v, run[k][5][i]))
-        print(f'{os.path.basename(path)}: systematycznych poza komunikatami {len(out)},'
+        maxd = max((max(abs(p - q) for p, q in zip(gridcmp.chan(a), gridcmp.chan(b)))
+                    for _, _, _, a, b in out), default=0)
+        small = sum(1 for _, _, _, a, b in out
+                    if max(abs(p - q) for p, q in zip(gridcmp.chan(a), gridcmp.chan(b))) <= 16)
+        print(f'{os.path.basename(path)}: systematycznych poza komunikatami {len(out)}'
+              f' (w tym do 16/255: {small}, największa różnica kanału {maxd}),'
               f' w obszarze komunikatów {inmsg} (szum wzorca {noisy})')
         for k, x, y, a, b in out[:args.show]:
             print(f'  klatka {k} ({x},{y}) {a:#06x} -> {b:#06x}')

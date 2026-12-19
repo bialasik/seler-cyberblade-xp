@@ -41,6 +41,10 @@
  *       glReadPixels i porównanie z płaszczyzną w środkach pikseli: piksele zapisane poza
  *       trójkątem i odwrotnie (bez krawędzi), największy błąd w jednostkach Z16, rozkład
  *       błędów oraz regresja błąd = ox*dz/dx + oy*dz/dy + c (przesunięcie próbki w px)
+ *   v   zamiast testów: duże sprite'y (W2.1, alphaclip=2): tekstura RGBA 64×64 z plamą alfy
+ *       i przezroczystymi narożnikami, CLAMP_TO_EDGE, SRC_ALPHA/ONE_MINUS_SRC_ALPHA, na tle
+ *       z teksturą, w perspektywie. Zrzuty GLB240 (bez mipmap), 241 (mipmapy, pochylone),
+ *       242 (bez mipmap, pochylone), potem czas klatki z 60 sprite'ami
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -118,7 +122,7 @@ static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
 static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill, g_mip, g_mipbias;
-static int g_dlight, g_feat, g_comb, g_gate, g_zacc;
+static int g_dlight, g_feat, g_comb, g_gate, g_zacc, g_spr;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
@@ -1959,6 +1963,137 @@ static int f_gate(void)
     return 0;
 }
 
+/* ---------- v: duże sprite'y (alphaclip=2) ---------- */
+
+static DWORD spr_seed;
+static float spr_f(float lo, float hi)
+{
+    spr_seed = spr_seed * 1103515245u + 12345u;
+    return lo + (hi - lo) * (float)((spr_seed >> 8) & 0xFFFF) / 65535.0f;
+}
+
+static GLuint spr_tex(int mip)
+{
+    static BYTE t[64 * 64 * 4], h[32 * 32 * 4];
+    int x, y, size = 64, level = 0;
+    GLuint tex;
+    for (y = 0; y < 64; y++)
+        for (x = 0; x < 64; x++) {
+            BYTE *p = &t[(y * 64 + x) * 4];
+            int dx = 2 * x - 63, dy = 2 * y - 63, r2 = dx * dx + dy * dy;
+            int a = r2 >= 52 * 52 ? 0 : 255 - r2 * 255 / (52 * 52);
+            p[0] = (BYTE)(128 + x * 2);
+            p[1] = (BYTE)(255 - y * 3);
+            p[2] = (BYTE)(64 + ((x ^ y) & 15) * 8);
+            p[3] = (BYTE)a;
+        }
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    for (;;) {
+        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, t);
+        if (!mip || size == 1)
+            break;
+        for (y = 0; y < size / 2; y++)
+            for (x = 0; x < size / 2; x++) {
+                int c;
+                for (c = 0; c < 4; c++)
+                    h[(y * (size / 2) + x) * 4 + c] = (BYTE)((t[((2 * y) * size + 2 * x) * 4 + c]
+                        + t[((2 * y) * size + 2 * x + 1) * 4 + c] + t[((2 * y + 1) * size + 2 * x) * 4 + c]
+                        + t[((2 * y + 1) * size + 2 * x + 1) * 4 + c]) / 4);
+            }
+        size /= 2;
+        level++;
+        memcpy(t, h, (size_t)size * size * 4);
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mip ? GL_LINEAR_MIPMAP_NEAREST : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+    return tex;
+}
+
+static void spr_scene(GLuint tex, int tilt, int n)
+{
+    int i;
+    spr_seed = 777u + (DWORD)tilt;
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glBindTexture(GL_TEXTURE_2D, g_tex);
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
+    glColor4f(1, 1, 1, 1);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex3f(-20, -15, -20);
+    glTexCoord2f(6, 0); glVertex3f(20, -15, -20);
+    glTexCoord2f(6, 4); glVertex3f(20, 15, -20);
+    glTexCoord2f(0, 4); glVertex3f(-20, 15, -20);
+    glEnd();
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    for (i = 0; i < n; i++) {
+        float x = spr_f(-8, 8), y = spr_f(-6, 6), z = spr_f(-18, -5), sz = spr_f(1.5f, 5);
+        glPushMatrix();
+        glTranslatef(x, y, z);
+        glRotatef(spr_f(0, 360), 0, 0, 1);
+        if (tilt)
+            glRotatef(spr_f(-60, 60), spr_f(0, 1), spr_f(0, 1), 0);
+        glColor4f(spr_f(0.5f, 1), spr_f(0.5f, 1), spr_f(0.5f, 1), spr_f(0.6f, 1));
+        glBegin(GL_QUADS);
+        glTexCoord2f(0, 0); glVertex3f(-sz, -sz, 0);
+        glTexCoord2f(1, 0); glVertex3f(sz, -sz, 0);
+        glTexCoord2f(1, 1); glVertex3f(sz, sz, 0);
+        glTexCoord2f(0, 1); glVertex3f(-sz, sz, 0);
+        glEnd();
+        glPopMatrix();
+    }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_TEXTURE_2D);
+}
+
+static int run_sprites(DWORD mult)
+{
+    GLuint plain = spr_tex(0), mipped = spr_tex(1);
+    unsigned long long t0;
+    DWORD f, frames = 30 * mult, tu;
+
+    glViewport(0, 0, g_w, g_h);
+    glClearColor(0.1f, 0.1f, 0.2f, 1);
+    set_3d();
+    spr_scene(plain, 0, 40);
+    ft_frame(240);
+    spr_scene(mipped, 1, 40);
+    ft_frame(241);
+    spr_scene(plain, 1, 40);
+    ft_frame(242);
+    /* 243: jak 240 z nożyczkami aplikacji x 100..539, y 60..419 (okno GL), Clear bez nich */
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glScissor(100, 60, 440, 360);
+    glEnable(GL_SCISSOR_TEST);
+    {
+        /* spr_scene czyści bufor: nożyczki obejmują też Clear, poza prostokątem zostaje tło */
+        spr_scene(plain, 0, 40);
+    }
+    glDisable(GL_SCISSOR_TEST);
+    ft_frame(243);
+    glFinish();
+    t0 = now();
+    for (f = 0; f < frames; f++) {
+        spr_scene(mipped, 1, 60);
+        SwapBuffers(g_dc);
+        pump();
+    }
+    glFinish();
+    tu = us(now() - t0);
+    out("sprites: %lu us na klatke (60 sprite'ow, mipmapy)\r\n", tu / frames);
+    return glGetError() ? -1 : 0;
+}
+
 /* ---------- q: dokładność Z układu ---------- */
 
 static int g_zlog;
@@ -2375,6 +2510,8 @@ void WinMainCRTStartup(void)
                 g_gate = g_fill = 1;
             else if (*a == 'q')
                 g_zacc = 1;
+            else if (*a == 'v')
+                g_spr = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }
@@ -2383,7 +2520,7 @@ void WinMainCRTStartup(void)
     out("GLBENCH, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     build_geometry();
-    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : g_gate ? run_gate(mult) : g_zacc ? run_zacc(mult) : run_all(mult)) < 0) {
+    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : g_gate ? run_gate(mult) : g_zacc ? run_zacc(mult) : g_spr ? run_sprites(mult) : run_all(mult)) < 0) {
         out("BLAD w kroku %d, GetLastError %lu, glGetError %04x\r\n", g_step, GetLastError(),
             g_rc ? glGetError() : 0);
         code = g_step ? g_step : 1;

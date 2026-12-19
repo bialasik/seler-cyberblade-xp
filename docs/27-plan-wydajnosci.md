@@ -151,6 +151,9 @@ wierzchołki są nietknięte, więc siatka próbek ma dać **0 różnic** wzglę
 Obecne `alphaclip` dało 147 różnic. Przy zerze różnic i zysku w scenach 937–942 i 151
 ciężkich: włączyć domyślnie, `alphaclip` usunąć.
 
+*W2.1 wykonane 19.12.2026 jako `alphaclip=2` (sekcja 6). Kryterium 0 różnic okazało się
+nieosiągalne dla każdego użycia nożyczek układu, także `glScissor` aplikacji.*
+
 **W2.2. Pasy (4–8 na trójkąt),** tylko gdy W2.1 dało zysk, a W2.0 pokazało proporcjonalną
 oszczędność. Próg: kilka tysięcy pomijanych pikseli na dodatkową emisję (14 §3).
 
@@ -371,3 +374,41 @@ i z podziałem na pasy. Na razie W2.3 i W2.4 zamknięte.
 Narzędzia: GLBENCH a (bramka), q (dokładność Z), `grid=1` z `gridcmp.py` i `gridsys.py`.
 Uwaga przy pomiarach: Quake 3 zapisuje cvary z linii poleceń w `q3config.cfg`
 (`cg_draw2D 0` zostało na kolejne przebiegi). Po próbach przywrócić `+set cg_draw2D 1`.
+
+### W2.1 (19.12.2026)
+
+`alphaclip=2` (opis w 07, kod `asc_tri` w `gl/hwtri.c`): otoczka niezerowej alfy jak
+w `alphaclip=1`, ale do układu idzie oryginalny trójkąt z nożyczkami zawężonymi do obrysu
+przyciętego wielokąta (zapas 1 px). Nożyczki stanu wracają przed każdym prymitywem, Clear
+i przeliczeniem stanu.
+
+**Obraz.** GLBENCH v (nowa opcja: 40 sprite'ów 64×64 z plamą alfy, z mipmapami i bez,
+w perspektywie). Same przebiegi `alphaclip=0` powtarzalne (0 różnic). `alphaclip=2`: 163, 49
+i 94 piksele w zrzutach 240–242, największa różnica kanału 15/255; `alphaclip=1`: 441, 139
+i 487. Różnice leżą wewnątrz sprite'ów, nie przy otoczce. Ten sam obraz 240 z nożyczkami
+aplikacji na prostokąt 440×360 (zrzut 243, bez naszej logiki) różni się wewnątrz
+prostokąta w 60 pikselach, także do 15/255. Pewne: układ liczy interpolację od brzegu
+nożyczek i zaokrągla inaczej. Kryterium „0 różnic” z planu jest więc nieosiągalne;
+przyjęte kryterium: różnice tej klasy co przy zwykłych nożyczkach. Gra (`grid=1`, pięć
+przebiegów wzorca): 17 różnic systematycznych, z tego 11 do 16/255, największa 66/255;
+kontrole bez zmian obrazu mają 9–12 z największą 74–98. `alphaclip=1` dawał w grze
+różnice ponad 150/255 (09).
+
+| demo001, profil Z | Suma [s] | p95 / p99 [ms] | 5% najwolniejszych [ms] | fps |
+| --- | ---: | ---: | ---: | ---: |
+| 1024×768, w0 | 56,58 / 56,57 | 63,1 / 84,8 | 76,96 / 76,70 | 23,8 |
+| 1024×768, `alphaclip=2` | 56,06 / 56,05 | 60,9 / 84,7, 60,6 / 84,2 | 74,75 / 74,67 | 24,0 / 24,0 |
+| 640×480 pełny ekran, w0 | 27,56 / 27,56 | 29,1 / 36,6 | 33,77 / 33,80 | 48,8 / 48,9 |
+| 640×480 pełny ekran, `alphaclip=2` | 27,53 / 27,42 | 28,4 / 37,5 | 33,34 / 33,13 | 48,9 / 49,1 |
+
+12 292 zawężenia i 592 pominięte trójkąty w demie, 463 mln px obrysów poza nożyczkami
+(ok. 340 tys. px na klatkę). Zysk tej samej skali co wierzchołki `alphaclip=1` (0,5 s
+w profilu E, 09), bez dodatkowych wierzchołków i bez kosztu CPU. Opcja zmienia obraz
+(na poziomie zwykłych nożyczek); użytkownik zdecydował 19.12.2026: domyślnie włączona
+(`alphaclip=2`). Po zmianie domyślnej GLBENCH z 9/9, l 3/3, x 7/7 i c 3/3 bez różnic
+względem W1 (te sceny nie mają kandydatów).
+
+**W2.2 (pasy)** nie ma sensu: prostokąt obejmuje już tyle co wielokąt `alphaclip=1`,
+a wąskie pasy kosztują 100–150 ns na początek wiersza (W2.0). W2 zakończone: razem z
+`zskip` układ zyskuje w 1024×768 najwyżej ok. 0,7 ms na klatkę, daleko od 13,5 ms
+potrzebnych do 35 fps w profilu Z.

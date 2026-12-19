@@ -186,6 +186,10 @@ struct hwtri {
     int tex0;                       /* indeks u0 w wierzchołku */
     int front, front_first;         /* sortowanie grup w obrębie listy */
     int scis_empty;                 /* nożyczki puste: nic nie rysować */
+    int asc_on;                     /* alphaclip=2: w regs nożyczki zawężone dla jednego trójkąta */
+    DWORD asc_80, asc_84;           /* nożyczki stanu (do przywrócenia) */
+    DWORD asc_tris, asc_dropped;
+    double asc_saved;               /* pole obrysu trójkąta poza zawężonymi nożyczkami */
     int zcand;                      /* zskip: test LESS/LEQUAL bez zapisu, można go pominąć */
     int zskipping;                  /* zskip=2: w regs test Z zdjęty dla udowodnionego trójkąta */
     int unfilled;                   /* glPolygonMode inny niż GL_FILL */
@@ -1283,6 +1287,108 @@ void hwtri_zskip_log(void)
     memset(&zs_all, 0, sizeof zs_all);
 }
 
+/* ------------------------------------------------------------- alphaclip=2 */
+
+/* Nożyczki stanu z powrotem przed każdym prymitywem i Clear (W2.1). */
+static inline void asc_restore(struct hwtri *h)
+{
+    if (h->asc_on) {
+        h->asc_on = 0;
+        h->regs[S2C80] = h->asc_80;
+        h->regs[S2C84] = h->asc_84;
+        h->dirty = 1;
+    }
+}
+
+static inline int asc_floor(float x)
+{
+    return x >= 0 ? (int)x : -(int)(-x) - ((float)(int)x != x);
+}
+
+/* W2.1 (docs/27): obrys części trójkąta z niezerową alfą (otoczka jak alphaclip) jako
+ * nożyczki układu; wierzchołki bez zmian, więc fragmenty wewnątrz obrysu dostają te same
+ * wartości. Poza obrysem alfa tekstury jest zerowa, a ścieżka alphazero i tak je odrzuca.
+ * -1: trójkąt całkiem poza otoczką (pominąć), 0: bez zmian, 1: nożyczki zawężone. */
+static int asc_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const GLfloat *v2,
+                   float cc)
+{
+    const struct alpha_bounds *mask = h->alpha;
+    const GLfloat *src[3] = { v0, v1, v2 };
+    GLfloat P[2][SQ_MAXV][SQ_N];
+    const GLfloat *orig[2][SQ_MAXV];
+    int o0, o1, o2, n = 3, cur = 0, i, k;
+    struct zb_rect s = zs_rect(h);
+    GLfloat lx, hx, ly, hy;
+    int l, r, t, b;
+    double box, cut;
+
+    o0 = alpha_out(mask, v0);
+    o1 = alpha_out(mask, v1);
+    o2 = alpha_out(mask, v2);
+    if ((o0 | o1 | o2) < 0 || (h->alpha_mip && !alpha_base(v0, v1, v2, cc, mask->side)))
+        return 0;
+    if (!(o0 | o1 | o2))
+        return 0;
+    if (o0 & o1 & o2) {
+        h->asc_dropped++;
+        return -1;
+    }
+    for (i = 0; i < 3; i++) {
+        const GLfloat *v = src[i];
+        GLfloat *d = P[0][i];
+        memset(d, 0, sizeof P[0][0]);
+        d[0] = v[0]; d[1] = v[1]; d[2] = v[2]; d[3] = v[3];
+        d[4] = v[5] * v[3]; d[5] = v[6] * v[3];
+        orig[0][i] = v;
+    }
+    for (k = 0; k < 8 && n >= 3; k++) {
+        if (!((o0 | o1 | o2) & (1 << k)))
+            continue;
+        n = tex_clip_plane(k, mask, n, P[cur], orig[cur], P[!cur], orig[!cur]);
+        if (n < 0)
+            return 0;
+        cur = !cur;
+    }
+    if (n < 3) {
+        h->asc_dropped++;
+        return -1;
+    }
+    lx = hx = P[cur][0][0];
+    ly = hy = P[cur][0][1];
+    for (i = 1; i < n; i++) {
+        lx = MIN2(lx, P[cur][i][0]); hx = MAX2(hx, P[cur][i][0]);
+        ly = MIN2(ly, P[cur][i][1]); hy = MAX2(hy, P[cur][i][1]);
+    }
+    if (!(lx > -4096.0f && hx < 4096.0f && ly > -4096.0f && hy < 4096.0f))
+        return 0;
+    /* Środki pikseli w liczbach całkowitych; zapas 1 px z każdej strony. */
+    l = MAX2(asc_floor(lx) - 1, s.l);
+    t = MAX2(asc_floor(ly) - 1, s.t);
+    r = MIN2(asc_floor(hx) + 2, s.r);
+    b = MIN2(asc_floor(hy) + 2, s.b);
+    if (l >= r || t >= b) {
+        h->asc_dropped++;
+        return -1;
+    }
+    /* Zysk: obrys trójkąta w nożyczkach minus nowy prostokąt. */
+    lx = MIN2(MIN2(v0[0], v1[0]), v2[0]); hx = MAX2(MAX2(v0[0], v1[0]), v2[0]);
+    ly = MIN2(MIN2(v0[1], v1[1]), v2[1]); hy = MAX2(MAX2(v0[1], v1[1]), v2[1]);
+    box = (double)(MIN2(hx, (GLfloat)s.r) - MAX2(lx, (GLfloat)s.l))
+        * (double)(MIN2(hy, (GLfloat)s.b) - MAX2(ly, (GLfloat)s.t));
+    cut = box - (double)(r - l) * (double)(b - t);
+    if (cut < 4096.0)
+        return 0;
+    h->asc_80 = h->regs[S2C80];
+    h->asc_84 = h->regs[S2C84];
+    h->asc_on = 1;
+    h->regs[S2C80] = 0x8000u | (DWORD)b | (DWORD)t << 16;
+    h->regs[S2C84] = 0x20000000u | (DWORD)r | (DWORD)l << 16;
+    h->dirty = 1;
+    h->asc_tris++;
+    h->asc_saved += cut;
+    return 1;
+}
+
 /* ------------------------------------------------------------- rysowanie */
 
 static void sw_end(struct hwtri *h)
@@ -1389,6 +1495,7 @@ static void emit_quad(struct hwtri *h, GLfloat q[4][10])
     int vw = h->vw;
     DWORD *p;
 
+    asc_restore(h);
     if (tgl_cfg.zskip && h->zrb) {
         zs_restore(h);
         if ((h->regs[S2C04] & (EN_ZTEST | EN_ZWRITE)) == (EN_ZTEST | EN_ZWRITE)) {
@@ -1753,6 +1860,7 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
     DWORD *p;
     int vw;
 
+    asc_restore(h);
     if (culled(ctx, cc)) {
         h->culled++;
         return;
@@ -1809,8 +1917,13 @@ static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         h->ac_dropped++;
         return;
     }
-    if (h->alpha && !h->spec && FABSF(cc) >= 8192 && sq_tri(h, v0, v1, v2, h->alpha, cc))
-        return;
+    if (h->alpha && !h->spec && FABSF(cc) >= 8192) {
+        if (tgl_cfg.alphaclip == 2) {
+            if (asc_tri(h, v0, v1, v2, cc) < 0)
+                return;
+        } else if (sq_tri(h, v0, v1, v2, h->alpha, cc))
+            return;
+    }
     if (h->sqclip && sq_tri(h, v0, v1, v2, NULL, cc))
         return;
     vw = h->vw;
@@ -2117,7 +2230,10 @@ void hwtri_destroy(struct hwtri *h)
             h->swprims, h->switches, h->clears, h->swclears, h->texblocks, h->reused);
     tgl_log("hwtri: linii %lu, punktów %lu (czworokąty w liście), Clear czworokątem %lu",
             h->lines, h->points, h->qclears);
-    if (tgl_cfg.alphaclip)
+    if (tgl_cfg.alphaclip == 2)
+        tgl_log("hwtri: alphaclip=2: zawężonych nożyczek %lu, pominiętych %lu, pole poza nożyczkami"
+                " %lu tys. px", h->asc_tris, h->asc_dropped, (DWORD)(h->asc_saved / 1000));
+    else if (tgl_cfg.alphaclip)
         tgl_log("hwtri: alphaclip: obciętych %lu, pominiętych %lu, dodatkowych %lu",
                 h->alpha_clipped, h->alpha_dropped, h->alpha_extra);
     if (tgl_cfg.alphacut)
@@ -2154,6 +2270,7 @@ static void update(GLcontext *ctx)
         return;
     if (tgl_cfg.tri && !tgl_list.ok)
         tgl_list_open();
+    h->asc_on = 0;                          /* eval_buffers ustawia nożyczki od nowa */
     eval_buffers(h);
     h->why = h->wa = h->wb = h->wc = 0;
     r = eval_reasons(h);
@@ -2255,6 +2372,7 @@ static int quad_clear(struct hwtri *h, int x, int y, int w, int hh, int color, i
 
     if (!tgl_list.ok || !h->crb || (!color && !depth && !stencil))
         return 0;
+    asc_restore(h);
     memcpy(r, h->regs, sizeof r);
     r[S2C94] = color ? color_mask(ctx->Color.ColorMask[0]) : 0;
     if (depth) {
