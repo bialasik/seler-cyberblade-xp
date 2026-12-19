@@ -18,6 +18,7 @@
 #include "tgl.h"
 #include "../hal/w16lock.h"
 #include "../hal/tridicd.h"
+#include "cpuprof.h"
 
 static struct {
     CRITICAL_SECTION cs;
@@ -796,7 +797,17 @@ void tgl_prof_log(void)
 /* Co listkb sprawdzenie: układ bezczynny, to uruchamiamy zapisane; pracuje (lazy), to lista
  * rośnie dalej bez czekania, do końca odcinka. Wtedy układ nie stoi, gdy CPU wolniej pisze
  * listę, niż układ ją wykonuje, a CPU nie czeka, gdy jest odwrotnie. */
+static int list_room_in(DWORD words);
+
 int tgl_list_room(DWORD words)
+{
+    CPX_BEGIN(t0);
+    int r = list_room_in(words);
+    CPX_END(t0, CPX_ROOM);
+    return r;
+}
+
+static int list_room_in(DWORD words)
 {
     tgl_list_take();
     if (tgl_list.p + words <= tgl_list.end)

@@ -12,6 +12,7 @@
  */
 #include <stdarg.h>
 #include "tgl.h"
+#include "cpuprof.h"
 
 /* Nie dołączamy GL/gl.h: prototypy mgl* niżej są celowo bez typów. */
 typedef void (*tgl_proc)(void);
@@ -72,7 +73,7 @@ typedef void (APIENTRY *PFN_SETPROCTABLE)(const ICDTABLE *);
 #include "drivers/windows/icd/icdlist.h"
 #undef ICD_ENTRY
 
-static const ICDTABLE g_icd_table = { ICD_TABLE_SIZE, {
+static ICDTABLE g_icd_table = { ICD_TABLE_SIZE, {
 #define ICD_ENTRY(func) (PROC)mgl##func,
 #include "drivers/windows/icd/icdlist.h"
 #undef ICD_ENTRY
@@ -309,6 +310,11 @@ const ICDTABLE *APIENTRY DrvSetContext(HDC hdc, HGLRC h, PFN_SETPROCTABLE cb)
         return NULL;
     }
     tgl_log("DrvSetContext(hwnd %08lx, %08lx)", (DWORD)WindowFromDC(hdc), (DWORD)h);
+    if (tgl_cfg.cpuprof) {
+        static int once;
+        if (!once++)
+            cpuprof_init(g_icd_table.table, ICD_TABLE_SIZE, (PROC)mglDrawElements);
+    }
     return &g_icd_table;
 }
 
@@ -359,6 +365,8 @@ PROC APIENTRY DrvGetProcAddress(LPCSTR name)
     }
     if (name && *name == 'w')
         p = tgl_wgl_proc(name);
+    if (name && tgl_cfg.cpuprof)
+        p = cpuprof_proc(name, p);
     tgl_log("DrvGetProcAddress(%s) = %08lx", name ? name : "(null)", (DWORD)p);
     return p;
 }
@@ -433,10 +441,13 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.lazyfinish = GetPrivateProfileIntA("gl", "lazyfinish", 0, TGL_INI);
         tgl_cfg.frontsort = GetPrivateProfileIntA("gl", "frontsort", 0, TGL_INI);
         tgl_cfg.bgdefer = GetPrivateProfileIntA("gl", "bgdefer", 1, TGL_INI);
+        tgl_cfg.guard = GetPrivateProfileIntA("gl", "guard", 0, TGL_INI);
+        tgl_cfg.guardlim = GetPrivateProfileIntA("gl", "guardlim", 2048, TGL_INI);
         tgl_cfg.flip = GetPrivateProfileIntA("gl", "flip", 0, TGL_INI);
         tgl_cfg.zalways = GetPrivateProfileIntA("gl", "zalways", 0, TGL_INI);
         tgl_cfg.zskip = GetPrivateProfileIntA("gl", "zskip", 0, TGL_INI);
         tgl_cfg.grid = GetPrivateProfileIntA("gl", "grid", 0, TGL_INI);
+        tgl_cfg.cpuprof = tgl_cfg.log ? GetPrivateProfileIntA("gl", "cpuprof", 0, TGL_INI) : 0;
         tgl_cfg.delayus = GetPrivateProfileIntA("gl", "delayus", 0, TGL_INI);
         {
             char buf[160], *p = buf;
@@ -457,10 +468,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             exe[0] = 0;
         tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d vram=%d"
                 " tri=%d dither=%d listkb=%d tex=%d tex32=%d lclear=%d lpresent=%d vreuse=%d lazy=%d"
-                " alphazero=%d earlyclear=%d coverage=%d nokick=%d lodfix=%d sqclip=%d alphacut=%d lazyfinish=%d flip=%d frontsort=%d alphaclip=%d zskip=%d zmargin=%d grid=%d bgdefer=%d", exe, tgl_cfg.null, tgl_cfg.hw,
+                " alphazero=%d earlyclear=%d coverage=%d nokick=%d lodfix=%d sqclip=%d alphacut=%d lazyfinish=%d flip=%d frontsort=%d alphaclip=%d zskip=%d zmargin=%d grid=%d bgdefer=%d guard=%d", exe, tgl_cfg.null, tgl_cfg.hw,
                 tgl_cfg.vram, tgl_cfg.tri, tgl_cfg.dither, tgl_cfg.listkb, tgl_cfg.tex, tgl_cfg.tex32,
                 tgl_cfg.lclear, tgl_cfg.lpresent, tgl_cfg.vreuse, tgl_cfg.lazy, tgl_cfg.alphazero,
-                tgl_cfg.earlyclear, tgl_cfg.coverage, tgl_cfg.nokick, tgl_cfg.lodfix, tgl_cfg.sqclip, tgl_cfg.alphacut, tgl_cfg.lazyfinish, tgl_cfg.flip, tgl_cfg.frontsort, tgl_cfg.alphaclip, tgl_cfg.zskip, tgl_cfg.zmargin, tgl_cfg.grid, tgl_cfg.bgdefer);
+                tgl_cfg.earlyclear, tgl_cfg.coverage, tgl_cfg.nokick, tgl_cfg.lodfix, tgl_cfg.sqclip, tgl_cfg.alphacut, tgl_cfg.lazyfinish, tgl_cfg.flip, tgl_cfg.frontsort, tgl_cfg.alphaclip, tgl_cfg.zskip, tgl_cfg.zmargin, tgl_cfg.grid, tgl_cfg.bgdefer, tgl_cfg.guard);
     } else if (reason == DLL_PROCESS_DETACH) {
         tgl_log("koniec procesu");
         tgl_surf_flip_off();

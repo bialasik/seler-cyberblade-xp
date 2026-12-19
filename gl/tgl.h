@@ -57,6 +57,7 @@ struct tgl_cfg {
                      * (odstępstwo od specyfikacji glFinish, domyślnie 0) */
     int zalways;    /* próba: test Z ALWAYS bez zapisu zamiast wyłączonego testu */
     int zmargin;    /* zskip: zapas Z w jednostkach 1/65535 (domyślnie 8) */
+    int cpuprof;    /* W4.0: profil CPU ścieżki tablic (cpuprof.c), tylko przy log=1 */
     int grid;       /* diagnostyka: próbki obrazu przy SwapBuffers do GRID.BIN (surf.c) */
     DWORD fullshot[16];     /* przy grid: numery klatek (jak w GRID.BIN) z pełnym zrzutem
                              * tylnego bufora do C:\TRIDTEST\Fnnnnn.RAW (RGB565, wiersze od góry) */
@@ -66,6 +67,8 @@ struct tgl_cfg {
     int zskip;      /* W2.3: 1 = liczniki dowodów przejścia testu Z (granice w RAM),
                      * 2 = także test Z zdjęty dla udowodnionych trójkątów bez zapisu */
     int frontsort;  /* grupy nieprzezroczyste z dwiema teksturami bliższe najpierw */
+    int guard;      /* W4.1: trójkąty wychodzące za boki viewportu bez obcinania (pas ochronny) */
+    int guardlim;   /* granica pasa w pikselach: -guardlim … guardlim-1 */
     int bgdefer;    /* W3.1: tło Z=1 po pełnym Clear Z16 zbierane i wysyłane po zasłaniającym świecie
                      * (domyślnie 1, 0 wyłącza) */
     int flip;       /* 1 = SwapBuffers w pełnym ekranie przez zmianę początku obrazu (G5) */

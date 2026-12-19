@@ -57,6 +57,9 @@
  *       (pole 0,5–4 px), Z wierzchołków 0,95–0,9999 z rozstępem do 1e-4 (co czwarty do 3e-3),
  *       każdy sam po Clear Z do 0, ALWAYS z zapisem; odczyt Z16 obrysu: piksele zapisane,
  *       największe przekroczenie Z wierzchołków w górę i w dół, zapisy 0xFFFF
+ *   e   zamiast testów: pas ochronny (W4.1, guard=1): kliny 50…2100 px za bokami ekranu,
+ *       pokój w perspektywie, drugi przebieg EQUAL, mniejszy viewport; zrzuty GLB260-263,
+ *       czas klatki pokoju z dwoma przebiegami
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -134,7 +137,7 @@ static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
 static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill, g_mip, g_mipbias;
-static int g_dlight, g_feat, g_comb, g_gate, g_zacc, g_spr, g_sky, g_degen;
+static int g_dlight, g_feat, g_comb, g_gate, g_zacc, g_spr, g_sky, g_degen, g_guard;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
@@ -2445,6 +2448,193 @@ static DWORD zq_rnd(void)
 }
 static float zq_f(float lo, float hi) { return lo + (hi - lo) * (float)(zq_rnd() & 0xFFFFFF) / 16777215.0f; }
 
+/* ---------- e: pas ochronny (W4.1) ---------- */
+
+/* Trójkąty wychodzące za boki ekranu, zawsze przez glDrawElements(GL_TRIANGLES) z tablic
+ * (ścieżka, w której ICD z guard=1 pomija obcinanie Mesy).
+ *   260  rzut prostokątny: kliny z jednym wierzchołkiem 50…2100 px za każdym bokiem
+ *   261  pokój w perspektywie (ściany 6×6), dwie tekstury, Z LEQUAL z zapisem
+ *   262  jak 261 i drugi przebieg EQUAL z mieszaniem ONE, ONE (wieloprzebiegowe Quake 3)
+ *   263  jak 261 z viewportem mniejszym niż okno (pas niedozwolony, ICD obcina jak Mesa) */
+typedef struct { GLfloat xyz[3]; GLfloat st[2]; GLfloat lm[2]; GLubyte c[4]; } VG;
+#define GV_MAX 1200
+static VG g_gv[GV_MAX];
+static GLushort g_gi[GV_MAX * 2];
+static int g_gnv, g_gni;
+
+static void gv_add(float x, float y, float z, float s, float t, float u, float v, DWORD rgba)
+{
+    VG *p = &g_gv[g_gnv++];
+    p->xyz[0] = x; p->xyz[1] = y; p->xyz[2] = z;
+    p->st[0] = s; p->st[1] = t; p->lm[0] = u; p->lm[1] = v;
+    p->c[0] = (GLubyte)(rgba >> 24); p->c[1] = (GLubyte)(rgba >> 16);
+    p->c[2] = (GLubyte)(rgba >> 8); p->c[3] = (GLubyte)rgba;
+}
+
+static void gv_draw(int two)
+{
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(3, GL_FLOAT, sizeof(VG), g_gv[0].xyz);
+    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VG), g_gv[0].c);
+    if (two && p_client_active) {
+        p_client_active(0x84C1);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glTexCoordPointer(2, GL_FLOAT, sizeof(VG), g_gv[0].lm);
+        p_client_active(0x84C0);
+    }
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glTexCoordPointer(2, GL_FLOAT, sizeof(VG), g_gv[0].st);
+    if (p_lock)
+        p_lock(0, g_gnv);
+    glDrawElements(GL_TRIANGLES, g_gni, GL_UNSIGNED_SHORT, g_gi);
+    if (p_unlock)
+        p_unlock();
+    if (two && p_client_active) {
+        p_client_active(0x84C1);
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        p_client_active(0x84C0);
+    }
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
+}
+
+/* Kliny: wierzchołek d px za bokiem, podstawa 40 px w głąb ekranu. */
+static void guard_wedges(void)
+{
+    static const int d[7] = { 50, 300, 800, 1500, 1900, 2040, 2100 };
+    float W = (float)g_w, H = (float)g_h;
+    int side, k;
+    g_gnv = g_gni = 0;
+    for (side = 0; side < 4; side++)
+        for (k = 0; k < 7; k++) {
+            float a, b0, b1, ox, oy, bx0, by0, bx1, by1;
+            DWORD col = 0xFF000000u >> (8 * (k % 3)) | 0x404040FFu;
+            if (side < 2) {                     /* lewy, prawy: rzędy */
+                a = 30 + k * (H - 60) / 7;
+                b0 = a; b1 = a + 40;
+                ox = side ? W + d[k] : -(float)d[k];
+                oy = a + 20;
+                bx0 = bx1 = side ? W * 0.62f : W * 0.38f;
+                by0 = b0; by1 = b1;
+            } else {                            /* góra, dół: kolumny */
+                a = 30 + k * (W - 60) / 7;
+                b0 = a; b1 = a + 40;
+                oy = side == 3 ? H + d[k] : -(float)d[k];
+                ox = a + 20;
+                by0 = by1 = side == 3 ? H * 0.62f : H * 0.38f;
+                bx0 = b0; bx1 = b1;
+            }
+            g_gi[g_gni++] = (GLushort)g_gnv;
+            gv_add(ox, oy, 0, ox / 64, oy / 64, ox / 256, oy / 256, col);
+            g_gi[g_gni++] = (GLushort)g_gnv;
+            gv_add(bx0, by0, 0, bx0 / 64, by0 / 64, bx0 / 256, by0 / 256, 0xFFFFFFFFu);
+            g_gi[g_gni++] = (GLushort)g_gnv;
+            gv_add(bx1, by1, 0, bx1 / 64, by1 / 64, bx1 / 256, by1 / 256, 0x8080FFFFu);
+        }
+}
+
+/* Pokój 40×20×40 ze ścianami 6×6 czworokątów; kamera w środku, obrót. */
+static void guard_room(void)
+{
+    int f, i, j, n = 6;
+    g_gnv = g_gni = 0;
+    for (f = 0; f < 5; f++) {               /* podłoga, sufit, trzy ściany */
+        int base = g_gnv;
+        for (j = 0; j <= n; j++)
+            for (i = 0; i <= n; i++) {
+                float a = -1 + 2.0f * i / n, b = -1 + 2.0f * j / n, x, y, z;
+                DWORD col = 0xFFFFFFFFu - (DWORD)((i * 29 + j * 13 + f * 50) & 0x7F) * 0x01010100u;
+                switch (f) {
+                case 0:  x = 20 * a; y = -10; z = 20 * b; break;
+                case 1:  x = 20 * a; y = 10;  z = 20 * b; break;
+                case 2:  x = 20 * a; y = 10 * b; z = -20; break;
+                case 3:  x = -20; y = 10 * b; z = 20 * a; break;
+                default: x = 20;  y = 10 * b; z = 20 * a; break;
+                }
+                gv_add(x, y, z, 4 * a, 4 * b, a * 0.5f + 0.5f, b * 0.5f + 0.5f, col);
+            }
+        for (j = 0; j < n; j++)
+            for (i = 0; i < n; i++) {
+                GLushort v = (GLushort)(base + j * (n + 1) + i);
+                g_gi[g_gni++] = v; g_gi[g_gni++] = (GLushort)(v + 1); g_gi[g_gni++] = (GLushort)(v + n + 1);
+                g_gi[g_gni++] = (GLushort)(v + 1); g_gi[g_gni++] = (GLushort)(v + n + 2); g_gi[g_gni++] = (GLushort)(v + n + 1);
+            }
+    }
+}
+
+static void guard_scene(int pass2, float yaw)
+{
+    glClearColor(0.2f, 0.1f, 0.3f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    set_3d();
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LEQUAL);
+    glDisable(GL_BLEND);
+    sky_units(1);
+    glRotatef(-12, 1, 0, 0);
+    glRotatef(yaw, 0, 1, 0);
+    glTranslatef(3, 2, 5);
+    guard_room();
+    gv_draw(1);
+    if (pass2) {
+        sky_units(0);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glDepthMask(GL_FALSE);
+        glDepthFunc(GL_EQUAL);
+        glBindTexture(GL_TEXTURE_2D, g_lm);
+        gv_draw(0);
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LEQUAL);
+    }
+    sky_units(0);
+}
+
+static int run_guard(DWORD mult)
+{
+    unsigned long long t0;
+    DWORD f, frames = 60 * mult, tu;
+
+    glViewport(0, 0, g_w, g_h);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, g_w, g_h, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glClearColor(0.1f, 0.1f, 0.2f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    sky_units(1);
+    guard_wedges();
+    gv_draw(1);
+    sky_units(0);
+    ft_frame(260);
+    guard_scene(0, 31);
+    ft_frame(261);
+    guard_scene(1, 31);
+    ft_frame(262);
+    glViewport(40, 30, g_w - 80, g_h - 60);
+    guard_scene(0, 31);
+    glViewport(0, 0, g_w, g_h);
+    ft_frame(263);
+    t0 = now();
+    for (f = 0; f < frames; f++) {
+        guard_scene(1, 31 + (float)f);
+        glFinish();
+        SwapBuffers(g_dc);
+        pump();
+    }
+    tu = us(now() - t0);
+    out("guard: %lu us na klatke (pokoj z drugim przebiegiem, glFinish co klatke)\r\n", tu / frames);
+    return 0;
+}
+
 /* ---------- d: Z zdegenerowanych trójkątów (W3.1) ---------- */
 
 static int run_degen(DWORD mult)
@@ -2979,6 +3169,8 @@ void WinMainCRTStartup(void)
                 g_sky = g_fill = 1;
             else if (*a == 'd')
                 g_degen = 1;
+            else if (*a == 'e')
+                g_guard = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }
@@ -2987,7 +3179,7 @@ void WinMainCRTStartup(void)
     out("GLBENCH, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     build_geometry();
-    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : g_gate ? run_gate(mult) : g_zacc ? run_zacc(mult) : g_spr ? run_sprites(mult) : g_sky ? run_sky(mult) : g_degen ? run_degen(mult) : run_all(mult)) < 0) {
+    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : g_gate ? run_gate(mult) : g_zacc ? run_zacc(mult) : g_spr ? run_sprites(mult) : g_sky ? run_sky(mult) : g_degen ? run_degen(mult) : g_guard ? run_guard(mult) : run_all(mult)) < 0) {
         out("BLAD w kroku %d, GetLastError %lu, glGetError %04x\r\n", g_step, GetLastError(),
             g_rc ? glGetError() : 0);
         code = g_step ? g_step : 1;

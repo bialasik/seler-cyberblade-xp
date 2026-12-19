@@ -48,6 +48,7 @@
 #include "hwtri.h"
 #include "overdraw.h"
 #include "front.h"
+#include "cpuprof.h"
 #define ZB_MARGIN (tgl_cfg.zmargin)
 #include "zbound.h"
 
@@ -177,6 +178,8 @@ struct hwtri {
     DWORD *sv_p, sv_serial;
     GLuint sv_limit;                /* indeksy >= VB->Count to wierzchołki z obcinania */
     int sqclip;                     /* stan pozwala obciąć trójkąt do kwadratu tekstury */
+    int guard;                      /* W4.1: viewport obejmuje nożyczki, pas ochronny dozwolony */
+    DWORD guarded, guard_far;       /* trójkąty w pasie ochronnym / poza nim (obcina Mesa) */
     DWORD sq_clipped, sq_dropped, sq_extra;
     DWORD aop0;                     /* operacja alfa jednostki 0 */
     int acut;                       /* alphacut: trójkąty z alfą wierzchołków <= progu pomijane */
@@ -652,7 +655,11 @@ static GLuint eval_unit(struct hwtri *h, int u, struct tunit *t)
         WHY(h, W_FILTER, u, obj->MinFilter, 0, 0);
         return F_TEX;
     }
-    t->ti = hwtex_validate(ctx, obj, ctx->Texture.Unit[1-u]._Current);
+    {
+        CPX_BEGIN(tv);
+        t->ti = hwtex_validate(ctx, obj, ctx->Texture.Unit[1-u]._Current);
+        CPX_END(tv, CPX_TEXVAL);
+    }
     if (!t->ti) {
         WHY(h, W_LOAD, u, img->TexFormat, img->Width, img->Height);
         return F_TEX;
@@ -2082,7 +2089,16 @@ static int sq_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const G
     return 1;
 }
 
+static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2);
+
 static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
+{
+    CPX_BEGIN(t0);
+    hw_tri_in(ctx, e0, e1, e2);
+    CPX_END(t0, CPX_TRI);
+}
+
+static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
 {
     struct hwtri *h = H_(ctx);
     const GLfloat *v0 = vert(ctx, e0), *v1 = vert(ctx, e1), *v2 = vert(ctx, e2);
@@ -2303,6 +2319,7 @@ static void hw_start(GLcontext *ctx)
 {
     struct hwtri *h = H_(ctx);
     struct vertex_buffer *VB = &TNL_CONTEXT(ctx)->vb;
+    CPX_BEGIN(t0);
 
     VB->AttribPtr[VERT_ATTRIB_POS] = VB->NdcPtr;
     hw_install_attrs(h);
@@ -2310,6 +2327,7 @@ static void hw_start(GLcontext *ctx)
     h->bsv_p = NULL;
     h->sv_limit = VB->Count;
     h->front_first = h->front = tgl_cfg.frontsort && front_ok(h, VB);
+    CPX_END(t0, CPX_START);
 }
 
 static void hw_finish(GLcontext *ctx)
@@ -2320,6 +2338,81 @@ static void hw_finish(GLcontext *ctx)
 static void hw_prim(GLcontext *ctx, GLenum prim)
 {
     (void)ctx; (void)prim;
+}
+
+/* ------------------------------------------------------------- pas ochronny (W4.1) */
+
+/* Układ przyjmuje współrzędne okna z pasa ochronnego (oryginalny HAL zgłasza D3D
+ * −2048…+2047, docs/03) i obcina piksele nożyczkami. Mesa obcina do viewportu, więc pas
+ * wolno użyć tylko, gdy viewport obejmuje cały prostokąt nożyczek (inaczej układ narysowałby
+ * piksele poza viewportem). */
+static int guard_ok(const struct hwtri *h)
+{
+    const GLcontext *ctx = h->ctx;
+    const struct gl_viewport_attrib *v = &ctx->Viewport;
+    GLint x0 = 0, y0 = 0, x1 = (GLint)h->W, y1 = (GLint)h->H;
+
+    if (!tgl_cfg.guard || !h->crb)
+        return 0;
+    if (ctx->Scissor.Enabled) {
+        x0 = MAX2(ctx->Scissor.X, 0);
+        x1 = MIN2(ctx->Scissor.X + ctx->Scissor.Width, x1);
+        y0 = MAX2(ctx->Scissor.Y, 0);
+        y1 = MIN2(ctx->Scissor.Y + ctx->Scissor.Height, y1);
+    }
+    return v->X <= x0 && v->X + v->Width >= x1 && v->Y <= y0 && v->Y + v->Height >= y1;
+}
+
+/* Wołane przez łatkę Mesy 0003 (clip_elt_triangles) przed obcinaniem trójkąta. Trójkąt
+ * wychodzący tylko za boki viewportu, z wierzchołkami w pasie ochronnym, idzie do układu bez
+ * obcinania: dla wierzchołków poza viewportem liczymy współrzędne okna sami (Mesa zeruje dla
+ * nich współrzędne rzutowane), kopie wierzchołków leżą za VB->Count jak wierzchołki z
+ * obcinania Mesy. */
+static GLboolean hw_clip_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2, GLubyte ormask)
+{
+    struct hwtri *h = H_(ctx);
+    TNLcontext *tnl = TNL_CONTEXT(ctx);
+    struct vertex_buffer *VB = &tnl->vb;
+    const GLfloat (*coord)[4] = (const GLfloat (*)[4])VB->ClipPtr->data;
+    const GLfloat lo = -(GLfloat)tgl_cfg.guardlim, hi = (GLfloat)tgl_cfg.guardlim - 1;
+    GLuint e[3], i, vsize = tnl->clipspace.vertex_size;
+    GLfloat w[3][4];
+
+    if (!h || !h->guard || (ormask & ~(CLIP_RIGHT_BIT | CLIP_LEFT_BIT | CLIP_TOP_BIT | CLIP_BOTTOM_BIT)))
+        return GL_FALSE;
+    if (VB->ClipPtr->stride != 4 * sizeof(GLfloat) || VB->Count + 3 > VB->Size)
+        return GL_FALSE;
+    e[0] = e0; e[1] = e1; e[2] = e2;
+    for (i = 0; i < 3; i++) {
+        const GLfloat *c;
+        GLfloat oow;
+        if (!VB->ClipMask[e[i]])
+            continue;
+        c = coord[e[i]];
+        if (!(c[3] > 0.0f))
+            return GL_FALSE;
+        oow = 1.0F / c[3];
+        w[i][0] = h->vp[MAT_SX] * (c[0] * oow) + h->vp[MAT_TX];
+        w[i][1] = h->vp[MAT_SY] * (c[1] * oow) + h->vp[MAT_TY];
+        w[i][2] = h->vp[MAT_SZ] * (c[2] * oow) + h->vp[MAT_TZ];
+        w[i][3] = oow;
+        if (!(w[i][0] >= lo && w[i][0] <= hi && w[i][1] >= lo && w[i][1] <= hi)) {
+            h->guard_far++;
+            return GL_FALSE;
+        }
+    }
+    for (i = 0; i < 3; i++) {
+        GLubyte *dst;
+        if (!VB->ClipMask[e[i]])
+            continue;
+        dst = tnl->clipspace.vertex_buf + (VB->Count + i) * vsize;
+        memcpy(dst, tnl->clipspace.vertex_buf + e[i] * vsize, vsize);
+        memcpy(dst, w[i], sizeof w[i]);
+        e[i] = VB->Count + i;
+    }
+    h->guarded++;
+    hw_tri(ctx, e[0], e[1], e[2]);
+    return GL_TRUE;
 }
 
 static void install(struct hwtri *h, int hw)
@@ -2333,8 +2426,10 @@ static void install(struct hwtri *h, int hw)
     h->hw_funcs = hw;
     if (!hw) {
         _swsetup_Wakeup(ctx);
+        tnl->Driver.Render.ClipTri = NULL;
         return;
     }
+    tnl->Driver.Render.ClipTri = tgl_cfg.guard ? hw_clip_tri : NULL;
     tnl->Driver.Render.Start = hw_start;
     tnl->Driver.Render.Finish = hw_finish;
     tnl->Driver.Render.PrimitiveNotify = hw_prim;
@@ -2417,6 +2512,13 @@ void hwtri_run_pipeline(GLcontext *ctx)
 
     tgl_list_take();
 
+    if (tgl_cfg.cpuprof) {
+        unsigned long long t0 = tgl_tsc();
+        cpuprof_pipeline(ctx);
+        _tnl_run_pipeline(ctx);
+        cpuprof_pipe_time(tgl_tsc() - t0);
+        return;
+    }
     if (h && h->fbcur >= 0) {
         struct fbsig *s = &h->fb[h->fbcur];
         unsigned long long t0 = tgl_tsc();
@@ -2482,8 +2584,13 @@ void hwtri_destroy(struct hwtri *h)
     if (tgl_cfg.sqclip)
         tgl_log("hwtri: sqclip: obciętych %lu, pominiętych %lu, dodatkowych trójkątów %lu",
                 h->sq_clipped, h->sq_dropped, h->sq_extra);
+    if (tgl_cfg.guard)
+        tgl_log("hwtri: guard: trójkątów w pasie ochronnym %lu, poza nim (obcina Mesa) %lu",
+                h->guarded, h->guard_far);
     fb_log(h);
     hwtex_log_stats();
+    if (tgl_cfg.cpuprof)
+        cpuprof_log();                      /* przed tgl_prof_log, które zeruje licznik klatek */
     tgl_prof_log();
     if (tgl_cfg.grid)
         tgl_grid_dump();
@@ -2512,29 +2619,54 @@ static void update(GLcontext *ctx)
     if (tgl_cfg.tri && !tgl_list.ok)
         tgl_list_open();
     h->asc_on = 0;                          /* eval_buffers ustawia nożyczki od nowa */
-    eval_buffers(h);
+    {
+        CPX_BEGIN(t0);
+        eval_buffers(h);
+        CPX_END(t0, CPX_BUF);
+    }
     h->why = h->wa = h->wb = h->wc = 0;
-    r = eval_reasons(h);
-    if (!r)
+    {
+        CPX_BEGIN(t0);
+        r = eval_reasons(h);
+        CPX_END(t0, CPX_REASONS);
+    }
+    if (!r) {
+        CPX_BEGIN(t0);
         r |= eval_blend(h);
-    if (!r)
+        CPX_END(t0, CPX_BLEND);
+    }
+    if (!r) {
+        CPX_BEGIN(t0);
         r |= eval_tex(h);
+        CPX_END(t0, CPX_TEX);
+    }
     h->sqclip = 0;
     if (!r) {
+        CPX_BEGIN(t0);
         eval_regs(h);
+        CPX_END(t0, CPX_REGS);
+    }
+    if (!r) {
+        CPX_BEGIN(t0);
         eval_viewport(h);
+        CPX_END(t0, CPX_VIEW);
+    }
+    if (!r) {
+        CPX_BEGIN(t0);
         h->zskipping = 0;
         h->zcand = tgl_cfg.zskip && h->zrb
                    && (h->regs[S2C04] & (EN_ZTEST | EN_ZWRITE)) == EN_ZTEST
                    && (ctx->Depth.Func == GL_LESS || ctx->Depth.Func == GL_LEQUAL)
                    && !(h->regs[S2C00] & C00_STENCIL) && !ctx->Polygon.OffsetFill;
         h->sqclip = sqclip_ok(h);
+        h->guard = guard_ok(h);
         bg_eval(h);
         h->light = h->sqclip && tgl_cfg.sqclip == 2 ? hwtex_light_bounds(h->tobj[0]) : NULL;
         /* EN_ATEST bez testu aplikacji oznacza bezpieczną ścieżkę alphazero. */
         if (!(h->regs[S2C04] & EN_ATEST) || ctx->Color.AlphaEnabled
             || ctx->Polygon.OffsetFill || ctx->Light.ShadeModel == GL_FLAT || h->sqclip)
             h->alpha = NULL;
+        CPX_END(t0, CPX_REST);
     } else {
         h->units = 0;
         h->tobj[0] = h->tobj[1] = NULL;

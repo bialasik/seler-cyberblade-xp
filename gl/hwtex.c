@@ -21,6 +21,7 @@
  * Kod własny.
  */
 #include "tgl.h"
+#include "cpuprof.h"
 
 #include "main/glheader.h"
 #include "main/mtypes.h"
@@ -558,7 +559,9 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
     if (t->dirty & mask) {
         hwtri_bg_flush(1);
         if (maybe_busy(t) && !synced) {
+            CPX_BEGIN(ts);
             engine_sync();
+            CPX_END(ts, CPX_TEXSYNC);
             synced = 1;
         }
         for (i = 0; i < n; i++)

@@ -35,6 +35,7 @@
 #include "surf.h"
 #include "hwtri.h"
 #include "hwtex.h"
+#include "cpuprof.h"
 #include "swrast_setup/ss_context.h"
 #include "main/macros.h"
 #include <math.h>
@@ -721,6 +722,8 @@ struct tgl_ctx *tgl_ctx_create(HDC hdc, const struct tgl_pf *pf)
         return NULL;
     }
     TNL_CONTEXT(ctx)->Driver.RunPipeline = hwtri_run_pipeline;
+    if (tgl_cfg.cpuprof)
+        cpuprof_context(ctx);
     /* Mgła zawsze na wierzchołek (współczynnik z tnl), także przy GL_NICEST i w swrast:
      * układ ma mgłę z wierzchołka, a obie ścieżki dają wtedy ten sam obraz. */
     _tnl_allow_pixel_fog(ctx, GL_FALSE);

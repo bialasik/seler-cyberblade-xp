@@ -1,0 +1,29 @@
+--- a/src/mesa/tnl/t_context.h	2026-12-19 17:16:33
++++ b/src/mesa/tnl/t_context.h	2026-12-19 17:16:33
+@@ -429,6 +429,13 @@
+        * vertex attributes should be copied.
+        */
+ 
++      GLboolean (*ClipTri)( GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2,
++                            GLubyte ormask );
++      /* tridgl: called for an indexed triangle that needs clipping, before
++       * Mesa clips it.  Returning GL_TRUE means the driver has drawn it
++       * (e.g. inside the hardware guard band).  May be NULL.
++       */
++
+       void (*ClippedPolygon)( GLcontext *ctx, const GLuint *elts, GLuint n );
+       /* Render a polygon with <n> vertices whose indexes are in the <elts>
+        * array.
+--- a/src/mesa/tnl/t_vb_render.c	2026-12-19 17:16:33
++++ b/src/mesa/tnl/t_vb_render.c	2026-12-19 17:16:33
+@@ -169,7 +169,9 @@
+       if (ormask) {
+ 	 if (start < j)
+ 	    render_tris( ctx, start, j, 0 );
+-	 if (!(c1&c2&c3&CLIPMASK))
++	 if (!(c1&c2&c3&CLIPMASK) &&
++	     (!tnl->Driver.Render.ClipTri ||
++	      !tnl->Driver.Render.ClipTri( ctx, elt[j], elt[j+1], elt[j+2], ormask )))
+ 	    clip_tri_4( ctx, elt[j], elt[j+1], elt[j+2], ormask );
+ 	 start = j+3;
+       }

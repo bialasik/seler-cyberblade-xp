@@ -477,3 +477,89 @@ pikseli odrzuconych testem Z. Każda zmiana kolejności (także `frontsort`) ma 
 Opcja zmienia obraz na poziomie zmiany kolejności rysowania; użytkownik zdecydował
 19.12.2026: domyślnie włączona (`bgdefer=1`, `bgdefer=0` wyłącza). Następne: W3.2 (`frontsort`, kontrola pełnymi zrzutami) i ich
 połączenie z `bgdefer`.
+
+### W3.2 (19.12.2026)
+
+`frontsort` i `bgdefer` działają razem bez zmian w kodzie: zebrane tło trafia do listy za
+zarezerwowanymi grupami `frontsort`, a grupy sortowane (nieprzezroczyste, LEQUAL z zapisem
+Z) są dozwolone w czasie odroczenia. Przy domyślnym `bgdefer=1` sortowanie nic już nie daje
+(demo001, profil Z, przebiegi na przemian):
+
+| Konfiguracja | Suma [s] | p95 / p99 [ms] | ≥ 40 ms |
+| --- | ---: | ---: | ---: |
+| 1024×768, `bgdefer=1` | 54,24 / 54,16 | 60,0 / 81,9–82,3 | 524 / 517 |
+| 1024×768, `bgdefer=1`, `frontsort=1` | 54,33 / 54,39 | 60,0–60,2 / 82,2–82,3 | 530 / 533 |
+| 640×480, `bgdefer=1` | 27,06 | 28,1 / 36,5 | 10 |
+| 640×480, `bgdefer=1`, `frontsort=1` | 27,79 | 28,8 / 37,2 | 11 |
+
+Zysk z sortowania pochodził głównie z tła, które teraz odracza `bgdefer`; zostaje koszt CPU
+(+0,5 ms na klatkę w 640×480). `frontsort` zostaje wyłączony, kontrola obrazu niepotrzebna
+(logi `work/results/q3/w32-*`, zrzuty `work/results/w3/full-w32-*`). W3.3 (praca w przerwie
+po glFinish) ma niski priorytet i czeka; dalej W4.
+
+### W4.0 (19.12.2026)
+
+Profil CPU `cpuprof=1` (nowe `gl/cpuprof.c`, opis w 07): czasy `glDrawElements`,
+`draw_prims`, etapów tnl, budowy wierzchołków, obcinania Mesy i części ICD, liczniki blokad
+CVA i powtórzonych pozycji. Średnie od 100. klatki (bez wczytywania). Narzut profilu ok.
+0,5 ms na klatkę. demo001 640×480, profil Z, `bgdefer=1`, 20,1 ms na klatkę:
+
+| Część | ms/klatkę |
+| --- | ---: |
+| gra przed pierwszym rysowaniem (`frontend` w `prof`) | 5,6 |
+| `glDrawElements` razem (112 wywołań) | 7,6–8,3 |
+| — walidacja stanu Mesy i vbo (w tym `update` ICD 1,37) | 1,8 |
+| — import i wiązanie tablic (`draw_prims` bez potoku) | 1,6 |
+| — transformacja, test obcinania, dzielenie | 0,64 |
+| — budowa wierzchołków (`t_vertex`, emisja SSE, nigdy ogólna) | 0,54 |
+| — `hw_tri` (4377 wywołań, w tym `tgl_list_room` 0,40) | 2,0 |
+| — obcinanie Mesy: `Interp` 0,55 (948 wywołań), `ClippedPolygon` 0,55 | ok. 1,4 |
+| `update` ICD: `eval_tex` 0,66–0,69 (w tym `hwtex_validate` 0,28–0,31), reszta po 0,02–0,09 | 1,37 |
+| czekanie na układ: `finish` 1,4, `kickwait` ok. 2,0 | 3,4 |
+
+Wnioski:
+- **05 zamknięte.** Blokad 93 na klatkę, 1,25 rysowania na blokadę; w tej samej blokadzie,
+  z tą samą pozycją i macierzą powtarza się 722 z 7274 wierzchołków (9,9 %). Cały etap
+  transformacji to 0,64 ms, więc pamięć pozycji dałaby najwyżej ok. 0,06 ms.
+- **22 zbędne.** Emisja wierzchołków zawsze przez gotowe funkcje albo generator SSE.
+- **Obcinanie Mesy** to największa pojedyncza pozycja do usunięcia: VB z obcinaniem (46 na
+  klatkę) kosztują w etapie render 2,65 ms wobec 1,52 ms dla 59 VB bez obcinania; 382
+  trójkąty na klatkę dają 1353 wierzchołki wielokątów. Układ ma pas ochronny (D3D:
+  −2048…+2047, docs/03), więc to nowe zadanie W4.1, przed 26.
+- **26** dotyczy `hw_tri` i pętli Mesy (2,0 ms + część z ok. 1,4 ms), **11** `update`
+  (1,37 ms, połowa w `eval_tex`).
+
+### W4.1, pas ochronny (19.12.2026)
+
+Nowe zadanie z bramki W4.0 (poza listą 15, bliskie 26 i 13). Łatka Mesy
+`gl/mesa-patches/0003-cliptri-pas-ochronny.patch` dodaje `Driver.Render.ClipTri`, wołane
+w `clip_elt_triangles` przed `clip_tri_4`. ICD (`hw_clip_tri` w `gl/hwtri.c`, opcja
+`guard=1`) przyjmuje trójkąt, gdy maska obcinania ma tylko bity boków viewportu, każdy
+wierzchołek ma w > 0, a jego współrzędne okna mieszczą się w −2048…+2047 (pas D3D HAL-a,
+docs/03). Mesa zeruje współrzędne rzutowane wierzchołków poza viewportem, więc ICD liczy je
+z `ClipPtr` tym samym wzorem co `t_vertex`, a kopie wierzchołków kładzie za `VB->Count`, jak
+obcinanie Mesy (bez ponownego użycia przez pasy). Mesa obcina do viewportu, układ do
+nożyczek, więc pas działa tylko, gdy viewport obejmuje cały prostokąt nożyczek.
+
+GLBENCH e (nowa opcja): kliny 50…2100 px za każdym bokiem, pokój w perspektywie, drugi
+przebieg EQUAL, mniejszy viewport. Kliny do 2040 px rysują się poprawnie; 2100 px obcina
+Mesa. Obraz deterministyczny (powtórzenia bez różnic), od obcinania Mesy różni się
+interpolacją w trójkątach przecinających krawędź (260: 8921 px do 15/255, 261: 15 425 px do
+47/255, w powiększeniu bez widocznych różnic), mniejszy viewport (263) bez różnic. Względem
+rysowania programowego oba warianty mają ten sam rząd błędu (suma różnic +0,4–1,6 % dla
+pasa). Czas sceny z dwoma przebiegami 17,5–18,6 → 17,6 ms.
+
+| demo001, profil Z | Suma [s] | p95 / p99 [ms] | ≥ 40 ms |
+| --- | ---: | ---: | ---: |
+| 640×480, `guard=0` | 27,29 / 27,13 | 28,1–28,3 / 36,8–37,7 | 11 / 10 |
+| 640×480, `guard=1` | 26,66 / 26,71 | 27,7–27,8 / 35,6–36,1 | 8 / 9 |
+| 1024×768, `guard=0` | 54,23 / 54,19 | 60,1–60,2 / 81,8–82,2 | 518 / 523 |
+| 1024×768, `guard=1` | 53,32 / 53,36 | 58,6–58,9 / 80,5–80,8 | 482 / 484 |
+
+640×480 −0,39 ms na klatkę, 1024×768 −0,65 ms (mniej trójkątów i wierzchołków w liście:
+wachlarze po obcięciu zamiast jednego trójkąta). W pasie 98 % trójkątów, które Mesa
+obcinała (414 784 wobec 8393 poza pasem w przebiegu 640×480). Pełne zrzuty 12 klatek
+1024×768 (`full-w41-i1a` wobec `full-w32-i0a`): 177–7104 różnych pikseli na klatkę
+(kontrole: 0–70), w trójkątach przecinających krawędź (broń gracza, ściany przy bokach) i w
+napisach zależnych od czasu; w powiększeniu bez widocznych różnic. Opcja zmienia obraz, więc
+domyślnie wyłączona do decyzji użytkownika.
