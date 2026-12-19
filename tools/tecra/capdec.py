@@ -8,7 +8,8 @@
 Pakiety (docs/03, tabela pakietów list; pewność opisana tam):
   0xFF800000             NOP
   0xFF80_0000 | v        zapis rejestru wierzchołków: v z bitem 0 to komenda trójkąta (0x281C;
-                         bit 0x8000 = trzy nowe wierzchołki, 0x4000 = jeden), bez bitu 0 format
+                         bity 9-15: 0x8000 = trzy nowe wierzchołki, 0x7000/0x3800/0x4600 = jeden,
+                         docs/08), bez bitu 0 format
                          (0x2818, liczba słów wierzchołka; młodszy bajt to rodzaj prymitywu)
   0x7FD0..0x7FD5        opis VB 6046, komenda, format, trójki indeksów, 0x7FD04210
                          (tylko zaobserwowany układ listy trójkątów, docs/25)
@@ -92,7 +93,8 @@ def packets(ws, state):
                 out.append(("fmt", w, (), "format, %d słów na wierzchołek" % vertex_words(v)))
                 i += 1
             else:
-                nv = 3 if v & 0x8000 else 1 if v & 0x4000 else 0
+                # gniazda (docs/08): 0x8000 trzy nowe; 0x7000, 0x3800, 0x4600 jeden nowy
+                nv = 3 if v & 0x8000 else 1 if v & 0x7E00 else 0
                 k = nv * vertex_words(state.get("fmt", 0))
                 out.append(("tri%d" % nv, w, ws[i + 1:i + 1 + k], ""))
                 i += 1 + k

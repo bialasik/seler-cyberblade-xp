@@ -229,7 +229,32 @@ który może go zamknąć.
    AGP nie ma, więc liczy się liczba słów listy na trójkąt (D2).
 4. **Clear.** Wypełnienie Z i koloru silnikiem 2D (32 bit na piksel podwójny) wobec czworokąta 3D
    oryginału, w MB/s.
-5. **3DMark w rozbiciu.** Tryb wsadowy (`/batchrun`) albo okno szczegółów przez `LOGWAIT -dump`:
+5. **Zapis list oryginału w 3DMark 2000: zrobione** (20.12.2026, `[hal] capture=100`,
+   `MARKTICK.EXE 10` = znacznik co 10 s, 41 znaczników, wynik 1667 pkt w czasie zapisu,
+   `work/results/d3d/cap3dm.bin`, `python3 -I tools/tecra/tristat.py`). Z każdego okna 10 s
+   zapisane pierwsze 100 KB list (58 300 trójkątów), cały przebieg to 758 MB list w 406 s.
+
+   | Testy (znaczniki) | Słowa na trójkąt | Trzy nowe / jeden nowy wierzchołek | Tempo list na początku okna |
+   | --- | ---: | --- | ---: |
+   | gry, Helicopter i Adventure (2–25, 40–41) | 16–25 (12 w 9) | głównie trzy nowe | 0,45–0,75 mln słów/s |
+   | wypełnianie i tekstury (28–32, 36–39) | 8–11 | prawie same paski | 0,01–0,05 mln słów/s |
+   | ekrany między testami (26–27, 33–35) | 15–16 | pół na pół, 20–67% słów to stan | – |
+
+   Formaty: 7 słów na wierzchołek w większości testów, 8–10 w części testów gier, 5 w jednym.
+   Komenda z bitem cullingu w układzie w 0–36% trójkątów (70% w jednym oknie), druga tekstura
+   w 0–99% zależnie od testu.
+
+   Wniosek (prawdopodobny, z tempa list): w testach gier układ dostaje ok. 0,5–0,75 mln słów
+   na sekundę, czyli 30–45 tys. trójkątów na sekundę. Z modelu z D0.2 to ok. 1,5% czasu
+   układu na pobieranie list i ok. 2% na przygotowanie trójkątów. Cały zapis daje 1,9 MB/s
+   list, ok. 1% czasu układu. Model z D0.2 liczy dla zapisanych trójkątów 25,7 ms wobec 20,1 ms
+   przy samej podłodze 345 ns, więc nawet trójkąt skrócony do podłogi oszczędza ok. 22% z tych
+   2–3%. **W 3DMark 2000 przygotowanie i pobieranie trójkątów nie ograniczają wyniku**: czas
+   układu idzie na wypełnianie (Z, tekstury, mieszanie, Clear), albo układ czeka na CPU
+   (wierzchołki liczy procesor). Wcześniejszy szacunek D2 (6–10 ms na klatkę) był za wysoki
+   o rząd wielkości. Zostaje rozdzielenie CPU i wypełniania (niżej).
+
+   Pierwotny plan punktu: **3DMark w rozbiciu.** Tryb wsadowy (`/batchrun`) albo okno szczegółów przez `LOGWAIT -dump`:
    wyniki testów osobno, dwa przebiegi; `[hal] capture` (pierścień) w czasie testów: słowa
    na trójkąt, formaty wierzchołka, Clear, stany. Do tego przełączniki diagnostyczne w pośredniku
    (bez Z, bez tekstur, bez mieszania, viewport 1×1), żeby rozdzielić czas na wypełnianie, Z,
@@ -242,7 +267,7 @@ który może go zamknąć.
   Ten sam mechanizm przejdzie do ICD (`gl/surf.c`).
 - Zysk (szacunek): do 10–25% na pikselach z testem Z, czyli w większości scen 3D. Bez zmiany obrazu.
 
-### D2. Krótszy i tańszy trójkąt (P1, jeśli D0.2 albo D0.3 pokażą zysk)
+### D2. Krótszy i tańszy trójkąt (P3 po D0.5: w 3DMark 2000 bez znaczenia)
 
 - Własna emisja trójkątów dla zamkniętych partii D3DTLVERTEX (część N3 z docs/06): najkrótszy
   format wierzchołka dla stanu, bez zbędnych włączników z D0.2, ponowne użycie wierzchołków
@@ -250,8 +275,10 @@ który może go zamknąć.
   Kod emisji istnieje w ICD (`gl/hwtri.c`). Reszta DP2 zostaje w oryginale.
 - Jeśli D0.3 pokaże szybsze pobieranie z VRAM: bufory list w pamięci karty dla scen z dużą liczbą
   trójkątów.
-- Zysk: w scenach z 30–50 tys. trójkątów (3DMark „high detail”) 6–10 ms na klatkę samego
-  pobierania, więcej, jeśli setup zależy od formatu. Ryzyko średnie (stan kontekstu oryginału).
+- Zysk: według D0.5 w 3DMark 2000 najwyżej ok. 0,5% czasu układu (trójkąty to 2–3% czasu
+  układu, skrócenie do podłogi 345 ns oszczędza z tego ok. 22%). Opłaca się tylko w grach z dużo
+  większą liczbą trójkątów na sekundę; bez takiego przypadku D2 spada do P3. Ryzyko średnie
+  (stan kontekstu oryginału).
 
 ### D3. Test alfa przy mieszaniu przezroczystości (P1, bez zmiany obrazu)
 
