@@ -137,6 +137,31 @@ tylko do zapisu i nic nie zmieniają (blok jest częściowo tylko do zapisu: HAL
 czytnik poleceń, nie AGP (prawdopodobne; rozstrzygnie D0.3, lista w pamięci karty). 0x2364 nie
 ruszaliśmy: w i1 opisuje tylko kanał 2, którego listy nie używają.
 
+**Arbitraż pamięci (20.12.2026, `ARBTEST.EXE`, `work/results/d3d/arbtest-1.txt`): nie ruszać.**
+Znaczenie według i1: CR1A, CR1B, CR1C = liczniki „kill” arbitra kolejki obrazu, wysokiego
+i niskiego priorytetu (ile żądań przyjąć przed oddaniem pamięci, 00 = bez limitu); CR62 bity 1
+i 2 = polityka (stała albo karuzela). Na Tecrze 00, 75, 9D, 40. Pomiar silnikiem 2D (100 wypełnień
+i 100 kopii 1024×512) przy każdym wariancie, po każdym przywrócenie:
+
+| Wariant | Wypełnienie | Kopia | Uwagi |
+| --- | ---: | ---: | --- |
+| oryginał | 876 MB/s | 541 MB/s | |
+| CR1C = 00 | 1498 MB/s | 584 MB/s | ponad limit szyny 64-bit przy 133 MHz (1064 MB/s); po przebiegu zepsuty obraz w pamięci karty |
+| CR1B = 00, CR1C = 00 | 1396 MB/s | 590 MB/s | j.w. |
+| CR1C = 20 | 1026 MB/s | 517 MB/s | kopia wolniejsza |
+| CR1B = 00 | 884 MB/s | 546 MB/s | +1% |
+| CR62 bit 1 (karuzela wysokiego) | 884 MB/s | 545 MB/s | +1% |
+| CR62 bit 2, CR1A = 40 | bez zmian | bez zmian | |
+
+Wypełnienie szybsze niż fizyczny limit szyny oznacza, że silnik nie zapisał wszystkiego albo
+zgłosił koniec za wcześnie; po przebiegu obraz pulpitu był zepsuty (kolorowa kasza, odświeżenie
+ekranu pomogło). Drugi przebieg ze sprawdzaniem zawartości zepsuł obraz tak, że trzeba było
+zresetować Tecrę, a plik wyników został pusty. CR1C = 00 psuje dane w pamięci karty (pewne:
+zepsuty obraz dwa razy, tylko przy tym ustawieniu). Pozostałe warianty dają najwyżej 1%. Temat
+zamknięty: rejestrów arbitrażu nie zmieniamy. Uwaga: bloki SR50–SRBF i CR66–CRD7 różnią się między
+uruchomieniami Windows także bez testów (`vgaregs-128boot.txt` wobec `vgaregs.txt`), więc ich
+zmiana po teście nie świadczy o uszkodzeniu.
+
 Pola AGP są czystymi ustawieniami protokołu i kolejności żądań, nie zegarami ani timingami.
 Najgorszy skutek błędnego ustawienia to zawieszenie układu, z którego wychodzi się restartem.
 Pola arbitrażu pamięci przy złym ustawieniu mogą dać migotanie albo śmieci na ekranie (kolejka obrazu
