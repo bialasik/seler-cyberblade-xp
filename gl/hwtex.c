@@ -58,8 +58,8 @@ struct ttex {
     struct corners corners;
     struct alpha_bounds alpha, light;
     struct hwtex_info layout;
-    DWORD pal_gen;                  /* zmiany palety obiektu (UpdateTexturePalette) */
-    DWORD pal_key;                  /* paleta, z której jest zawartość karty (0: brak) */
+    DWORD pal_hash;                 /* skrót palety obiektu (UpdateTexturePalette), 0: nieznany */
+    DWORD pal_key;                  /* skrót palety, z której jest zawartość karty (0: brak) */
     gl_format ci_fmt;               /* format w karcie dla tekstury z paletą */
 };
 
@@ -69,7 +69,8 @@ static struct {
     DWORD bytes, peak;
     DWORD loads, load_bytes, evicts, oom, fails, parts;
     int logged;
-    DWORD shared_gen;               /* zmiany palety wspólnej */
+    DWORD shared_hash;              /* skrót palety wspólnej, 0: nieznany */
+    DWORD pal_sets, pal_reloads;    /* zmiany palet; przeładowania tekstur z ich powodu */
 } tx;
 
 static inline struct ttex *T_(struct gl_texture_object *obj)
@@ -158,6 +159,28 @@ static GLuint choose_format(GLcontext *ctx, GLint ifmt, GLenum format, GLenum ty
 static const struct gl_color_table *palette_of(GLcontext *ctx, struct gl_texture_object *obj)
 {
     return ctx->Texture.SharedPalette ? &ctx->Texture.Palette : &obj->Palette;
+}
+
+/* Skrót zawartości palety (FNV-1a po bajtach, z formatem i rozmiarem), nigdy 0. Gry ustawiają
+ * paletę wspólną przed każdą teksturą na jej własną (Half-Life); tekstura jest przeładowana tylko
+ * wtedy, gdy zawartość palety różni się od tej, z którą ją wgrano. */
+static DWORD palette_hash(const struct gl_color_table *p)
+{
+    DWORD h = 2166136261u ^ p->_BaseFormat, n, i;
+    const GLubyte *b = p->TableUB;
+
+    switch (p->_BaseFormat) {
+    case GL_RGBA: n = 4; break;
+    case GL_RGB: n = 3; break;
+    case GL_LUMINANCE_ALPHA: n = 2; break;
+    default: n = 1; break;
+    }
+    h = (h ^ p->Size) * 16777619u;
+    n *= p->Size;
+    if (b)
+        for (i = 0; i < n; i++)
+            h = (h ^ b[i]) * 16777619u;
+    return h ? h : 1;
 }
 
 /* Format karty dla palety: najmniejszy, który oddaje ją bez strat poza zaokrągleniem. */
@@ -668,10 +691,18 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
         pal = palette_of(ctx, obj);
         if (!pal->Size || !pal->TableF || pal->Size > 256 || (pal->Size & (pal->Size - 1)))
             return 0;
-        key = ctx->Texture.SharedPalette ? (tx.shared_gen | 0x80000000u) : (t->pal_gen & 0x7FFFFFFFu);
-        if (!key)
-            key = 0x40000000u;
+        if (ctx->Texture.SharedPalette) {
+            if (!tx.shared_hash)
+                tx.shared_hash = palette_hash(pal);
+            key = tx.shared_hash;
+        } else {
+            if (!t->pal_hash)
+                t->pal_hash = palette_hash(pal);
+            key = t->pal_hash;
+        }
         if (t->pal_key != key) {
+            if (t->pal_key)
+                tx.pal_reloads++;
             t->pal_key = key;
             t->ci_fmt = palette_format(pal);
             t->dirty = ~0u, t->part = 0;
@@ -841,6 +872,9 @@ void hwtex_log_stats(void)
             " fragmentów %lu), usunięć %lu, braków pamięci %lu, tekstur poza kartą %lu",
             tx.bytes >> 10, tx.peak >> 10, tx.loads, tx.load_bytes >> 10, tx.parts, tx.evicts,
             tx.oom, tx.fails);
+    if (tx.pal_sets)
+        tgl_log("hwtex: zmian palet %lu, przeładowań tekstur z paletą po zmianie zawartości %lu",
+                tx.pal_sets, tx.pal_reloads);
     if (st.copies || st.state)
         tgl_log("hwtex: zmiany tekstur w użyciu przez kopię 2D w liście: %lu (%lu KB), czekań na"
                 " wolne wiersze %lu, kopii nieudanych %lu, bufor %s", st.copies, st.bytes >> 10,
@@ -1040,11 +1074,11 @@ static void tex_subimage2d(GLcontext *ctx, GLenum target, GLint level, GLint x, 
 /* Zmiana palety obiektu albo wspólnej (obj == NULL): tekstury z paletą do ponownego ładowania. */
 static void tex_palette(GLcontext *ctx, struct gl_texture_object *obj)
 {
-    (void)ctx;
+    tx.pal_sets++;
     if (obj)
-        T_(obj)->pal_gen++;
+        T_(obj)->pal_hash = palette_hash(&obj->Palette);
     else
-        tx.shared_gen++;
+        tx.shared_hash = palette_hash(&ctx->Texture.Palette);
 }
 
 static void tex_gen_mipmap(GLcontext *ctx, GLenum target, struct gl_texture_object *obj)

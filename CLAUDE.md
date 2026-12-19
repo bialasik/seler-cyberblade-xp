@@ -58,6 +58,7 @@ zrozumieć sprzęt (interoperacyjność).
 | `tools/tecra/` | stanowisko testowe: `agent/` (`TAGENT.EXE` dla Win98, `make`), `bench/` (programy testowe `DDTEST.EXE`, `D3DBENCH.EXE`, `ENGTEST.EXE`, `FLIPTEST.EXE`, `GDISTRES.EXE`, `LISTTEST.EXE`, `CAPDUMP.EXE`, `GLBENCH.EXE`, `STATESWP.EXE`, `W16TEST.EXE`, `LOGWAIT.EXE`, `MKLINK.EXE`), `tecractl.py` (sterowanie z Maca), `capdec.py` (dekoder zapisu list komend), `g1map.py` (mapa stan D3D → rejestry z przemiatania), `fakeagent.py` (atrapa do testów), `tridev.h` i `tridcap.h` (liczniki, pierścień zdarzeń i zapis list HAL-a) |
 | `tools/tecra/q2/` | `q2run.sh` (Quake 2 Demo 3.14 timedemo w `C:\Q2DEMO`, wyjście przez `LOGWAIT.EXE`) |
 | `tools/tecra/hl/` | `hlrun.sh` (Half-Life: Uplink timedemo w `C:\HLDEMO`, OpenGL z `hlgl.reg`) |
+| `tools/tecra/of/` | `ofrun.sh` (Opposing Force Demo, `timedemo blast` w `C:\OFDEMO`, start przez `LOGWAIT -click Console`) |
 | `tools/tecra/q3/` | skrypty pomiarów: `q3run.sh` (Quake 3 timedemo), `glrun.sh`, `glini.sh` (TRIDGL.INI), `glbz.sh` i `gldl.sh` (obrazy GLBENCH), `bmpdiff.py` |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |

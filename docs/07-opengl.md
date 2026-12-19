@@ -831,5 +831,38 @@ go przed każdym przebiegiem. Gra pyta tylko o `glColorTableEXT` i `glBindTextur
 multitekstury), oba ICD ma.
 
 **Skróty na pulpicie** (`MKLINK.EXE`, `IShellLink`): Quake 2 (OpenGL, pełny ekran 640×480),
-Quake 3 Arena Demo, Half-Life Uplink.
+Quake 3 Arena Demo, Half-Life Uplink, Opposing Force Demo (`-game gearbox -opengl -width 640 -height 480 -full`).
+
+## Half-Life: Opposing Force Demo z `timedemo blast` (19.12.2026)
+
+**Źródło.** Do Uplink nie ma w sieci gotowego dema do pomiarów. Paczka „Opposing Force with BLAST”
+z archive.org (`opposing-force-with-blast`, `Opposing Force with BLAST.rar`, 79 532 154 B, MD5
+`45de1506627ed0919ea8b28bf0750df3` zgodne z archive.org; jedna kopia, wrzucona przez osobę
+prywatną) to zainstalowane demo Opposing Force z dodanymi `gearbox\blast.dem` (3,2 MB, 4843
+klatki) i `blast2.dem`. Autor podaje 49 fps na Pentium II 450 z Voodoo2 w 800×600. Archiwum
+rozpakowane 7-Zipem na Tecrze bez folderu `goodies` (instalatory i sterowniki innych kart, w tym
+własne `opengl32.dll`); gra w `C:\OFDEMO` nie ma `opengl32.dll`. Plik startowy w paczce nazywał się
+`ofdemo -dev -console.exe`, przemianowany na `OFDEMO.EXE`.
+
+**Start.** `OFDEMO.EXE` to program startowy z oknem menu (MFC); silnik rusza po przycisku, a
+polecenia z linii (`+timedemo`) wykonuje dopiero wtedy. `LOGWAIT.EXE -click Console` naciska
+przycisk „Console” (`BM_CLICK` na oknie potomnym o tym napisie). Opcje silnika: `-game gearbox
+-opengl -width 640 -height 480 -full -condebug` (ta wersja ma je w linii poleceń, w odróżnieniu
+od Uplink). Start dema otwiera konsolę na pół ekranu, więc `+toggleconsole` idzie po `+timedemo`.
+Skrypt `tools/tecra/of/ofrun.sh NAZWA [DEMO [polecenia]]`. `timedemo` pokazuje każdą klatkę
+nagrania, więc przy niskim fps akcja wygląda na zwolnioną.
+
+**Tekstury z paletą.** Silnik ma `GL_EXT_paletted_texture` i `GL_EXT_shared_texture_palette` i przed
+każdą teksturą ustawia paletę wspólną na jej własną (122 308 zmian w demie). ICD rozpoznawał paletę
+po liczniku zmian, więc każda zmiana przeładowywała całą teksturę: 209 649 wgrań poziomów (1,9 GB),
+`texload` 6,3 ms i `update` 11,7 ms na klatkę. Teraz `hwtex.c` pamięta skrót zawartości palety
+(FNV-1a z formatem i rozmiarem) i przeładowuje teksturę tylko wtedy, gdy zawartość różni się od
+tej, z którą ją wgrano (licznik w logu: „zmian palet …, przeładowań …”). GLBENCH `c` (230–232) bez
+różnic obrazu; test zmiany zawartości palety dalej przeładowuje.
+
+| `blast`, 640×480×16, pełny ekran | fps | `update` ms/klatkę | `texload` ms/klatkę |
+| --- | ---: | ---: | ---: |
+| przed, konsola na pół ekranu | 20,4 | 11,7 | 6,3 |
+| `gl_palette_tex 0` (gra bez palet), konsola | 25,2 | 5,4 | 0,2 |
+| skrót palety, bez konsoli | 34,0 | 3,5 | 0,2 |
 

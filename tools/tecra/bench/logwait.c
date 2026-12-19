@@ -1,5 +1,9 @@
 /*
- * LOGWAIT.EXE limit_s plik_logu tekst program [argumenty...]
+ * LOGWAIT.EXE [-click napis ...] limit_s plik_logu tekst program [argumenty...]
+ *
+ * -click: dopóki tekstu nie ma w logu, co 250 ms szuka w oknach programu przycisku o tym napisie
+ * (bez '&', wielkość liter bez znaczenia) i naciska go raz (BM_CLICK). Dla programów startowych
+ * z oknem menu przed silnikiem (Opposing Force Demo: przycisk „Console”). Można podać kilka.
  *
  * Uruchamia program (z bieżącym katalogiem agenta) i co 250 ms czyta plik logu. Gdy
  * w logu pojawi się tekst (bez spacji), czeka 1 s i wpisuje do okien programu „quit” i Enter
@@ -60,6 +64,51 @@ static BOOL CALLBACK type_quit(HWND w, LPARAM unused)
     return TRUE;
 }
 
+#define MAX_CLICK 4
+static char *g_click[MAX_CLICK];
+static int g_clicked[MAX_CLICK], g_nclick;
+
+/* 1: napis okna równy wzorcowi po pominięciu '&' i bez względu na wielkość liter. */
+static int label_eq(const char *w, const char *pat)
+{
+    for (;;) {
+        while (*w == '&')
+            w++;
+        if (!*w || !*pat)
+            return !*w && !*pat;
+        if ((*w | 0x20) != (*pat | 0x20))
+            return 0;
+        w++, pat++;
+    }
+}
+
+static BOOL CALLBACK click_child(HWND w, LPARAM unused)
+{
+    char text[128];
+    int i;
+
+    (void)unused;
+    if (!IsWindowVisible(w) || !IsWindowEnabled(w) || !GetWindowTextA(w, text, sizeof text))
+        return TRUE;
+    for (i = 0; i < g_nclick; i++)
+        if (!g_clicked[i] && label_eq(text, g_click[i])) {
+            g_clicked[i] = 1;
+            PostMessageA(w, BM_CLICK, 0, 0);
+        }
+    return TRUE;
+}
+
+static BOOL CALLBACK click_top(HWND w, LPARAM unused)
+{
+    DWORD pid = 0;
+
+    (void)unused;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid == g_pid && IsWindowVisible(w))
+        EnumChildWindows(w, click_child, 0);
+    return TRUE;
+}
+
 static void kill_it(PROCESS_INFORMATION *pi)
 {
     TerminateProcess(pi->hProcess, 0);
@@ -75,6 +124,13 @@ void WinMainCRTStartup(void)
     DWORD limit = 0, start, code = 1;
 
     lim = next_arg(&p);
+    while (lim && lstrcmpA(lim, "-click") == 0) {
+        char *t = next_arg(&p);
+        if (!t || g_nclick == MAX_CLICK)
+            ExitProcess(2);
+        g_click[g_nclick++] = t;
+        lim = next_arg(&p);
+    }
     log = next_arg(&p);
     text = next_arg(&p);
     while (*p == ' ')
@@ -88,6 +144,7 @@ void WinMainCRTStartup(void)
     if (!CreateProcessA(NULL, p, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
         ExitProcess(3);
     CloseHandle(pi.hThread);
+    g_pid = pi.dwProcessId;
     start = GetTickCount();
     for (;;) {
         if (WaitForSingleObject(pi.hProcess, 250) != WAIT_TIMEOUT) {
@@ -97,7 +154,6 @@ void WinMainCRTStartup(void)
         if (log_has(log, text)) {
             int k;
             Sleep(1000);
-            g_pid = pi.dwProcessId;
             code = 4;
             for (k = 0; k < 3 && code == 4; k++) {
                 EnumWindows(type_quit, 0);
@@ -108,6 +164,8 @@ void WinMainCRTStartup(void)
                 kill_it(&pi);
             break;
         }
+        if (g_nclick)
+            EnumWindows(click_top, 0);
         if (limit && GetTickCount() - start > limit * 1000) {
             kill_it(&pi);
             break;
