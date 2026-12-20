@@ -61,6 +61,8 @@ zrozumieć sprzęt (interoperacyjność).
 | `tools/tecra/hl/` | `hlrun.sh` (Half-Life: Uplink timedemo w `C:\HLDEMO`, OpenGL z `hlgl.reg`) |
 | `tools/tecra/of/` | `ofrun.sh` (Opposing Force Demo, `timedemo blast` w `C:\OFDEMO`, start przez `LOGWAIT -click Console`) |
 | `tools/tecra/ss/` | `ssrun.sh` (Serious Sam: The First Encounter Demo, 80–150 s intro i dem odtwarzanych automatycznie w menu, wynik z logu ICD; przed i po pomiarze zamyka `DEMO32.EXE`, reklamę dema, która zostaje w tle i spowalnia następny przebieg o połowę) |
+| `tools/tecra/glx/` | `glxrun.sh` (GLExcess 1.2v w `C:\GLEXCESS`: tryb benchmarku XSMark z linii poleceń, 12 scen, wynik XSMarks i fps scen z `RESULTS.HTM`) |
+| `tools/tecra/rtcw/` | `rtcwrun.sh` (Return to Castle Wolfenstein SP Demo: `-rec` nagrywa własne demo klawiszami F11/F12, timedemo; odtwarzanie dema w wersji demo na razie kończy grę przy ładowaniu) |
 | `tools/tecra/q3/` | skrypty pomiarów: `q3run.sh` (Quake 3 timedemo), `glrun.sh`, `glini.sh` (TRIDGL.INI), `glbz.sh` i `gldl.sh` (obrazy GLBENCH), `bmpdiff.py` |
 | `tools/pe9x.py` | krok po linkowaniu (sekcje SHARED) i kontrola zgodności DLL z Win98 |
 | `tools/szdd.py` | rozpakowuje pliki SZDD (`*._`) z pakietu |
