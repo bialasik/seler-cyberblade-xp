@@ -431,19 +431,49 @@ który może go zamknąć.
   sam adres 16 mln zapisów na sekundę; przy łączeniu zapisów byłoby kilkaset milionów. Bufory list
   HAL-a w tej samej aperturze (F2000000–F2BFFFFF) mają łączenie zapisów: 588 MB/s (docs/09).
   Dla porównania zapis do pamięci karty to ok. 195 MB/s.
-- **Przyczyna (prawdopodobna, z kodu `vgartd.vxd`).** `vgartd` dzieli aperturę na pół. Rezerwacje
-  z flagą łączenia zapisów (tak DirectDraw rezerwuje stertę z ISWC) bierze z dolnej połowy,
-  pozostałe (bufory list mini-VDD) z górnej. Przy starcie ustawia rejestry MTRR tak, by dolna
-  połowa miała typ WC, a górna UC. Pomiar pokazuje odwrotnie: sterta w dolnej połowie jest UC,
-  listy w górnej WC. Dlaczego, rozstrzygnie dopiero odczyt MTRR, który wymaga ring 0. Możliwe, że
-  MTRR mają inny układ, niż zakłada `vgartd` (BIOS albo inny sterownik), albo `vgartd` dostał
-  inny adres apertury.
-- **Co dałaby poprawka:** wczytywanie tekstur do AGP 65 → ok. 590 MB/s, czyli szybciej niż do
-  pamięci karty. Dotyczy tylko gier, które trzymają tekstury w AGP (po zapełnieniu ok. 15 MB):
-  czas ładowania i doczytywanie tekstur w trakcie gry, a nie FPS w stałej scenie. Wymaga kodu
-  ring 0 (odczyt i zapis MTRR), czyli własnego VxD. To nie jest zmiana taktowania ani timingów,
-  ale błędny MTRR może zawiesić system. ICD trzyma tekstury w pamięci karty (docs/09), więc
-  OpenGL tego nie dotyczy.
+- **Przyczyna: MTRR (pewne, odczyt 20.12.2026).** Odczyt przez własny VxD `TRIDMSR.VXD`
+  (tylko odczyt, program `MTRRRD.EXE`, wynik w `work/results/agptex/mtrrrd.txt`):
+
+| MTRR | Zakres | Typ |
+| --- | --- | --- |
+| 0 | 00000000–07FFFFFF (128 MB RAM) | WB |
+| 1 | F0000000–F1FFFFFF (dolna połowa apertury AGP) | **UC** |
+| 2 | F2000000–F3FFFFFF (górna połowa apertury AGP) | WC |
+| 3 | FC000000–FCFFFFFF (pamięć karty, BAR0) | WC |
+| 4 | FEEA0000–FEEBFFFF | WB |
+| 5 | FFF00000–FFFFFFFF (BIOS) | WP |
+| 6, 7 | wolne | |
+
+  Typ domyślny UC. PAT nie jest domyślny: wpisy 0–3 (i tak samo 4–7) to WB, **WC**, UC-, UC
+  (domyślnie wpis 1 to WT), więc ktoś w systemie przeprogramował PAT i strona z PWT 1, PCD 0 byłaby
+  WC niezależnie od MTRR (nie ustaliłem kto). Strony sterty tekstur
+  i buforów list mają ten sam wpis PAT (PCD 1, PWT 0, czyli UC-), więc typ wynika z MTRR: sterta
+  w MTRR1 jest UC, bufory list w MTRR2 są WC, pamięć karty w MTRR3 jest WC. `vgartd.vxd` w kodzie
+  ustawia WC na dolną połowę apertury i z niej daje rezerwacje z flagą WC (tak DirectDraw rezerwuje
+  stertę z ISWC). Stan na Tecrze jest odwrotny i nie ustaliłem, kto go tak ustawił (BIOS, menedżer
+  MTRR Windows albo inny sterownik).
+- **Próba MTRR1 = WC (20.12.2026, pewne z pomiaru).** `TRIDMSR.VXD` dostał kod 2: zmianę typu
+  jednego zmiennego MTRR według procedury Intela (CLI, CR0.CD, WBINVD, CR3, MTRRdefType.E = 0 na
+  czas zapisu), tylko przy dokładnie oczekiwanej bazie, masce i typie; `MTRRRD wc` / `MTRRRD uc`.
+  Z MTRR1 typu WC:
+
+| Pomiar | MTRR1 UC | MTRR1 WC |
+| --- | ---: | ---: |
+| WCTEST `a`, zapis słowami 4 B do 160 tekstur AGP | 65 MB/s | 543 MB/s |
+| WCTEST `a`, zapisy pod ten sam adres | 16 mln/s | 413 mln/s |
+| D3DBENCH `a`, 20 upload (1 MB tekstur na klatkę) | 24,1 ms | 10,0 ms |
+| D3DBENCH `a`, 3 filltex | 20,8 ms | 20,0 ms |
+| D3DBENCH `a`, pozostałe 18 scen | | bez zmian (±1%) |
+
+  Wczytanie 1 MB do tekstury w AGP kosztuje więc ok. 1,7 ms zamiast 15,7 ms, mniej niż do pamięci
+  karty (8,2 ms przy ok. 195 MB/s). Po próbie MTRR1 wrócił do UC; MTRR, PAT i CR0 zgodne z odczytem
+  sprzed próby. Obraz i stabilność przy dłuższej pracy z WC nie są sprawdzone.
+- **Co dałoby stałe włączenie:** szybsze wczytywanie tekstur tylko w grach, które trzymają tekstury
+  w AGP (po zapełnieniu ok. 15 MB w karcie): ładowanie poziomów i doczytywanie w trakcie gry, nie FPS
+  w stałej scenie. Możliwa droga: HAL ładuje `TRIDMSR.VXD` przy `DriverInit` i zmienia MTRR1, gdy ma
+  dokładnie obecny układ. Ryzyko: nie wiadomo, czy coś w F0000000–F0BFFFFF (12 MB poniżej sterty)
+  wymaga UC. To nie jest zmiana taktowania ani timingów. ICD trzyma tekstury w pamięci karty
+  (docs/09), więc OpenGL tego nie dotyczy.
 
 ### D8. CPU w `DrawPrimitives2` i badania (P3)
 

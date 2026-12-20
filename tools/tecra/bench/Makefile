@@ -9,6 +9,7 @@
 CROSS   ?= i686-w64-mingw32-
 CC      := $(CROSS)gcc
 OBJDUMP := $(CROSS)objdump
+OBJCOPY := $(CROSS)objcopy
 PYTHON  ?= python3 -I
 ROOT    := ../../..
 
@@ -28,9 +29,9 @@ LIBS    := -lddraw -ldxguid -lopengl32 -lgdi32 -luser32 -lkernel32 -lgcc
 EXES    := build/ddtest.exe build/d3dbench.exe build/engtest.exe build/fliptest.exe \
            build/gdistres.exe build/capdump.exe build/listtest.exe build/glbench.exe \
            build/stateswp.exe build/w16test.exe build/mmioscan.exe build/vgaregs.exe build/bus128.exe build/agp128.exe build/agpctl.exe build/listfb.exe build/arbtest.exe build/tricost.exe build/marktick.exe build/tnlcaps.exe build/tlprobe.exe build/geoprobe.exe build/vbtrace.exe \
-           build/logwait.exe build/mklink.exe build/fpart.exe build/pslist.exe build/agpinfo.exe build/pcihdr.exe build/pciw.exe build/wctest.exe
+           build/logwait.exe build/mklink.exe build/fpart.exe build/pslist.exe build/agpinfo.exe build/pcihdr.exe build/pciw.exe build/wctest.exe build/mtrrrd.exe
 
-all: $(EXES) check
+all: $(EXES) build/tridmsr.vxd check
 
 build/d3dbench.o: vbbench.h
 build/d3dbench.exe: LIBS += -ladvapi32
@@ -40,6 +41,13 @@ build/geoprobe.o build/vbtrace.o build/tricost.o: geotarget.h
 
 build/%.o: %.c bench.h ../tridev.h ../tridcap.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+# TRIDMSR.VXD (odczyt MTRR, PAT i tablic stron, zmiana typu jednego MTRR; docs/33, D7): kod z tridmsr.s jako
+# jeden obiekt LE, poprawka adresu procedury sterującej w DDB (offset 0x18).
+build/tridmsr.vxd: tridmsr.s $(ROOT)/tools/mkvxd.py | build
+	$(CC) -c -o build/tridmsr.o tridmsr.s
+	$(OBJCOPY) -O binary -j .text build/tridmsr.o build/tridmsr.bin
+	$(PYTHON) $(ROOT)/tools/mkvxd.py build/tridmsr.bin $@ TRIDMSR "TRIDMSR - MTRR and page table tool" 18
 
 build/crt.o: $(ROOT)/hal/crt.c | build
 	$(CC) $(CFLAGS) -c -o $@ $<
