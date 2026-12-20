@@ -1,89 +1,92 @@
 # Seler Driver for Trident CyberBlade XP
 
-Sterownik Windows 98 dla Trident CyberBlade XP (Toshiba Tecra 8200).
+A faster Windows 98 graphics driver for the Trident CyberBlade XP (PCI 1023:9910) in the
+Toshiba Tecra 8200, written from scratch. It adds hardware OpenGL, which the original
+Trident/Toshiba driver lacks, and speeds up DirectDraw/Direct3D. The project documentation
+in `docs/` is in Polish.
 
-*Windows 98 OpenGL ICD and DirectDraw/Direct3D HAL extension for the Trident CyberBlade XP
-(PCI 1023:9910) in the Toshiba Tecra 8200, written from scratch. Documentation is in Polish.*
+- **`gl/` – `TRIDGL.DLL`**: hardware OpenGL driver (ICD) built on the Mesa 7.8.2 core. The
+  original Toshiba package only has Microsoft's software OpenGL. Quake 3 Demo `demo001`,
+  16 bpp, full screen: 61.6 fps at 640×480 and 29.7 fps at 1024×768 (about Riva TNT2 M64
+  level, `docs/28`).
+- **`hal/` – `TRID9910.DLL`**: DirectDraw/Direct3D HAL proxy. It loads the original HAL
+  (`TRI9910O.DLL`) and, in `new` mode, takes over part of the callbacks (Blt, Lock, Flip,
+  status; `docs/06`). It also gives the ICD access to the chip (`hal/tridicd.h`).
+- **`cfg/` – `TRIDCFG.DLL`**: "3D Driver" tab in Display Properties (Advanced) with the ICD
+  and HAL settings (`docs/29`).
+- **`tools/`**: test bench (agent on the Tecra, `tecractl.py`), benchmark programs, game
+  benchmark scripts, analysis tools.
+- **`docs/`** and [CLAUDE.md](CLAUDE.md): hardware documentation, analysis of the original
+  driver (for interoperability only), plans and measurements. Start with
+  `docs/10-przekazanie.md`.
 
-Nowy sterownik grafiki dla Windows 98, szybszy niż oryginalny sterownik Tridenta/Toshiby:
+## Requirements
 
-- **`gl/` – `TRIDGL.DLL`**: sprzętowy OpenGL (ICD) na rdzeniu Mesy 7.8.2. Oryginalny pakiet
-  Toshiby ma tylko programowy OpenGL Microsoftu. Quake 3 Demo `demo001`, 16 bpp, pełny ekran:
-  61,6 fps w 640×480 i 29,7 fps w 1024×768 (poziom Rivy TNT2 M64, `docs/28`).
-- **`hal/` – `TRID9910.DLL`**: pośrednik HAL-a DirectDraw/Direct3D. Ładuje oryginalny HAL
-  (`TRI9910O.DLL`) i w trybie `new` przejmuje część callbacków (Blt, Lock, Flip, statusy;
-  `docs/06`). Udostępnia ICD dostęp do układu (`hal/tridicd.h`).
-- **`cfg/` – `TRIDCFG.DLL`**: zakładka „3D Driver” we właściwościach ekranu (Zaawansowane)
-  z ustawieniami ICD i HAL-a (`docs/29`).
-- **`tools/`**: stanowisko testowe (agent na Tecrze, `tecractl.py`), programy pomiarowe,
-  skrypty benchmarków gier, narzędzia analizy.
-- **`docs/`** i [CLAUDE.md](CLAUDE.md): dokumentacja sprzętu, analiza oryginalnego sterownika (wyłącznie w celu
-  współdziałania), plany i wyniki pomiarów. Zacząć od `docs/10-przekazanie.md`.
+- Toshiba Tecra 8200 (Trident CyberBlade XP, revision 0x63), Windows 98 SE.
+- The Toshiba display driver 6.50.6046 installed (`t820vid8.exe`, `TRID22.INF`). This
+  repository contains no Trident or Toshiba files: the `.drv`, the VxDs and the original HAL
+  come from the manufacturer's package.
+- A CPU with SSE (Pentium III) for Mesa's SSE paths.
 
-## Wymagania
+## Building (macOS/Linux)
 
-- Toshiba Tecra 8200 (Trident CyberBlade XP, rewizja 0x63), Windows 98 SE.
-- Zainstalowany sterownik Toshiby 6.50.6046 (`t820vid8.exe`, `TRID22.INF`). Tego
-  repozytorium nie zawiera żadnych plików Tridenta ani Toshiby: `.drv`, VxD i oryginalny HAL
-  pochodzą z pakietu producenta.
-- Procesor z SSE (Pentium III) dla ścieżek SSE Mesy.
+MinGW-w64 i686: `brew install mingw-w64` (or the `gcc-mingw-w64-i686` package on Linux),
+Python 3, GNU make. The scripts need bash (Linux, macOS, WSL on Windows).
 
-## Budowanie (macOS/Linux)
-
-MinGW-w64 i686: `brew install mingw-w64` (albo pakiet `gcc-mingw-w64-i686` w Linuksie), Python 3,
-GNU make. Skrypty są pod bash (Linux, macOS, WSL na Windows).
-
-- HAL: `cd hal && make` → `hal/build/trid9910.dll`, sprawdzony pod kątem Win98 przez
-  `tools/pe9x.py`. Szczegóły: [docs/04-budowanie-win98.md](docs/04-budowanie-win98.md).
-- ICD: `scripts/fetch-mesa.sh` (źródła Mesy 7.8.2 do `work/ext/`), potem `cd gl && make` →
-  `gl/build/tridgl.dll`, sprawdzony przez `tools/pe9x.py check-icd`. Wyniki:
+- HAL: `cd hal && make` → `hal/build/trid9910.dll`, checked for Win98 compatibility by
+  `tools/pe9x.py`. Details: [docs/04-budowanie-win98.md](docs/04-budowanie-win98.md).
+- ICD: `scripts/fetch-mesa.sh` (Mesa 7.8.2 sources into `work/ext/`), then `cd gl && make` →
+  `gl/build/tridgl.dll`, checked by `tools/pe9x.py check-icd`. Results:
   [docs/07-opengl.md](docs/07-opengl.md),
-  [wydajność w 16 bpp i profilowanie Quake 3](docs/09-wydajnosc-opengl-16bpp.md).
-- Zakładka: `cd cfg && make` → `cfg/build/tridcfg.dll`.
+  [16 bpp performance and Quake 3 profiling](docs/09-wydajnosc-opengl-16bpp.md).
+- Tab: `cd cfg && make` → `cfg/build/tridcfg.dll`.
 
-## Instalacja na Windows 98
+## Installing on Windows 98
 
-1. W `C:\WINDOWS\SYSTEM` zmienić nazwę oryginalnego `TRID9910.DLL` na `TRI9910O.DLL`
-   i skopiować tam `TRID9910.DLL`, `TRIDGL.DLL` i `TRIDCFG.DLL` z tego projektu.
-2. Utworzyć `C:\TRIDTEST\HAL.INI` z wierszami `[hal]` i `mode=new` (bez pliku pośrednik
-   działa jak oryginał, `mode=orig`).
-3. Zarejestrować ICD: `regedit /s gl\tridgl.reg`. `gl\untridgl.reg` usuwa wpis i przywraca
-   programowy OpenGL Microsoftu.
-4. Zakładka: `regedit /s cfg\tridcfg.reg` (zakłada klucz `Display\0001`, jak na Tecrze;
-   `cfg/untridcfg.reg` ją usuwa).
-5. Ustawienia ICD w `C:\TRIDTEST\TRIDGL.INI` (`[gl]`, opis w `docs/29`), restart Windows.
+1. In `C:\WINDOWS\SYSTEM`, rename the original `TRID9910.DLL` to `TRI9910O.DLL` and copy
+   `TRID9910.DLL`, `TRIDGL.DLL` and `TRIDCFG.DLL` from this project there.
+2. Create `C:\TRIDTEST\HAL.INI` with the lines `[hal]` and `mode=new` (without this file
+   the proxy behaves like the original, `mode=orig`).
+3. Register the ICD: `regedit /s gl\tridgl.reg`. `gl\untridgl.reg` removes the entry and
+   restores Microsoft's software OpenGL.
+4. Tab: `regedit /s cfg\tridcfg.reg` (uses the `Display\0001` key, as on the Tecra 8200;
+   `cfg\untridcfg.reg` removes it).
+5. ICD settings go in `C:\TRIDTEST\TRIDGL.INI` (`[gl]` section, see `docs/29`). Restart
+   Windows.
 
-Powrót do oryginału: przywrócić `TRI9910O.DLL` jako `TRID9910.DLL` i usunąć wpis ICD.
+To go back to the original driver: restore `TRI9910O.DLL` as `TRID9910.DLL` and remove the
+ICD entry.
 
-## Stanowisko testowe (Tecra w sieci lokalnej)
+## Test bench (Tecra on the local network)
 
-Agent: `cd tools/tecra/agent && make` → `build/tagent.exe`; programy testowe:
-`cd tools/tecra/bench && make` → `build/ddtest.exe`, `build/d3dbench.exe`, `build/engtest.exe`, `build/fliptest.exe`, `build/glbench.exe` i inne. Sterowanie z Maca:
-`python3 -I tools/tecra/tecractl.py --help` (najpierw `init --mac-ip …`, potem `serve-agent`).
-Opis: [docs/05-testy-na-tecrze.md](docs/05-testy-na-tecrze.md).
+Agent: `cd tools/tecra/agent && make` → `build/tagent.exe`; test programs:
+`cd tools/tecra/bench && make` → `build/ddtest.exe`, `build/d3dbench.exe`,
+`build/engtest.exe`, `build/fliptest.exe`, `build/glbench.exe` and others. Control from the
+Mac: `python3 -I tools/tecra/tecractl.py --help` (first `init --mac-ip …`, then
+`serve-agent`). Description: [docs/05-testy-na-tecrze.md](docs/05-testy-na-tecrze.md).
 
-## Analiza oryginalnego sterownika (lokalnie)
+## Analysing the original driver (local only)
 
-1. Skopiuj oryginalny pakiet Toshiby `t820vid8.exe` do `vendor/` (katalog jest ignorowany przez git).
-2. `scripts/setup-ghidra.sh` (Java 21, ok. 570 MB pobierania). Pomiń, jeśli masz już
-   Ghidrę 12.x: ustaw wtedy `GHIDRA_HOME` na jej katalog (ten z `support/analyzeHeadless`),
-   np. z Homebrew `GHIDRA_HOME=/opt/homebrew/opt/ghidra/libexec`.
+1. Copy the original Toshiba package `t820vid8.exe` into `vendor/` (ignored by git).
+2. `scripts/setup-ghidra.sh` (Java 21, about 570 MB download). Skip it if you already have
+   Ghidra 12.x: set `GHIDRA_HOME` to its directory (the one containing
+   `support/analyzeHeadless`), e.g. with Homebrew
+   `GHIDRA_HOME=/opt/homebrew/opt/ghidra/libexec`.
 3. `scripts/unpack.sh`
-4. `scripts/analyze.sh` → wyniki w `work/out/` (tylko lokalnie): HAL, sterownik 16-bit
-   i cztery VxD (spłaszczone do `work/flat/`). Kolumna `status` w
-   `*.functions.tsv`: `ok` (pełna dekompilacja), `partial`, `failed`, `import`.
+4. `scripts/analyze.sh` → results in `work/out/` (local only): the HAL, the 16-bit driver and
+   four VxDs (flattened into `work/flat/`). The `status` column in `*.functions.tsv`: `ok`
+   (full decompilation), `partial`, `failed`, `import`.
 
-Skrypty są pod bash (Linux, macOS, WSL na Windows).
+## Rules
 
-## Zasady
+- The original driver is decompiled for interoperability only (Polish Copyright Act,
+  art. 75(2)(3)). No Trident code is copied: registers and behaviour are described in our own
+  words and the driver is written from scratch.
+- Memory and chip clocks (MCLK, engine clock, SDRAM timings) are never changed.
 
-- Dekompilacja oryginalnego sterownika wyłącznie w celu współdziałania (art. 75 ust. 2 pkt 3
-  ustawy o prawie autorskim). Kodu Tridenta nie kopiujemy; rejestry i zachowanie opisujemy
-  własnymi słowami, a sterownik piszemy od zera.
-- Nie zmieniamy taktowania pamięci ani układu (MCLK, zegar silnika, timingi SDRAM).
+## License
 
-## Licencja
-
-Własny kod: MIT (`LICENSE`). Rdzeń OpenGL to Mesa 7.8.2 (MIT, © Brian Paul i inni),
-pobierana osobno; łatki w `gl/mesa-patches/` są na licencji Mesy. Trident, CyberBlade,
-Toshiba i Tecra to znaki towarowe swoich właścicieli; projekt nie jest z nimi związany.
+Own code: MIT (`LICENSE`). The OpenGL core is Mesa 7.8.2 (MIT, © Brian Paul and others),
+downloaded separately; the patches in `gl/mesa-patches/` are under Mesa's license. Trident,
+CyberBlade, Toshiba and Tecra are trademarks of their respective owners; this project is not
+affiliated with them.
