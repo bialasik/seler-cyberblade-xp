@@ -22,6 +22,8 @@ CFLAGS  := -O2 $(ARCH) -std=gnu99 -fno-strict-aliasing -fcommon -fno-exceptions 
            -DUSE_X86_ASM -DUSE_MMX_ASM -DUSE_SSE_ASM -DUSE_3DNOW_ASM -DUSE_MGL_NAMESPACE \
            -I$(B)/gen -I$(MESA)/include -I$(M) -I$(M)/main -I$(M)/glapi
 CFLAGS  += -mcrtdll=msvcrt-os
+# Ścieżki źródeł w __FILE__ (asercje Mesy) bez katalogu domowego budującego.
+CFLAGS  += -fmacro-prefix-map=$(abspath $(MESA))=mesa -fmacro-prefix-map=$(CURDIR)/=gl/
 ASFLAGS := $(CFLAGS) -x assembler-with-cpp
 LDFLAGS := -shared -nostdlib -mcrtdll=msvcrt-os -s \
            -Wl,--entry,_DllMain@12 -Wl,--enable-stdcall-fixup -Wl,--kill-at \
