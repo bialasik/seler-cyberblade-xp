@@ -23,9 +23,9 @@ in `docs/` is in Polish.
 ## Requirements
 
 - Toshiba Tecra 8200 (Trident CyberBlade XP, revision 0x63), Windows 98 SE.
-- The Toshiba display driver 6.50.6046 installed (`t820vid8.exe`, `TRID22.INF`). This
-  repository contains no Trident or Toshiba files: the `.drv`, the VxDs and the original HAL
-  come from the manufacturer's package.
+- The Toshiba display driver 6.50.6046 (`TRID22.INF`). The original
+  [Toshiba package](vendor/t820vid8.exe) provides the `.drv`, VxDs and original HAL.
+  The installer ZIP omits this package.
 - A CPU with SSE (Pentium III) for Mesa's SSE paths.
 
 ## Building (macOS/Linux)
@@ -79,7 +79,8 @@ Mac: `python3 -I tools/tecra/tecractl.py --help` (first `init --mac-ip …`, the
 
 ## Analysing the original driver (local only)
 
-1. Copy the original Toshiba package `t820vid8.exe` into `vendor/` (ignored by git).
+1. Verify `vendor/t820vid8.exe` with `shasum -a 256 vendor/t820vid8.exe`.
+   The expected SHA-256 is `5fccacbe3d2da8c791a7b5d9e9ce612e5451a244a9566b8855eefd75b56bda3c`.
 2. `scripts/setup-ghidra.sh` (Java 21, about 570 MB download). Skip it if you already have
    Ghidra 12.x: set `GHIDRA_HOME` to its directory (the one containing
    `support/analyzeHeadless`), e.g. with Homebrew
@@ -97,6 +98,8 @@ Mac: `python3 -I tools/tecra/tecractl.py --help` (first `init --mac-ip …`, the
 - Memory and chip clocks (MCLK, engine clock, SDRAM timings) are never changed.
 
 ## License
+
+The project's MIT license excludes the original Toshiba package in `vendor/t820vid8.exe`.
 
 Own code: MIT (`LICENSE`). The OpenGL core is Mesa 7.8.2 (MIT, © Brian Paul and others),
 downloaded separately; the patches in `gl/mesa-patches/` are under Mesa's license. Trident,
