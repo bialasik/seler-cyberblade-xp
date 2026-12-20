@@ -1,9 +1,9 @@
 # Seler Driver for Trident CyberBlade XP
 
-A faster Windows 98 graphics driver for the Trident CyberBlade XP (PCI 1023:9910) in the
-Toshiba Tecra 8200, written from scratch. It adds hardware OpenGL, which the original
-Trident/Toshiba driver lacks, and speeds up DirectDraw/Direct3D. Read the documentation
-in [English](docs/) or [Polish](docs-pl/).
+An enhanced Windows 98 graphics driver for the Trident CyberBlade XP (PCI 1023:9910)
+in the Toshiba Tecra 8200. It features a custom hardware-accelerated OpenGL implementation
+based on Mesa and an optimized DirectDraw/Direct3D HAL that extends the original Trident
+driver. Read the documentation in [English](docs/) or [Polish](docs-pl/).
 
 - **`gl/` – `TRIDGL.DLL`**: hardware OpenGL driver (ICD) built on the Mesa 7.8.2 core. The
   original Toshiba package only has Microsoft's software OpenGL.
