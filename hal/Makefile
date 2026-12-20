@@ -1,5 +1,5 @@
 # Nowy trid9910.dll: HAL DirectDraw/Direct3D dla Windows 98 (PE 32-bit).
-# Kompilator krzyżowy MinGW-w64 (i686), bez CRT. Opis: docs/04-budowanie-win98.md.
+# Kompilator krzyżowy MinGW-w64 (i686), bez CRT. Opis: docs/04-building-for-win98.md.
 #
 #   make          buduje build/trid9910.dll i sprawdza go (pe9x.py check)
 #   make clean

@@ -86,8 +86,10 @@ tyle wierzchołków, ile jest nowych:
 
 Ustalone z kodu ścieżki B oryginału (porównanie indeksów z poprzednim trójkątem) i sprawdzone w ICD:
 `GLBENCH` z tym kodowaniem daje obrazy identyczne co do piksela, Quake 3 różni się od wysyłania
-pełnych trójkątów tyle samo co dwa przebiegi bez zmiany (losowe efekty gry). Gniazda przeżywają
-zapisy rejestrów stanu? Nie sprawdzone: ICD wysyła trzy nowe po każdym innym pakiecie.
+pełnych trójkątów tyle samo co dwa przebiegi bez zmiany (losowe efekty gry).
+[KS](30-tnl-pamiec-komendy-i-odrzucanie.md) potwierdził zachowanie komendy
+i gniazda S2 między listami po synchronizacji F5 i zapisach stanu celu.
+Nie badano wszystkich zmian stanu ani przejęcia silnika przez inny kontekst.
 
 **Culling.** D3D CULL_CCW (domyślny) oryginał robi w układzie: zapala 0x2C04 bit 27 i bit 16
 komendy. CULL_CW robi na CPU (trójkąt nie trafia do listy). Najpewniej układ odrzuca tylko jedną
@@ -385,6 +387,10 @@ port wierzchołka 0x2820–0x286F). Tylko odczyt.
   [Kontrole KY i KM](26-tnl-wybor-wierzcholka.md) wskazują w obu kopiach XYZ
   górny punkt ostatniego trójkąta, przy remisie lewy. Wybór pozostaje taki
   sam po permutacji kolejności wejścia. Nie przypisujemy kopii do konkretnych gniazd.
+  [Kontrole KS–KN](30-tnl-pamiec-komendy-i-odrzucanie.md) pokazują, że po odrzuceniu
+  2A1Ch może zawierać poprzednie RHW. Sprawdzać bit 0 w 2A28h i 2A68h.
+  Dla badanych trójkątów 2A90h i 2A98h pokazują przyrost RHW wzdłuż krawędzi,
+  a 2A94h analogiczny przyrost Z ze skalą 2³⁰.
 
 Wniosek dla T&L: nie ma czytelnego bloku na macierze, światła ani wierzchołki nieprzekształcone;
 jedyny nieznany blok trzyma wierzchołek już w pikselach ekranu. Ukrytych rejestrów tylko do zapisu

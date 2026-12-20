@@ -1,6 +1,6 @@
 /*
  * Tryb new pośrednika: nasze implementacje callbacków, które sterują układem
- * (docs/06-tryb-new.md). Oryginał zostaje przy DriverInit, stertach i powierzchniach.
+ * (docs/06-new-hal-mode.md). Oryginał zostaje przy DriverInit, stertach i powierzchniach.
  *
  * Etap N0: kontrola wersji oryginału, przełączniki z HAL.INI, liczenie kontekstów D3D
  * oryginału (kto jest właścicielem silnika), czekanie na rejestr z limitem czasu.

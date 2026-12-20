@@ -1,6 +1,6 @@
 /*
  * ENGTEST.EXE: eksperymenty z silnikiem 2D przez MMIO, pytania etapu N1 z
- * docs/06-tryb-new.md. Kod własny; rejestry według opisu w docs/03 i docs/06.
+ * docs/06-new-hal-mode.md. Kod własny; rejestry według opisu w docs/03 i docs/06.
  *
  *   ENGTEST [plik_wyników] [testy]
  *

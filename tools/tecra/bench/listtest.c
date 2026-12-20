@@ -1,6 +1,6 @@
 /*
  * LISTTEST.EXE: własne listy komend przez jednostkę list układu (diagnoza D3,
- * docs/06-tryb-new.md). Mierzy czas układu na pakiet: same NOP-y, zapisy jednego
+ * docs/06-new-hal-mode.md). Mierzy czas układu na pakiet: same NOP-y, zapisy jednego
  * rejestru, zapisy seryjne. Kod własny; rejestry i pakiety według docs/03.
  *
  *   LISTTEST [plik_wyników] [testy]

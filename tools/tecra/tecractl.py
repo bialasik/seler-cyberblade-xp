@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tecractl.py: sterowanie agentem na Tecrze (docs/05-testy-na-tecrze.md).
+"""tecractl.py: sterowanie agentem na Tecrze (docs/05-testing-on-the-tecra.md).
 
 Agent (tools/tecra/agent, C:\\TRIDTEST\\TAGENT.EXE na Tecrze) sam łączy się z Makiem i ponawia
 połączenie co sekundę. Każde wywołanie tego skryptu otwiera port TCP, czeka na agenta,
@@ -174,7 +174,7 @@ def cmd_init(args):
         sec["token"] = secrets.token_hex(8)
     os.makedirs(WORK, exist_ok=True)
     with open(CONF, "w", encoding="utf-8") as f:
-        f.write("; konfiguracja tools/tecra/tecractl.py (docs/05-testy-na-tecrze.md)\n")
+        f.write("; konfiguracja tools/tecra/tecractl.py (docs/05-testing-on-the-tecra.md)\n")
         cp.write(f)
     say("zapisano %s: Mac %s, Tecra %s, port %s, UDP %s" % (
         CONF, sec["mac_ip"], sec["agent_ip"] or "(dowolny adres)", sec["port"], sec["udp"]))

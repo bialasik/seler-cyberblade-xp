@@ -1,6 +1,6 @@
 /*
  * TAGENT.EXE: agent stanowiska testowego na Tecrze (Windows 98).
- * Opis stanowiska: docs/05-testy-na-tecrze.md; protokół: nagłówek tools/tecra/tecractl.py.
+ * Opis stanowiska: docs/05-testing-on-the-tecra.md; protokół: nagłówek tools/tecra/tecractl.py.
  *
  * Agent sam łączy się z Makiem (adres w C:\TRIDTEST\AGENT.INI) i wykonuje jego polecenia:
  * pliki, uruchamianie programów z limitem czasu, podmiana plików przy starcie (WININIT.INI),

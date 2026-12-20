@@ -1,62 +1,25 @@
-# Tibia 7.72 na Tecrze (13.12.2026)
+# Tibia 7.72 on the Tecra (13 Dec 2026)
 
-Klient z `C:\Program Files\Tibia` ma w `Tibia.cfg` ustawienie `Engine = 1` dla
-OpenGL. Poprzednio było `Engine = 0`. Zmianę pliku należy robić przy zamkniętej grze.
+The client in `C:\Program Files\Tibia` has `Engine = 1` for OpenGL in `Tibia.cfg`. It was previously `Engine = 0`. Change the file while the game is closed.
 
-## Dlaczego klient odrzucał OpenGL
+## Why the client rejected OpenGL
 
-W logu ICD widać udane utworzenie kontekstu okna, potem
-`DrvGetProcAddress(wglGetExtensionsStringARB) = 00000000`. Klient sprawdza
-`WGL_ARB_pbuffer` i `WGL_ARB_pixel_format` zarówno przy teście silnika, jak
-i podczas inicjalizacji. Wymaga jednobuforowego formatu z co najmniej 24 bitami
-RGB i 8 bitami alfa, z obsługą OpenGL przez ICD. Sam format pulpitu RGB565
-nie spełnia tych wymagań.
+The ICD log shows successful creation of a window context, followed by `DrvGetProcAddress(wglGetExtensionsStringARB) = 00000000`. The client checks `WGL_ARB_pbuffer` and `WGL_ARB_pixel_format` both during engine detection and initialization. It requires a single-buffer format with at least 24 RGB bits and 8 alpha bits, with OpenGL supported by the ICD. The RGB565 desktop format does not meet these requirements.
 
-## Pierwsze uruchomienie
+## First launch
 
-`gl/pbuffer.c` udostępnia zapytanie o rozszerzenia WGL, wybór i odczyt formatów
-oraz bufor poza ekranem. Ukryte okno z własnym DC pozwala przejść przez
-systemowy opengl32.dll. Właściwy bufor RGBA8 bez Z tworzy Mesa w RAM.
-`gl/swctx.c` pomija dla niego prezentację i sprzętowe rysowanie. Kontekst
-okna nadal może korzystać z układu. Atrybut `WGL_FULL_ACCELERATION_ARB`
-oznacza tu obsługę przez ICD. Rasteryzacja do RGBA8 jest programowa.
+`gl/pbuffer.c` provides WGL extension queries, format selection and queries, and an offscreen buffer. A hidden window with its own DC allows the client to go through the system opengl32.dll. Mesa creates the actual RGBA8 buffer without Z in RAM. `gl/swctx.c` skips presentation and hardware rendering for it. The window context can still use the chip. `WGL_FULL_ACCELERATION_ARB` here means ICD support. Rasterization to RGBA8 is software-based.
 
-Test na pulpicie 16 bpp z `Engine = 1` i domyślnymi opcjami renderowania
-potwierdził dwa udane `DrvShareLists` (próba i start), bufor 640×480,
-okno 600×450 oraz powtarzające się przełączenia kontekstów po pojawieniu się
-menu. Pierwsze przełączenie z bufora do okna zajęło ok. 50 s. W późniejszej
-próbce kolejne powroty do okna dzieliło ok. 0,61 s. To czas między wpisami
-`DrvSetContext`, bez pomiaru FPS w grze. Nie testowano logowania ani rozgrywki.
+A test on a 16 bpp desktop with `Engine = 1` and default rendering options confirmed two successful `DrvShareLists` calls (probe and startup), a 640×480 buffer, a 600×450 window, and repeated context switches after the menu appeared. The first switch from the buffer to the window took about 50 s. In a later sample, subsequent returns to the window were about 0.61 s apart. This is the time between `DrvSetContext` entries; FPS in the game was not measured. Login and gameplay were not tested.
 
-## Wydajność menu
+## Menu performance
 
-W pierwszej wersji profil ICD pokazał średnio 632 ms na klatkę (149 klatek,
-ok. 1,58 FPS). Z odstępów między przełączeniami kontekstów ok. 580 ms
-przypadało na pbuffer. Tibia przechowuje obraz w teksturze RGBA8 o wymiarach
-1024×512. Odtwarza ją w buforze 640×480, rysuje kolejne fragmenty, a potem
-wywołuje `glCopyTexSubImage2D`. Już przy starcie robi to około 300 razy.
+The first ICD profile showed an average of 632 ms per frame (149 frames, about 1.58 FPS). The pbuffer accounted for about 580 ms of the time between context switches. Tibia stores the image in a 1024×512 RGBA8 texture. It plays it back into a 640×480 buffer, draws additional pieces, then calls `glCopyTexSubImage2D`. It does this about 300 times during startup alone.
 
-- `gl/swctx.c` przechwytuje w TNL prostokąty 1:1 z białym kolorem wierzchołków
-  i teksturą ARGB8888. Dla całkowitych współrzędnych próbki trafiają w środki
-  tekseli również przy GL_LINEAR. Kod ogranicza zapis do bufora, uwzględnia
-  test alfa GREATER 0 i zamienia kanały R/B. Inne stany trafiają do swrast.
-- `gl/hwtex.c` kopiuje RGBA8 do tekstury bez obrazu pośredniego. Gdy nic się
-  nie zmieniło, pomija ponowne ładowanie poziomu do karty.
-- Po pełnej kopii od początku bufora do początku poziomu 0 sterownik pamięta
-  jedną parę bufor–tekstura. Dopóki ich piksele są zgodne, może pominąć
-  odtworzenie 1:1 pod tymi samymi współrzędnymi i kolejną pełną kopię.
-  Zapis do tekstury, zmiana piksela bufora, zapis przez swrast lub udostępnienie
-  wskaźnika do piksela unieważniają tę informację. Obowiązuje założenie jednego
-  wątku rysującego, jak w LRU tekstur.
+- `gl/swctx.c` intercepts 1:1 rectangles in TNL with white vertex color and an ARGB8888 texture. For integer coordinates, samples land at texel centers even with GL_LINEAR. The code clips writes to the buffer, accounts for the GREATER 0 alpha test, and swaps the R/B channels. Other states go through swrast.
+- `gl/hwtex.c` copies RGBA8 directly into the texture without an intermediate image. If nothing changed, it skips reloading the level to the card.
+- After a full copy from the start of the buffer to the start of level 0, the driver remembers one buffer–texture pair. As long as their pixels match, it can skip replaying the 1:1 draw with the same coordinates and the next full copy. A write to the texture, a changed buffer pixel, a swrast write, or exposing a pixel pointer invalidates this information. This assumes one drawing thread, as with the texture LRU.
 
-Wynik na Tecrze dla okna 600×450 przy 16 bpp i limicie ustawionym na maksimum
-to **21,67 FPS** na liczniku w Options → Graphics → Advanced z wybranym OpenGL.
-W profilu całego przejścia przez menu 228 klatek zajęło średnio 46,55 ms
-na klatkę. Spośród 69 633 prostokątów pominięto 223 odtworzenia identycznego
-obrazu. Start trwał około 10 s. Logi i zrzut lokalnie w `work/tibia/`
-(`closed.log`, `test5.log`, `d.bmp`). Wynik dotyczy menu, bez logowania.
+The result on the Tecra for a 600×450 window at 16 bpp with the limit set to maximum is **21.67 FPS**, according to the counter in Options → Graphics → Advanced with OpenGL selected. In a profile of the whole menu transition, 228 frames took an average of 46.55 ms per frame. Of 69,633 rectangles, 223 identical-image replays were skipped. Startup took about 10 s. Logs and screenshot are local in `work/tibia/` (`closed.log`, `test5.log`, `d.bmp`). The result covers the menu, without logging in.
 
-Test `GLBENCH.EXE C:\TRIDTEST\GLPB.TXT w` przeszedł na Tecrze (kod 0).
-Sprawdza tworzenie pbufferu, kanały i test alfa, obcinanie do wymiarów bufora,
-zmianę tekstury po kopii, wyczyszczenie bufora i odczyt współdzielonej
-tekstury z kontekstu okna.
+`GLBENCH.EXE C:\TRIDTEST\GLPB.TXT w` passed on the Tecra (exit code 0). It checks pbuffer creation, channels and alpha test, clipping to buffer dimensions, texture change after copy, buffer clear, and reading the shared texture from a window context.

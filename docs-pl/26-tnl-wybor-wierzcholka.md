@@ -10,6 +10,10 @@ ze stanu sprzed próby i samej listy, bez odczytu bufora wierzchołków.
 To mocny argument za interpretacją opisu jako danych bezpośrednich.
 Fizyczna obecność T&L na 9910 pozostaje otwarta.
 
+**Dalsze pomiary.** [Dokument 30](30-tnl-pamiec-komendy-i-odrzucanie.md)
+rozróżnia kontynuację 8000h i 4600h na zwykłych wierzchołkach. Wyjaśnia
+też, dlaczego po odrzuceniu trójkąta można odczytać nowe XYZ i stare RHW.
+
 ## Kontrola na sprzęcie
 
 [VBTRACE](../tools/tecra/bench/vbtrace.c) w trybach KY i KM rysuje

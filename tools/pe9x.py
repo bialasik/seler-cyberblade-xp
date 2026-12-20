@@ -6,7 +6,7 @@
                         i współdzielony przez wszystkie procesy, jak oryginalny trid9910.dll;
                         sekcji z tablicą adresów importów (IAT) daje prawo zapisu, bo wpisuje
                         do niej loader (GNU ld robi .idata tylko do odczytu, oryginał ma RW)
-  pe9x.py check PLIK    sprawdza wymagania Win98 (wzór: oryginał, docs/04-budowanie-win98.md);
+  pe9x.py check PLIK    sprawdza wymagania Win98 (wzór: oryginał, docs/04-building-for-win98.md);
                         kod wyjścia 1, gdy coś się nie zgadza
   pe9x.py fixup-exe PLIK  dla zwykłego programu: tylko prawo zapisu dla sekcji z IAT
   pe9x.py check-exe PLIK  to samo co check dla zwykłego programu Win98 (agent, programy testowe):

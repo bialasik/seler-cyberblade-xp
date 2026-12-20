@@ -11,7 +11,7 @@
  *            wersji niż opisana, pośrednik pracuje jak measure.
  * Kod własny, bez kodu Tridenta.
  *
- * Interfejs (docs/03-analiza-sterownika-win98.md): DirectDraw dostaje od trid9910.drv
+ * Interfejs (docs/03-win98-driver-analysis.md): DirectDraw dostaje od trid9910.drv
  * strukturę DD32BITDRIVERDATA z nazwą DLL, punktem wejścia "DriverInit" i kontekstem,
  * po czym woła DWORD WINAPI DriverInit(DWORD dwContext). dwContext to wskaźnik 16:16
  * na wspólną strukturę sterownika (G).

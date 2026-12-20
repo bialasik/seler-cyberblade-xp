@@ -1,6 +1,6 @@
 /*
  * GDISTRES.EXE: GDI pracujące równolegle z programem testowym DirectDraw/Direct3D
- * (docs/05-testy-na-tecrze.md, kryterium „30 minut bez zawieszenia” z docs/06).
+ * (docs/05-testing-on-the-tecra.md, kryterium „30 minut bez zawieszenia” z docs/06).
  *
  *   GDISTRES plik_wyników limit_s program [argumenty programu]
  *

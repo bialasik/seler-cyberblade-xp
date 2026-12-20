@@ -1,6 +1,6 @@
 /*
  * Pamięć współdzielona HAL-a: liczniki callbacków i pierścień zdarzeń
- * (docs/05-testy-na-tecrze.md).
+ * (docs/05-testing-on-the-tecra.md).
  *
  * Nazwane odwzorowanie pliku stronicowania TRIDEV_NAME. Tworzy je ten, kto pierwszy
  * zdąży: agent (tools/tecra/agent) albo pośrednik HAL-a (hal/). W Windows 9x leży we

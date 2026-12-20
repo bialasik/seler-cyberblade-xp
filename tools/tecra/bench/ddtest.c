@@ -1,5 +1,5 @@
 /*
- * DDTEST.EXE: prosty test DirectDraw dla stanowiska na Tecrze (docs/05-testy-na-tecrze.md).
+ * DDTEST.EXE: prosty test DirectDraw dla stanowiska na Tecrze (docs/05-testing-on-the-tecra.md).
  *
  * Daje ruch w HAL-u, żeby tryb measure pośrednika miał co mierzyć, i mierzy czasy po
  * stronie aplikacji. Pracuje w oknie (DDSCL_NORMAL), nie zmienia trybu ekranu i nie

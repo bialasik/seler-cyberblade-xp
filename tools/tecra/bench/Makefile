@@ -1,5 +1,5 @@
 # Programy testowe dla stanowiska na Tecrze (Windows 98, PE 32-bit, bez CRT).
-# Opis: docs/05-testy-na-tecrze.md.
+# Opis: docs/05-testing-on-the-tecra.md.
 #
 #   make          buduje build/ddtest.exe, build/d3dbench.exe, build/engtest.exe, build/fliptest.exe
 #               build/gdistres.exe, build/capdump.exe, build/listtest.exe i build/glbench.exe,

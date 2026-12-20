@@ -14,6 +14,18 @@ uszkodzona, druga poprawna po przejściu na dane bezpośrednie.
 Nie włączać VertexBufEnable w konfiguracji roboczej.
 [Kontrole KY i KM](26-tnl-wybor-wierzcholka.md) wyjaśniają wybór XYZ
 w 2A00h. W H i J stan DMA po klatce dotyczy już odcinka z Flip.
+[KS–KN](30-tnl-pamiec-komendy-i-odrzucanie.md) potwierdziły kontynuację
+komendy między listami i zachowanie starych pól po odrzuceniu trójkąta.
+Przy analizie RHW sprawdzić również 2A28h i 2A68h po masce 21h.
+[Kontynuacja komend w ICD](31-kontynuacja-komend.md) działa jako
+`cmdreuse=1` w nowej kompilacji. Domyślnie 0. Testy z prywatnego katalogu
+`C:\TRIDTEST\CR31` wykazały krótszy strumień bez mierzalnego przyspieszenia.
+Systemowa DLL pozostała bez zmian.
+
+[Pasy Z16](32-pasy-z16.md) w nowym ICD, eksperymentalne `zskip=4`,
+domyślnie 0. W Q3 1024×768 czas dema spadł o 1,36%, w 68 wolnych klatkach
+o 5,3%. W 640×480 średnia spadła z 50,9 do 50,0 FPS. `glFinish` nadal
+czeka na GPU. `zskip=5` dodaje kosztowną kontrolę zawartości Z16.
 
 **Aktualizacja 16.12.2026.** [OpenGL, Mesa i koszt klatki](14-opengl-mesa-i-koszt-klatki.md)
 opisuje ścieżkę tablic w Mesie, Tridencie i TNT, duże warstwy z mieszaniem
@@ -209,5 +221,6 @@ czytał jako współrzędne), `docs/03` (format pakietu z kodu HAL-a, pomiar 11,
 | rejestry 3D, formaty, kombinery, MMIO | `docs/08` |
 | ICD: architektura, etapy G0–G5, opcje INI | `docs/07` |
 | wydajność 16 bpp, wszystkie pomiary G5 | `docs/09` |
+| porównanie z Rivą TNT/TNT2 (oszacowanie z testów w sieci) | `docs/28` |
 | stanowisko i narzędzia | `docs/05`, `tools/tecra/` |
 | kod ICD | `gl/hwtri.c` (stan, trójkąty, sqclip, alphacut), `gl/hwtex.c` (tekstury), `gl/hw.c` (listy, owner), `gl/surf.c` (bufory), `gl/icd.c` (INI, eksporty) |

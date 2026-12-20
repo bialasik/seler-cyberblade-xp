@@ -1,0 +1,97 @@
+# Driver settings: TRIDGL.INI and HAL.INI
+
+19.12.2026. All OpenGL ICD (`tridgl.dll`) and our HAL (`trid9910.dll`) switches, with defaults and image effects. Sources: `gl/icd.c` (INI read), `hal/proxy.c`, `hal/newhal.c`, `hal/capture.c`; details and measurements in docs/07, docs/09, and docs/27.
+
+**How to set them.** ICD reads `C:\TRIDTEST\TRIDGL.INI`, section `[gl]`, integer values (except `fullshot`), once when DLL is loaded into process: change takes effect next time program starts. Missing entry means table default. On Tecra file contains only `log=1` (`tools/tecra/q3/glini.sh` with no arguments restores this state). HAL reads `C:\TRIDTEST\HAL.INI` at `DriverInit`.
+
+**“Changes image”** means an image different from parameter off, beyond differences between two unchanged runs (chip and game noise, docs/27 W3.1). All default changes are visually imperceptible; under plan rule (docs/27), user enabled them.
+
+## 1. Changes image
+
+| Parameter | Default | Default state | Image effect | Gain |
+| --- | --- | --- | --- | --- |
+| `zskip=4`/`5` | 0 | off | [Z16 bands](32-z16-bands.md) for large blended effects. Scissors may change rounding. 5 adds Z16 check in VRAM | 4 in Q3 1024×768 shortens time by 1.36%, scenes 937–942 by 7.3% |
+| `guard` | 1 | **on** (since 19.12.2026) | Triangles crossing screen edge are drawn unclipped (chip guard band): different interpolation in these triangles, about 0.4% of frame pixels, 95% differ by 1–2 RGB565 levels | Quake 3: 640×480 +1.0 fps, 1024×768 +0.4 fps |
+| `bgdefer` | 1 | **on** (since 19.12.2026) | Sky (Z=1) drawn after occluding world: sky color at occluder edges, dozens of pixels per frame by 1–2 levels (up to 9/255) | 1024×768 24.0 → 24.8 fps |
+| `alphaclip` | 2 | **on** (mode 2, since 19.12.2026) | Large blended sprites drawn with scissors matching nonzero-alpha outline: 49–163 px in GLBENCH v, up to 15/255, like `glScissor` itself | 1024×768 23.8 → 24.0 fps, p95 63.1 → 60.7 ms |
+| `dither` | 0 | **hardware dithering off** | No hardware dithering with `GL_DITHER` (enabled by default in OpenGL): visible bands instead of pattern at 16 bpp; `dither=1` enables chip dithering and disables `alphazero` then | about 0.7 fps (alphazero active) |
+| `tex32` | 0 | **16-bit textures** | Textures without explicit size (`GL_RGB`, `GL_RGBA`) use RGB565/ARGB4444 instead of 8888: lower texture color depth, like TNT2-class 16 bpp drivers | less card memory and bandwidth |
+| `lodfix` | 1 | **on** | Mipmap level choice shifted by +2/32…+3/32 so thresholds match OpenGL rule (chip underestimates lambda by 0–0.086). Image closer to OpenGL than without fix; GLBENCH unchanged | — (correctness) |
+| `alphaclip=1` | 2 | off (old version) | Clip large sprites to octagon with new vertices: 139–487 px in GLBENCH, over 150/255 in game | replaced by mode 2 |
+| `alphaclip=3` | 2 | off, experimental | Bands for 64×64 splashes, up to 9/255 channel change | GLBENCH u 25.24 → 24.07 ms, [docs/36](36-blood-splatter.md) |
+| `alphacut=N` | 0 | off | Skip fragments with alpha ≤ N/255 during blending (smoke, blood, particles); each pixel changes by at most N/255 | 1024×768 23.4 → 24.4 fps at N=32 |
+| `frontsort` | 0 | off | Sort opaque groups nearest-first: changes draw order, effect like `bgdefer` | none with `bgdefer=1`, slower at 640×480 (W3.2) |
+| `sqclip=2` | 1 | off (mode 1 default) | Also clip black corners of large lights without mipmaps; not tested on Tecra | unknown |
+| `tri=0`, `tex=0`, `hw=0`, `vram=0` | 1 | off (chip renders) | Mesa software rendering (swrast) partly or entirely: different filtering, LOD, and rounding, many times slower | — (reference, diagnostics) |
+| `nokick=1` | 0 | off | Lists do not reach chip: black image | — (CPU cost measurement) |
+| `null=1` | 0 | off | No rasterization, Clear, or display: blank image | — (CPU limit measurement) |
+
+## 2. No image change: performance and correctness
+
+| Parameter | Default | Default state | Function | Notes |
+| --- | --- | --- | --- | --- |
+| `hw` | 1 | on | Chip access through HAL block (`TridHalIcd`); requires HAL in `new` mode | 0: swrast only |
+| `vram` | 1 | on | Window buffers as DirectDraw surfaces in card memory (G3) | |
+| `tri` | 1 | on | Chip draws triangles, lines, and points from ICD lists (G4) | |
+| `tex` | 1 | on | Textures in card memory, chip texturing | |
+| `lclear` | 1 | on | Clear with 2D engine directly in ICD list instead of HAL Blt | |
+| `lpresent` | 1 | on | Copy to screen (window) in ICD list instead of HAL Blt | |
+| `earlyclear` | 1 | on | Full Clear sent immediately to idle chip | 44.0 → 44.7 fps (window) |
+| `lazy` | 1 | on | List grows while chip is working | |
+| `listkb=N` | 1 | 1 KB | How often to check whether to launch list | 4 = old behavior |
+| `vreuse` | 1 | on | Triangle sharing edge with previous sends one new vertex | |
+| `cmdreuse` | 0 | off | Skips repeated headers of subsequent triangles in one list. Independent of `vreuse`. [Validation](31-triangle-command-continuation.md) | 4 B per skipped header before alignment |
+| `alphazero` | 1 | on (only without dithering) | Alpha > 0 test during blending where transparent fragment changes nothing | disables itself with `dither=1` (otherwise image would change) |
+| `sqclip` | 1 | on | Dynamic lights clipped to square texture with black edge | 1024×768 22.7 → 23.4 fps |
+| `lazyfinish` | 1 | **on** (since 20.12.2026, user decision) | `glFlush`, `glFinish`, and copy do not wait for chip; **deviation from** `glFinish` specification (profile E, docs/27): returns before chip work ends (ICD pixel readback, GDI in `.drv`, and HAL still wait for lists). Waiting `glFinish` variant adds nothing in Quake 3 because game calls `glFinish` each frame (average 2.7 ms wait) | with `flip=1` (20.12.2026): 640×480 fullscreen 51.1 → 60.0 fps, 1024×768 24.8 → 29.2, 640×480 window 48.3 → 57.5 |
+| `flip` | 1 | **on** (since 20.12.2026) | In fullscreen, change image origin instead of copying | alone: 640×480 51.1 → 51.0 fps, 1024×768 24.8 → 25.3; gain mainly with `lazyfinish=1` |
+| `flipbufs` | 3 | **three buffers** (since 20.12.2026) | With `flip=1`, triple buffering: next frame draws to buffer removed from screen a frame earlier and does not wait for screen change acceptance. No vsync, so no extra control latency; 0.6 MB (640×480) to 1.5 MB (1024×768) extra card memory. If memory is short: two buffers | Quake 3 640×480 fullscreen 59.7 → 61.6 fps, 1024×768 unchanged (29.7); Serious Sam 48.7 → 49.6 |
+| `texstage` | 1 | on | Change texture in use through staging buffer and 2D copy in list, without waiting for chip (16 bpp desktop) | Quake 2 with `sgis=1` 39.1 → 42.4 fps |
+| `agptex` | 1 | on (since 20.12.2026) | When card memory fills, new texture goes to AGP memory (DirectDraw heap, AGP address in level registers, flag 2 in 0x2D0C/0x2D04) instead of evicting others; eviction only when AGP is full. `agptex=2`: diagnostic, AGP first. GLBENCH image with textures in AGP identical ([docs/09](09-opengl-performance-16bpp.md)) | Quake 3 `r_picmip 0`: 640×480 44.3 → 46.6 fps, 1024×768 22.5 → 23.4, no evictions; `r_picmip 1` unchanged. Upload to AGP fast with `agpwc=1` |
+| `sgis` | 0 | off | `GL_SGIS_multitexture` in `GL_EXTENSIONS` | Quake 2 3.14 with it 42.4 fps, without 51.3 |
+| `zskip=1`/`2` | 0 | off | Z bounds in RAM; 2 removes Z test for proven triangles | 1024×768 −0.33 ms, 640×480 +1.9 ms CPU |
+
+Settings apply to all programs, with no per-game exceptions. `flip=1` with `lazyfinish=1` also works in Serious Sam (since 20.12.2026, docs/09).
+
+## 3. Diagnostics (no image impact)
+
+| Parameter | Default | Function |
+| --- | --- | --- |
+| `log` | 1 | Log `C:\TRIDTEST\TRIDGL.LOG`: `Drv*` calls, counters, `prof:` profile at context end |
+| `frametimes` | 0 | Times between SwapBuffers in log (requires `log=1`) |
+| `coverage=1`/`2`/`3` | 0 | Profile area, UV corners, Z16 samples (requires `log=1`, enables `frametimes`) |
+| `cpuprof` | 0 | CPU profile of array path, W4.0 (requires `log=1`, about 0.5 ms/frame overhead) |
+| `grid` | 0 | 32×32 back-buffer samples at each SwapBuffers to `GRID.BIN` (waits for chip) |
+| `fullshot=N,N,…` | empty | With `grid=1`: full dumps of specified frames to `Fnnnnn.RAW` |
+| `delayus=N` | 0 | Wait N µs at SwapBuffers (align run speeds) |
+| `guardlim=N` | 2048 | Guard band `guard` limit in pixels |
+| `zmargin=N` | 8 | Z margin (Z16 units) for `zskip` and `bgdefer` |
+| `zalways` | 0 | ALWAYS Z test without write instead of disabled test (G5 trial) |
+
+## 4. HAL.INI (`trid9910.dll`)
+
+| Section and parameter | Default | Function | Image |
+| --- | --- | --- | --- |
+| `[hal] mode` | `orig` | `orig`: original only; `measure`: counters and events; `new`: our callbacks (docs/06). ICD renders on chip only in `new` | unchanged |
+| `[hal] capture=KB` | 0 | Save original command lists to shared memory (CAPDUMP) | unchanged |
+| `[new] blt`, `lock`, `flip`, `status`, `queue` | 1 | N1 replacement groups (Blt, Lock, Flip, status, write queue 0x2F00) | unchanged |
+| `[new] novsync` | 0 (1 on Tecra) | Each Flip without waiting for refresh (adds `DDFLIP_NOVSYNC`, including original Flip for D3D); requires `flip=1` | possible screen tearing |
+| `[new] forcevsync` | 0 | Diagnostic: removes `DDFLIP_NOVSYNC` from every Flip (`novsync` takes precedence). For D3D original does not wait for refresh anyway, so Flip rate does not change (GTA3, 19.12.2026) | like vsync where our code does Flip |
+| `[new] bus128` | 0 | Diagnostic (docs/33): after each `DriverInit` and at `Flip`, sets 128-bit flag in G+0x5E, 0x2126 bit 1, and resets AGP unit (CR3A bit 2). Read at each `DriverInit`, works without Windows restart. No D3DBENCH gain (20.12.2026) | unchanged |
+| `[new] agpwc` | 0 | Experiment (docs/33, D7): on each `DriverInit`, HAL loads `TRIDMSR.VXD` from `C:\WINDOWS\SYSTEM` and changes MTRR1 type (F0000000–F1FFFFFF, DirectDraw AGP texture heap) from UC to WC only with exact register layout as on Tecra. Disable with `agpwc=0` and restart Windows (BIOS sets UC). AGP texture upload 65 → 543 MB/s, D3DBENCH `upload` 24.1 → 10.0 ms; no FPS change in fixed scene. State in `C:\TRIDHAL.LOG` (`agpwc N`). Tested on Tecra 20.12.2026 (`agpwc 1`, `upload` 24.1 → 9.7 ms). Not checked: longer use and whether anything uses F0000000–F0BFFFFF | unchanged in trial |
+| `[new] e1` | 0 | Windowed D3D without pipeline flush (E1 experiment) | unchanged in tests; DOS switching untested |
+
+## 5. Default configuration summary
+
+Enabled and image-changing: `guard=1`, `bgdefer=1`, `alphaclip=2`, `lodfix=1` (toward OpenGL), and `dither=0` and `tex32=0` (16 bpp quality choices). Since 20.12.2026 fast profile: `lazyfinish=1` (`glFinish` without waiting for chip) and `flip=1`; earlier profile matched `glFinish` (`lazyfinish=0`, no `flip`). Textures go to AGP after card memory fills (`agptex=1`).
+
+## 6. “3D Driver” tab in Display Properties
+
+`TRIDCFG.DLL` (`cfg/`, run `make` there) adds “3D Driver” tab in Display Properties: Display → Settings → Advanced, beside Trident's “Refresh Rate Control” tab. Registration like Trident's (`TDisPlus.dll`): CLSID with `InProcServer32` and entry `Display\0001\shellex\PropertySheetHandlers\3D Driver` (`cfg/tridcfg.reg`, unregister `cfg/untridcfg.reg`). English labels (user decision, 19.12.2026).
+
+- Checkboxes: 15 OpenGL options from `TRIDGL.INI` [gl] (`guard`, `bgdefer`, `alphaclip=2`, `lodfix`, `dither`, `tex32`, `sqclip`, `alphazero`, `earlyclear`, `texstage`, `agptex`, `lazyfinish`, `flip`, `sgis`, `log`) and 9 from `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`, `status`, `queue`, `e1`, `agpwc`). “Description” field shows description for selected option.
+- “PCI retry off” field (20.12.2026) in DirectDraw/Direct3D group: string value `PCIRetryOff` = “1” in `tConfig` subkey of driver key (`Display\NNNN`, where `DEFAULT\drv` = `trid9910.drv`; on Tecra `0001`); empty field deletes entry. Original `.drv` reads it at Windows startup and disables PCI retry on card (CR55 bits 6–7, CR62 bit 6). CPU write to card memory 116 → about 195 MB/s, no game change (docs/33). Off by default, as in Trident driver; on Tecra enabled since 20.12.2026.
+- “Apply” writes only values that differ from defaults to INI (default is removed). OpenGL changes apply next program start; HAL after Windows restart (tab says this).
+- “Defaults” sets defaults from this document, with new HAL enabled (`mode=new`), thus also disables `novsync`.
+- Tecra install: `TRIDCFG.DLL` to `C:\WINDOWS\SYSTEM`, `regedit /s TRIDCFG.REG`. Display Properties window holds library open, so close it before replacing.
+- Tested on Tecra 19.12.2026: tab visible, labels fit in fields.

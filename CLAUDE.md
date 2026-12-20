@@ -1,6 +1,6 @@
 # Szybszy sterownik Windows 98 dla Trident CyberBlade XP (Toshiba Tecra 8200)
 
-Kontekst dla Claude Code. Dokumentacja i rozmowa po polsku.
+Kontekst dla Claude Code. Rozmowa po polsku. Dokumentacja polska w `docs-pl/`, angielska w `docs/`. Numery dokumentów są wspólne.
 
 ## Cel
 
@@ -43,16 +43,16 @@ zrozumieć sprzęt (interoperacyjność).
 
 | Ścieżka | Zawartość |
 | --- | --- |
-| `docs/01-dossier-cyberblade-xp.md` | wszystko o układzie ze źródeł publicznych |
-| `docs/02-plan-windows-98.md` | plan prac dla Windows 98 |
-| `docs/03-analiza-sterownika-win98.md` | wyniki analizy oryginalnego sterownika (główny dokument techniczny) |
-| `docs/04-budowanie-win98.md` | jak budować nowy HAL pod Win98: wymagania PE, narzędzia, test na Tecrze |
-| `docs/05-testy-na-tecrze.md` | stanowisko testowe: agent na Tecrze w sieci lokalnej, `tecractl.py` na Macu, tryby HAL-a, zawieszenia, pomiary |
-| `docs/06-tryb-new.md` | projekt trybu `new`: co zostaje w oryginale, jeden właściciel silnika, etapy N0–N3, testy i kryteria |
-| `docs/07-opengl.md` | OpenGL: własny ICD `tridgl.dll` na rdzeniu Mesy 7.8.2 z układem programowanym wprost, etapy G0–G6, cel Quake 3; budowanie, instalacja na Tecrze, wyniki G0 |
-| `docs/08-rejestry-3d.md` | rejestry silnika 3D z przemiatania stanów D3D (G1): wierzchołek, komenda trójkąta, Z, szablon, mieszanie, mgła, tekstury i gniazda mipmap, kombinery |
-| `docs/09-wydajnosc-opengl-16bpp.md` | G5 w 16 bpp, plan, profil tekstur i synchronizacji, wyniki na Tecrze |
-| `docs/10-przekazanie.md` | **zacząć tutaj**: stan stanowiska i Tecry, sposób pracy z użytkownikiem, wyniki, odrzucone próby, otwarte tematy |
+| `docs-pl/01-dossier-cyberblade-xp.md` | wszystko o układzie ze źródeł publicznych |
+| `docs-pl/02-plan-windows-98.md` | plan prac dla Windows 98 |
+| `docs-pl/03-analiza-sterownika-win98.md` | wyniki analizy oryginalnego sterownika (główny dokument techniczny) |
+| `docs-pl/04-budowanie-win98.md` | jak budować nowy HAL pod Win98: wymagania PE, narzędzia, test na Tecrze |
+| `docs-pl/05-testy-na-tecrze.md` | stanowisko testowe: agent na Tecrze w sieci lokalnej, `tecractl.py` na Macu, tryby HAL-a, zawieszenia, pomiary |
+| `docs-pl/06-tryb-new.md` | projekt trybu `new`: co zostaje w oryginale, jeden właściciel silnika, etapy N0–N3, testy i kryteria |
+| `docs-pl/07-opengl.md` | OpenGL: własny ICD `tridgl.dll` na rdzeniu Mesy 7.8.2 z układem programowanym wprost, etapy G0–G6, cel Quake 3; budowanie, instalacja na Tecrze, wyniki G0 |
+| `docs-pl/08-rejestry-3d.md` | rejestry silnika 3D z przemiatania stanów D3D (G1): wierzchołek, komenda trójkąta, Z, szablon, mieszanie, mgła, tekstury i gniazda mipmap, kombinery |
+| `docs-pl/09-wydajnosc-opengl-16bpp.md` | G5 w 16 bpp, plan, profil tekstur i synchronizacji, wyniki na Tecrze |
+| `docs-pl/10-przekazanie.md` | **zacząć tutaj**: stan stanowiska i Tecry, sposób pracy z użytkownikiem, wyniki, odrzucone próby, otwarte tematy |
 | `gl/` | `tridgl.dll` (ICD OpenGL): `icd.c` (eksporty `Drv*`, formaty pikseli), `swctx.c` (kontekst Mesy, rysowanie programowe, tryb null), `surf.c` (bufory okna jako powierzchnie DirectDraw w pamięci karty, SwapBuffers przez Blt), `hw.c` (dostęp do układu przez blok HAL-a pod Win16Mutex), `crt9x.c`, `glsl_stub.c`, `mesa-patches/`, `gen_matypes.py`; `make` w tym katalogu (źródła Mesy z `scripts/fetch-mesa.sh`) |
 | `hal/` | nowy `trid9910.dll`: pośrednik ładujący oryginał, tryby `orig`, `measure` i `new` (`newhal.c`, etapy N0–N1 z `docs/06`), `make` w tym katalogu; `w16lock.h` (Win16Mutex), `tridicd.h` (blok `TridHalIcd`: interfejs HAL → ICD i protokół `owner`) |
 | `cfg/` | `TRIDCFG.DLL`: zakładka „3D Driver” we właściwościach ekranu (pola wyboru dla `TRIDGL.INI` i `HAL.INI`, `docs/29` p. 6), `tridcfg.reg`/`untridcfg.reg`; `make` w tym katalogu |
@@ -84,7 +84,7 @@ Od teraz źródłem prawdy są pliki w `docs/`.
 
 ## Oryginalny sterownik Win98 w skrócie
 
-Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
+Szczegóły i tabele: `docs-pl/03-analiza-sterownika-win98.md`.
 
 - Pakiet `t820vid8.exe`, sterownik 6.50.6046-003.22 z 30.01.2001, INF `TRID22.INF`.
   **Brak OpenGL ICD** dla Win98.
@@ -126,7 +126,7 @@ Szczegóły i tabele: `docs/03-analiza-sterownika-win98.md`.
 
 ## Następne kroki
 
-Aktualny stan i otwarte tematy w skrócie: `docs/10-przekazanie.md`.
+Aktualny stan i otwarte tematy w skrócie: `docs-pl/10-przekazanie.md`.
 
 1. Rejestry tekstur/kombinerów 0x2D00–0x2DD8 i format wierzchołka opisane czarną skrzynką
    w etapie G1 (`docs/08`); zostaje układ składowych ścieżki C (kontekst +0x4E8, tablica
@@ -134,7 +134,7 @@ Aktualny stan i otwarte tematy w skrócie: `docs/10-przekazanie.md`.
 2. Przełączanie bufora ekranu bez D3D opisane i zrobione (`docs/06`: 0x216C = początek
    obrazu, 0x2120 bit 2 = zmiana przyjęta, CR51 bit 2 = NOVSYNC, ok. 94 µs); zostaje ukryty
    0x2F10 (Flip z kontekstem D3D). Z VxD zostaje `vgartd.vxd` (apertura, GART).
-3. Stanowisko testowe wg `docs/05-testy-na-tecrze.md` (Tecra w sieci lokalnej) działa:
+3. Stanowisko testowe wg `docs-pl/05-testy-na-tecrze.md` (Tecra w sieci lokalnej) działa:
    agent, `tecractl.py`, pośrednik z trybami `orig`/`measure` (liczniki callbacków
    `stats`, zdarzenia `watch` + `calls`), `DDTEST.EXE` i `D3DBENCH.EXE` z pierwszymi
    wynikami (`docs/05`, punkty 8–10 tabeli strat w `docs/03`). Wyjaśnione: synchroniczna
@@ -143,7 +143,7 @@ Aktualny stan i otwarte tematy w skrócie: `docs/10-przekazanie.md`.
    (13.12.2026, `docs/05`): w pełnym ekranie oryginał jest blisko granic układu; zmiana
    tekstury 1,7–2,2 µs, Lock przy D3D 0,2–0,8 ms na klatkę (wcześniejsze 16 µs i 15 ms były
    błędem testu: tekstura 256×256 bez mipmap na trójkątach 10×10), pakiet listy 23 ns na słowo.
-4. Tryb `new` według `docs/06-tryb-new.md`: hybryda, w której oryginał zostaje
+4. Tryb `new` według `docs-pl/06-tryb-new.md`: hybryda, w której oryginał zostaje
    przy `DriverInit`, stertach i powierzchniach, a callbacki silnika przechodzą do
    naszego kodu etapami: N0 szkielet, N1 2D przez MMIO bez D3D (Blt, Lock, Flip,
    statusy), N2 własny pierścień list, N3 własny Direct3D. Oryginalne `.drv` i VxD
@@ -163,7 +163,7 @@ Aktualny stan i otwarte tematy w skrócie: `docs/10-przekazanie.md`.
    zmian; zostaje test przełączania na DOS. Diagnoza 3D (`docs/06`): własny `DrawPrimitives2`
    (N2, N3) da w pełnym ekranie najwyżej kilka procent; duże różnice zostały w oknie (E1) i w
    OpenGL (w pakiecie Toshiby tylko programowy).
-5. OpenGL według `docs/07-opengl.md` (cel: Quake 3, solidność i wydajność jak w kartach klasy
+5. OpenGL według `docs-pl/07-opengl.md` (cel: Quake 3, solidność i wydajność jak w kartach klasy
    TNT2): własny ICD `tridgl.dll` na rdzeniu Mesy 7.8.2 (MIT, bez GLSL), układ programowany
    wprost, etapy G0–G6. G0 (13.12.2026): ICD ładuje się w Windows 98 (escape 0x1101 `.drv`,
    wpis `OpenGLdrivers` "trid9910"), rysuje programowo; koszt rdzenia z SSE 0,28 µs na trójkąt
@@ -201,7 +201,7 @@ Aktualny stan i otwarte tematy w skrócie: `docs/10-przekazanie.md`.
    nowy ICD z `alphazero=1` daje 43,9 fps zamiast 43,2 i 19 zamiast 30 odstępów ≥40 ms.
    Optymalizacja blokowana przy sprzętowym ditheringu (różnice w GLBENCH 116/117).
    Na Tecrze przywrócone pliki sprzed prób. Wyniki w docs/07, logi w work/results/g5/diag/.
-   G5, część 3 w `docs/09-wydajnosc-opengl-16bpp.md`, logi w `work/results/g5/cover/`.
+   G5, część 3 w `docs-pl/09-wydajnosc-opengl-16bpp.md`, logi w `work/results/g5/cover/`.
    Profil `log=1`, `coverage=1`, analiza przez `tools/tecra/glcoverage.py`. W odstępach
    937–942 obiekt 1233 (64×64, SRC_ALPHA, ONE_MINUS_SRC_ALPHA) pokrywa średnio 10,35
    ekranów na klatkę. Jeden glFinish na klatkę. Większy pitch i selektywne update bez zysku.

@@ -2,7 +2,7 @@
  * Tryb measure pośrednika: opakowuje callbacki oryginalnego HAL-a i mierzy je.
  *
  * Po oryginalnym DriverInit tabele callbacków leżą w danych DirectDraw (P, adres 16:16
- * w G+0x72), a DDHALINFO wskazuje na nie (docs/03-analiza-sterownika-win98.md). Każdy
+ * w G+0x72), a DDHALINFO wskazuje na nie (docs/03-win98-driver-analysis.md). Każdy
  * wskaźnik do kodu oryginału zamieniamy na opakowanie z własnym numerem slotu; tabele
  * zwracane przez GetDriverInfo (m.in. DrawPrimitives2) podmieniamy w jego opakowaniu.
  * Opakowanie mierzy czas RDTSC i dopisuje liczniki do pamięci współdzielonej

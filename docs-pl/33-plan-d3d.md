@@ -24,7 +24,7 @@ listami (etap D0), bo mogą wynikać z ustawień, a nie z krzemu.
 | Kolejka klatek w pełnym ekranie | do 4 klatek, DP2 i Clear nie czekają | pewne, docs/05 |
 | Wypełnianie 16 bpp (GLBENCH p): sam kolor / Z / jedna tekstura / dwie tekstury z Z | 260 / 123 / 151 / 69 Mpix/s | pewne, docs/09 |
 | Wypełnianie 16 bpp w D3D (D3DBENCH): bez Z i tekstury / z teksturą / z Z | 221 / 123 / 97 Mpix/s | pewne, docs/05 |
-| Clear koloru i Z 640×480 | 1,84 ms (1024×768 ok. 4,7 ms) | pewne / wyliczone |
+| Pusta klatka D3DBENCH z Clear i Flip 640×480 | 1,84 ms | pewne, sam Clear zmierzony w D0.4 |
 | Trójkąt bez tekstury: 2×2 px / 10×10 px | 0,46–0,68 µs / 1,18 µs | pewne, docs/05 D2 |
 | Trójkąt 10×10 w paskach (6 słów zamiast 16) | 1,18 µs, bez zmiany | pewne, docs/05 D2 |
 | Pobieranie listy komend z AGP | 23 ns na słowo (174 MB/s), narzut listy 7 µs | pewne, LISTTEST |
@@ -71,7 +71,7 @@ kilka procent różnicy w pamięci. Resztę może tłumaczyć sterownik.
 | Sam kolor | 260 Mpix/s, 520 MB/s | ok. 98% z 2 pikseli na takt | potoki pracują pełnym tempem |
 | Z test i zapis | 123 Mpix/s × 6 B = 738 MB/s | ok. 69% pasma | możliwe straty na zmianach wierszy SDRAM (kolor i Z w tym samym banku); położenie buforów wybiera sterownik |
 | Odrzucenie przez Z | 413 Mpix/s × 2 B = 826 MB/s | ok. 78% pasma | j.w. |
-| Clear koloru i Z | 1,23 MB w 1,84 ms = 667 MB/s | ok. 63% pasma | wypełnienie mogłoby być szybsze innym sposobem |
+| Clear koloru i Z | 1,23 MB w 1,421 ms = 865 MB/s | ok. 81% pasma | ZPLACE, 2D przez listę, D0.4 |
 | Przygotowanie trójkąta | 0,46–0,68 µs, czyli 60–90 taktów | nie wiadomo | bardzo wolno; TNT2 ma kilka razy szybszy setup. Nie wiadomo, ile zależy od formatu wierzchołka i włączników ustawianych przez oryginał |
 | Pobieranie listy | 174 MB/s z AGP 4× (ok. 16% magistrali) | kolejka AGP na maksimum | granica czytnika poleceń; nie sprawdzono list w pamięci karty |
 
@@ -277,10 +277,9 @@ który może go zamknąć.
    na słowo, z 0x236C bit 22 (długie odczyty), potem bit 23 (wysoki priorytet), potem progi 0x2364.
    Po każdym przebiegu przywrócić 0x10000000 i 0. Jeśli pobieranie przyspieszy, ten sam bit
    wpisuje nasz HAL przed startem list oryginału (D2) i ICD.
-1. **Położenie Z względem koloru.** LISTTEST albo D3DBENCH z powierzchnią wypełniającą między
-   buforem tylnym a Z: przesunięcie Z o 0, 512 KB, 1, 2, 4 MB i o połowę wiersza SDRAM; ten sam
-   test Z (123 Mpix/s) i dwie tekstury z Z (69 Mpix/s). Jeśli wynik zależy od przesunięcia,
-   mamy D1.
+1. **Położenie Z względem koloru, wykonane 20.12.2026.** [ZPLACE](34-zplace.md)
+   przy stałym pitch i odstępach od 0 do 4 MiB nie wykazał powtarzalnego zysku
+   powyżej 5% dla zapisu, odrzucania, dwóch tekstur ani mieszania. D1 odkładamy.
 2. **Koszt przygotowania trójkąta: zrobione** (20.12.2026, `TRICOST.EXE`,
    `work/results/d3d/tricost-2..5.txt`, cztery przebiegi zgodne co do kilku ns). Własne listy,
    cel 64×64, trójkąty 2×2 px, czas na trójkąt = (t(4000) − t(1000)) / 3000:
@@ -325,8 +324,9 @@ który może go zamknąć.
    (0x2368 = 0xA0000) daje te same 23,3 ns na słowo (`agpctl-3.txt`). Rozstrzygnięcia „czytnik
    czy AGP” nie ma, ale wniosek praktyczny jest ten sam w obu przypadkach: ścieżki z pominięciem
    AGP nie ma, więc liczy się liczba słów listy na trójkąt (D2).
-4. **Clear.** Wypełnienie Z i koloru silnikiem 2D (32 bit na piksel podwójny) wobec czworokąta 3D
-   oryginału, w MB/s.
+4. **Clear, wykonane 20.12.2026.** [ZPLACE](34-zplace.md) potwierdza, że 2D przy 16 bpp
+   jest szybsze od czworokąta 3D. Pakowanie par pikseli do 32 bitów nic nie daje.
+   W zapisie D3DBENCH oryginał już używa 2D.
 5. **Zapis list oryginału w 3DMark 2000: zrobione** (20.12.2026, `[hal] capture=100`,
    `MARKTICK.EXE 10` = znacznik co 10 s, 41 znaczników, wynik 1667 pkt w czasie zapisu,
    `work/results/d3d/cap3dm.bin`, `python3 -I tools/tecra/tristat.py`). Z każdego okna 10 s
@@ -358,12 +358,10 @@ który może go zamknąć.
    (bez Z, bez tekstur, bez mieszania, viewport 1×1), żeby rozdzielić czas na wypełnianie, Z,
    tekstury i geometrię.
 
-### D1. Położenie buforów (P1, jeśli D0.1 pokaże zależność)
+### D1. Położenie buforów (odłożone po D0.1)
 
-- W trybie `new` przy tworzeniu powierzchni Z (i łańcucha Flip) ustawić przydział tak, żeby Z
-  i bufor koloru trafiały do różnych banków SDRAM, np. powierzchnią wypełniającą z wolnej sterty.
-  Ten sam mechanizm przejdzie do ICD (`gl/surf.c`).
-- Zysk (szacunek): do 10–25% na pikselach z testem Z, czyli w większości scen 3D. Bez zmiany obrazu.
+Przy 1024×768 dodatkowe 4 MiB dały medianę zysku 3,4% w zapisie Z, 1,4% z dwiema
+teksturami i 1,7% przy mieszaniu. Koszt w VRAM i rozrzut nie uzasadniają zmiany alokatora.
 
 ### D2. Krótszy i tańszy trójkąt (P3 po D0.5: w 3DMark 2000 bez znaczenia)
 
@@ -385,11 +383,10 @@ który może go zamknąć.
   (`alphazero`) dało to w Quake 3 +1,6% i mniej długich klatek.
 - Realizacja w pośredniku: stany dopisane do DP2 albo poprawka rejestrów cieniowych kontekstu.
 
-### D4. Clear (P2, według D0.4)
+### D4. Clear (zamknięte dla RGB565 i Z16 po D0.4)
 
-- 4,7 ms pracy układu na klatkę w 1024×768 przy 63% pasma. Szybsze wypełnienie albo pominięcie
-  Clear koloru, gdy klatka jest w całości nadpisywana bez mieszania (trudne do udowodnienia).
-- Zysk: do ok. 1,5 ms na klatkę.
+Pozostawić wypełnienie 2D. Wcześniejsza prognoza 4,7 ms wynikała z przeskalowania
+czasu całej pustej klatki. Samo czyszczenie w 1024×768 zajęło 3,627 ms.
 
 ### D5. Opcje zmieniające obraz (P2, domyślnie wyłączone, zakładka „3D Driver”)
 

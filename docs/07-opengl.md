@@ -1,301 +1,191 @@
-# OpenGL: własny ICD dla Windows 98
+# OpenGL: custom ICD for Windows 98
 
-Stan z 13.12.2026. Pewność wniosków jak w pozostałych dokumentach: pewne / prawdopodobne / do sprawdzenia na sprzęcie.
+Status as of 13 Dec 2026. Confidence labels follow the other documents: certain / likely / to be checked on hardware.
 
-## Cel
+## Goal
 
-Sprzętowe OpenGL na Tecrze 8200 z poziomem poprawności i wydajności, jakiego oczekiwało się od sterowników kart klasy Riva TNT2 (1999–2001): pełne OpenGL 1.2 z rozszerzeniami tamtych lat, bez błędów obrazu w grach, bez zawieszeń, a sterownik nie jest wąskim gardłem. Gra docelowa: **Quake 3 Arena**.
+Hardware OpenGL on the Tecra 8200, with the correctness and performance expected from Riva TNT2-class graphics drivers (1999–2001): full OpenGL 1.2 with extensions of that era, no rendering errors in games, no hangs, and no driver bottleneck. Target game: **Quake 3 Arena**.
 
-Pakiet Toshiby nie ma sterownika OpenGL (ICD), więc dziś OpenGL działa wyłącznie programowo (implementacja Microsoftu, `docs/03`).
+The Toshiba package has no OpenGL driver (ICD), so OpenGL currently runs only in software (Microsoft implementation, `docs/03`).
 
-## Jak Windows 98 znajduje ICD
+## How Windows 98 finds an ICD
 
-- `opengl32.dll` pyta sterownik ekranu escape'em `OPENGL_GETINFO` (0x1101) o nazwę ICD. `.drv` Toshiby obsługuje go (funkcja 1000:B450, pewne z kodu): `QUERYESCSUPPORT` potwierdza 0x1101 i 0x1100, a odpowiedź to wersja 2, wersja sterownika 1 i nazwa `TRID9910` (napis z DGROUP:0x001A). Potwierdzenie wyłącza się w niektórych trybach (bity 0–1 DGROUP:0x663F albo bit 0 DGROUP:0x6580; znaczenie do sprawdzenia, prawdopodobnie 8 bpp).
-- Nazwa wskazuje bibliotekę w rejestrze: `HKLM\Software\Microsoft\Windows\CurrentVersion\OpenGLdrivers`, wartość `"trid9910"="nazwa.dll"`. Tak rejestrował się ICD sterownika 6077 (`tridicdf.dll`, kopia `work/tecra/bak6077/OPENGL.REG`).
-- Biblioteka eksportuje funkcje `Drv*` (`DrvValidateVersion`, `DrvDescribePixelFormat`, `DrvSetPixelFormat`, `DrvCreateContext`, `DrvSetContext` zwracający tablicę funkcji GL, `DrvSwapBuffers`, `DrvGetProcAddress` i reszta).
+- `opengl32.dll` asks the display driver for the ICD name with the `OPENGL_GETINFO` escape (0x1101). Toshiba's `.drv` supports it (function 1000:B450, certain from code): `QUERYESCSUPPORT` confirms 0x1101 and 0x1100, and the reply is version 2, driver version 1, and name `TRID9910` (string at DGROUP:0x001A). The confirmation is disabled in some modes (bits 0–1 of DGROUP:0x663F or bit 0 of DGROUP:0x6580; meaning to be checked, probably 8 bpp).
+- The name identifies a library in the registry: `HKLM\Software\Microsoft\Windows\CurrentVersion\OpenGLdrivers`, value `"trid9910"="name.dll"`. The 6077 driver's ICD registered this way (`tridicdf.dll`, copy at `work/tecra/bak6077/OPENGL.REG`).
+- The library exports `Drv*` functions (`DrvValidateVersion`, `DrvDescribePixelFormat`, `DrvSetPixelFormat`, `DrvCreateContext`, `DrvSetContext` returning a GL function table, `DrvSwapBuffers`, `DrvGetProcAddress`, and others).
 
-Własny ICD podłączamy więc samym wpisem w rejestrze, bez zmian w `.drv`. ICD Tridenta z 6077 rozmawia z `.drv` 6077 przez prywatne escape'y (importuje tylko KERNEL32, USER32, GDI32, ADVAPI32 i MSVCRT), więc z `.drv` Toshiby nie współpracuje i nie jest punktem wyjścia.
+We can therefore connect our own ICD by adding only a registry entry, with no changes to `.drv`. Trident's 6077 ICD talks to `.drv` 6077 through private escapes (it imports only KERNEL32, USER32, GDI32, ADVAPI32, and MSVCRT), so it is incompatible with Toshiba's `.drv` and is not a starting point.
 
-## Co potrafi układ (caps oryginału, `docs/03`)
+## Chip capabilities (original caps, `docs/03`)
 
-2–3 tekstury w jednym przebiegu (`wMaxSimultaneousTextures` = 3), stencil 8 bit, Z 16 i 32 bit, bufor W, tekstury do 2048×2048, formaty 16 i 32 bpp, paletowe P4/P8, L8, A8L8, DXT1–5, filtrowanie dwu- i trójliniowe oraz anizotropowe 2×, LOD bias, Z bias. HAL nie udostępnia [sprzętowego T&L](12-tnl.md). Zmierzone (`docs/05`): ok. 220 Mpix/s bez tekstury, 123 Mpix/s z teksturą dwuliniową, trójkąt 10×10 px ok. 1,2 µs, lista komend 23 ns na słowo.
+2–3 textures in one pass (`wMaxSimultaneousTextures` = 3), 8-bit stencil, 16- and 32-bit Z, W buffer, textures up to 2048×2048, 16- and 32-bpp formats, paletted P4/P8, L8, A8L8, DXT1–5, bilinear and trilinear filtering and 2× anisotropic filtering, LOD bias, Z bias. The HAL does not expose [hardware T&L](12-tnl.md). Measured (`docs/05`): about 220 Mpix/s without a texture, 123 Mpix/s with a bilinear texture, a 10×10 px triangle in about 1.2 µs, command list at 23 ns per word.
 
-## Architektura
+## Architecture
 
-`tridgl.dll`, zarejestrowany jako `trid9910`:
+`tridgl.dll`, registered as `trid9910`:
 
-| Warstwa | Skąd | Rola |
+| Layer | Source | Role |
 | --- | --- | --- |
-| ICD i WGL | nasza | funkcje `Drv*`, formaty pikseli, konteksty, okno i pełny ekran, SwapBuffers, obcinanie do okna, zmiany trybu, utrata powierzchni |
-| rdzeń OpenGL | Mesa 7.8.2 (licencja MIT) | cały stan i semantyka OpenGL, przekształcenia i oświetlenie na CPU (asembler SSE), listy wyświetlania, programowa rasteryzacja dla wszystkiego, czego układ nie umie |
-| sterownik sprzętowy | nasz | stan OpenGL na rejestry układu, tekstury w pamięci karty i AGP, wierzchołki prosto do list komend, Clear silnikiem 2D, przełączanie buforów |
-| pierścień list i podział silnika | nasz, w HAL-u | jeden pierścień list komend dla ICD i D3D oryginału, uzgodniony z GDI (`.drv`) |
+| ICD and WGL | ours | `Drv*` functions, pixel formats, contexts, window and fullscreen, SwapBuffers, window clipping, mode changes, lost surfaces |
+| OpenGL core | Mesa 7.8.2 (MIT license) | all OpenGL state and semantics, CPU transforms and lighting (SSE assembly), display lists, software rasterization for anything the chip cannot do |
+| hardware driver | ours | OpenGL state to chip registers, textures in card and AGP memory, vertices directly into command lists, Clear with the 2D engine, buffer switching |
+| list ring and engine arbitration | ours, in HAL | one command-list ring for our ICD and original D3D, coordinated with GDI (`.drv`) |
 
-Dlaczego tak: rdzeń Mesy daje poprawność na poziomie specyfikacji (z niego korzystały sterowniki Linuksa dla Voodoo3, G400 i Rage128), a wydajność zależy od naszego sterownika, który programuje układ wprost, bez runtime'u Direct3D. Tłumaczenie OpenGL na Direct3D (GLDirect) odrzucone: część OpenGL nie ma odpowiednika w D3D7, a runtime D3D dokłada narzut.
+Why this design: Mesa's core provides spec-level correctness (Linux drivers for Voodoo3, G400, and Rage128 used it), while performance depends on our driver programming the chip directly without the Direct3D runtime. Translating OpenGL to Direct3D (GLDirect) was rejected: some OpenGL features have no D3D7 equivalent, and the D3D runtime adds overhead.
 
-**Mesa 7.8.2** to ostatnia wersja z rdzeniem w czystym C (od 7.9 kompilator GLSL jest w C++) i z klasycznymi sterownikami sprzętowymi (`tdfx`, `r128`, `mga`, `savage` jako wzory). Źródła pobiera `scripts/fetch-mesa.sh` do `work/ext/` (MD5 zgodne z notą wydania na docs.mesa3d.org); nasze zmiany w Mesie trzymamy jako łatki w `gl/`. GLSL jest wyłączony (Quake 3 i sterowniki klasy TNT2 go nie potrzebują).
+**Mesa 7.8.2** is the last version with a core in pure C (from 7.9 the GLSL compiler is C++) and classic hardware drivers (`tdfx`, `r128`, `mga`, `savage` as examples). `scripts/fetch-mesa.sh` downloads the source to `work/ext/` (MD5 matches the release notes on docs.mesa3d.org); our Mesa changes are kept as patches in `gl/`. GLSL is disabled (Quake 3 and TNT2-class drivers do not need it).
 
-## Wymagania Quake 3
+## Quake 3 requirements
 
-- OpenGL 1.1 z `GL_ARB_multitexture` (lightmapy w jednym przebiegu), `GL_EXT_compiled_vertex_array` (`glLockArraysEXT`), `GL_EXT_texture_env_add`, opcjonalnie S3TC.
-- Główna ścieżka rysowania: tablice wierzchołków z `glLockArraysEXT` i `glDrawElements`; to ona musi być najszybsza.
-- Jasność przez `SetDeviceGammaRamp` (GDI, `.drv`): sprawdzić, czy `.drv` Toshiby ją obsługuje.
-- Napis z rozszerzeniami nie może być za długi (stare silniki kopiują go do bufora stałej długości).
+- OpenGL 1.1 with `GL_ARB_multitexture` (lightmaps in one pass), `GL_EXT_compiled_vertex_array` (`glLockArraysEXT`), `GL_EXT_texture_env_add`, and optionally S3TC.
+- Main drawing path: vertex arrays with `glLockArraysEXT` and `glDrawElements`; this must be the fastest path.
+- Brightness through `SetDeviceGammaRamp` (GDI, `.drv`): check whether Toshiba's `.drv` supports it.
+- The extension string must not be too long (old engines copy it into a fixed-length buffer).
 
-## Etapy
+## Stages
 
-| Etap | Zakres | Kryterium |
+| Stage | Scope | Acceptance criterion |
 | --- | --- | --- |
-| G0 bramka | Mesa zbudowana MinGW-em pod Windows 98 i Pentium III; koszt rdzenia na wierzchołek zmierzony na Tecrze względem ścieżki D3D (runtime i HAL oryginału) dla tej samej sceny; Mesa z rasteryzacją programową jako ICD `trid9910` | rdzeń nie droższy od ścieżki D3D (albo jasna droga do szybkich ścieżek); ICD ładuje się w Windows 98 |
-| G1 opis silnika 3D | rejestry stanu, tekstur i kombinerów: program zmienia po jednym stanie D3D, zapis list (`docs/05`) pokazuje wartości wpisane przez oryginał; opis własnymi słowami | każdy stan potrzebny Quake 3 ma znane kodowanie |
-| G2 pierścień list | własny pierścień list w HAL-u, wspólny dla ICD i D3D, uzgodniony z GDI (etap N2 z `docs/06`) | pętla stabilności z GDI i D3D bez błędów |
-| G3 szkielet ICD | nasza warstwa ICD/WGL, Mesa z rasteryzacją programową do powierzchni DirectDraw | Quake 3 działa poprawnie (wolno), okno i pełny ekran, zmiana trybu |
-| G4 rasteryzacja sprzętowa | trójkąty, linie, punkty, Z, stencil, mieszanie, test alfa, mgła, tekstury (formaty, mipmapy, DXT), multitekstura, Clear, SwapBuffers; reszta programowo | zrzuty zgodne z rasteryzacją programową w granicach dokładności |
-| G5 wydajność | wierzchołki prosto do list AGP, szybkie ścieżki dla `glDrawElements` z zablokowanymi tablicami, tekstury przez AGP, bez czekania | Quake 3 co najmniej tak szybki jak ta sama scena w D3D oryginału |
-| G6 solidność | testy zgodności OpenGL 1.x (glean), Quake 3 i inne gry, pętle stabilności, przełączanie na DOS, zmiany trybu, wiele kontekstów | bez błędów obrazu i zawieszeń |
+| G0 gate | Mesa built with MinGW for Windows 98 and Pentium III; core cost per vertex measured on the Tecra against the D3D path (runtime and original HAL) for the same scene; Mesa software rasterizer as ICD `trid9910` | core no more expensive than D3D (or a clear path to fast paths); ICD loads in Windows 98 |
+| G1 3D engine description | state, texture, and combiner registers: program changes one D3D state at a time; original list capture (`docs/05`) shows values written by the original; document in our own words | encoding known for every state Quake 3 needs |
+| G2 list ring | our list ring in HAL, shared by ICD and D3D, coordinated with GDI (stage N2 in `docs/06`) | GDI and D3D stability loop without errors |
+| G3 ICD skeleton | our ICD/WGL layer, Mesa software rasterizing to DirectDraw surfaces | Quake 3 runs correctly (slowly), window and fullscreen, mode changes |
+| G4 hardware rasterization | triangles, lines, points, Z, stencil, blending, alpha test, fog, textures (formats, mipmaps, DXT), multitexture, Clear, SwapBuffers; remainder in software | captures match software rasterization within precision limits |
+| G5 performance | vertices directly into AGP lists, fast paths for `glDrawElements` with locked arrays, textures through AGP, no waiting | Quake 3 at least as fast as the same scene in original D3D |
+| G6 robustness | OpenGL 1.x conformance tests (glean), Quake 3 and other games, stability loops, switching to DOS, mode changes, multiple contexts | no rendering errors or hangs |
 
-## Budowanie i instalacja (stan G0)
+## Build and installation (G0 status)
 
-- Źródła Mesy: `scripts/fetch-mesa.sh` pobiera `MesaLib-7.8.2.tar.bz2` (sprawdza SHA-256 i MD5
-  z notatek wydania) i rozpakowuje do `work/ext/Mesa-7.8.2` (ignorowane przez git).
-- `cd gl && make` nakłada łatki z `gl/mesa-patches/` (każdą raz, znacznik `.tridgl-NAZWA`
-  w katalogu Mesy; zmiana nałożonej łatki wymaga ponownego rozpakowania), generuje `matypes.h`
-  (`gl/gen_matypes.py`: wartości z kompilacji skrośnej przez `-S`, bez uruchamiania programu),
-  buduje rdzeń jako `build/libmesacore.a` i linkuje `build/tridgl.dll`. Na końcu
-  `tools/pe9x.py fixup-icd` i `check-icd`.
-- Łatki Mesy: `0001` SSE bez testu wyjątków (Win98 SE), `0002` paleta tekstury przy
-  `glColorTableEXT`, `0003` `Driver.Render.ClipTri` (pas ochronny, W4.1 w docs/27), `0004`
-  liczniki czasu w `t_draw.c` (diagnostyka `cpuprof`, bez kosztu przy wyłączonym), `0005` stały
-  bufor kontekstu tnl dla tablic przekonwertowanych na float i indeksów zamiast `malloc`/`free`
-  przy każdym rysowaniu (W4.2 w docs/27; obraz bez zmian).
-- Nasze pliki: `gl/icd.c` (eksporty `Drv*`, formaty pikseli, log), `gl/swctx.c` (kontekst Mesy,
-  bufory programowe, kopia na ekran przez `SetDIBitsToDevice`, tryb null), `gl/crt9x.c`
-  (`atexit` i `__mingw_raise_matherr`), `gl/glsl_stub.c` (GLSL wyłączony).
-- CRT: nagłówki i biblioteka `msvcrt-os` (`-mcrtdll=msvcrt-os`), czyli systemowe `msvcrt.dll`;
-  domyślne w mingw-w64 14 jest ucrt, którego Win98 nie ma. Bez `dllcrt2.o` (TLS, którego Win98
-  nie obsługuje w bibliotekach ładowanych przez `LoadLibrary`): wejście to nasz `DllMain`.
-  `tools/pe9x.py check-imports gl/build/tridgl.dll work/tecra/sysdll` sprawdza każdą importowaną
-  funkcję w kopiach bibliotek z Tecry (KERNEL32, USER32, GDI32, MSVCRT): wszystkie są (pewne).
-- Łatka `0001-sse-bez-testu-wyjatkow.patch`: Mesa wyłączała SSE, bo drugi test (niezamaskowany
-  wyjątek SIMD) kończy się w Windows 98 SE wyjątkiem nieprawidłowej instrukcji (prawdopodobnie
-  brak CR4.OSXMMEXCPT). Pierwszy test (czy system zapisuje rejestry XMM) przechodzi, a Mesa nigdy
-  nie odmaskowuje wyjątków SSE, więc drugi test pomijamy. Maska cech Mesy na Tecrze: 0x0b przed,
-  0x2b po łatce (bit 5 = SSE) (pewne).
-- Instalacja na Tecrze: `TRIDGL.DLL` do `C:\WINDOWS\SYSTEM`, wpis
-  `[HKLM\Software\Microsoft\Windows\CurrentVersion\OpenGLdrivers] "trid9910"="tridgl.dll"`
-  (`regedit /s`), ustawienia w `C:\TRIDTEST\TRIDGL.INI`: `[gl] log=1` (log wywołań `Drv*` do
-  `C:\TRIDTEST\TRIDGL.LOG`), `null=1` (bez rasteryzacji, Clear i kopii na ekran). Usunięcie
-  wpisu przywraca programowy OpenGL Microsoftu. Gdy wpis jest, każdy program OpenGL na Tecrze
-  dostaje nasz ICD.
+- Mesa sources: `scripts/fetch-mesa.sh` downloads `MesaLib-7.8.2.tar.bz2` (checks SHA-256 and MD5 against the release notes) and extracts it to `work/ext/Mesa-7.8.2` (git-ignored).
+- `cd gl && make` applies patches from `gl/mesa-patches/` (once each, with `.tridgl-NAME` markers in the Mesa directory; changing an applied patch requires re-extraction), generates `matypes.h` (`gl/gen_matypes.py`: values from a cross-build using `-S`, without running the program), builds the core as `build/libmesacore.a`, and links `build/tridgl.dll`. Finally run `tools/pe9x.py fixup-icd` and `check-icd`.
+- Mesa patches: `0001` SSE without exception test (Win98 SE), `0002` texture palette in `glColorTableEXT`, `0003` `Driver.Render.ClipTri` (guard band, W4.1 in docs/27), `0004` timers in `t_draw.c` (`cpuprof` diagnostics, no cost when disabled), `0005` persistent TNL context buffer for arrays converted to float and indices instead of `malloc`/`free` on every draw (W4.2 in docs/27; no image changes).
+- Our files: `gl/icd.c` (`Drv*` exports, pixel formats, log), `gl/swctx.c` (Mesa context, software buffers, screen copy through `SetDIBitsToDevice`, null mode), `gl/crt9x.c` (`atexit` and `__mingw_raise_matherr`), `gl/glsl_stub.c` (GLSL disabled).
+- CRT: headers and `msvcrt-os` library (`-mcrtdll=msvcrt-os`), meaning system `msvcrt.dll`; mingw-w64 14 defaults to ucrt, which Windows 98 lacks. No `dllcrt2.o` (TLS, unsupported by Windows 98 in libraries loaded with `LoadLibrary`): our `DllMain` is the entry point. `tools/pe9x.py check-imports gl/build/tridgl.dll work/tecra/sysdll` checks each imported function against the Tecra's copies of KERNEL32, USER32, GDI32, and MSVCRT: all are present (certain).
+- Patch `0001-sse-bez-testu-wyjatkow.patch`: Mesa disabled SSE because its second test (unmasked SIMD exception) causes an illegal-instruction exception in Windows 98 SE (probably missing CR4.OSXMMEXCPT). The first test (whether the system saves XMM registers) passes, and Mesa never unmasks SSE exceptions, so we skip the second test. Mesa feature mask on the Tecra: 0x0b before and 0x2b after the patch (bit 5 = SSE) (certain).
+- Installation on the Tecra: copy `TRIDGL.DLL` to `C:\WINDOWS\SYSTEM`, add `[HKLM\Software\Microsoft\Windows\CurrentVersion\OpenGLdrivers] "trid9910"="tridgl.dll"` (`regedit /s`), and configure `C:\TRIDTEST\TRIDGL.INI`: `[gl] log=1` (log `Drv*` calls to `C:\TRIDTEST\TRIDGL.LOG`), `null=1` (no rasterization, Clear, or screen copy). Removing the entry restores Microsoft's software OpenGL. With the entry present, every OpenGL program on the Tecra gets our ICD.
 
-## Opcje zmieniające obraz albo zachowanie (`TRIDGL.INI`)
+## Triangle command continuation
 
-Domyślnie ICD rysuje zgodnie z OpenGL. Opcje poniżej przyspieszają kosztem drobnych zmian
-obrazu albo odstępstwa od specyfikacji i są domyślnie wyłączone; ustawia się je w sekcji `[gl]` pliku
-`C:\TRIDTEST\TRIDGL.INI` (czytany przy tworzeniu kontekstu, wartość widać w logu w wierszu
-`start:`).
+Experimental `[gl] cmdreuse=1` continues an identical command in the same list. Default is 0. The `saved_dw` counter in the log on context close counts headers skipped before alignment. `GLBENCH jk` records RGBA and Z sums after warmup for 11 scenes. [Method and results](31-triangle-command-continuation.md).
 
-| Opcja | Domyślnie | Działanie |
+## Options that change the image or behavior (`TRIDGL.INI`)
+
+By default, the ICD renders according to OpenGL. The options below improve speed at the cost of small image changes or deviations from the specification and are disabled by default. Set them in the `[gl]` section of `C:\TRIDTEST\TRIDGL.INI` (read when the context is created; the value appears in the `start:` log line).
+
+| Option | Default | Effect |
 | --- | --- | --- |
-| `alphacut=N` (0–255) | 0 (wyłączone) | Przy mieszaniu SRC_ALPHA/ONE_MINUS_SRC_ALPHA i SRC_ALPHA/ONE bez zapisu Z i bez testu alfa aplikacji pomija fragmenty z alfą ≤ N/255, a całe trójkąty, gdy alfa wszystkich wierzchołków ≤ N (dym, krew, zanikające cząstki). Każdy pominięty piksel zmieniłby obraz najwyżej o N/255 różnicy kolorów. Quake 3 `demo001` 1024×768×16: 23,4 fps bez, 23,7 / 23,9 / 24,4 fps przy N = 8 / 16 / 32 (`docs/09`). |
-| `alphaclip=1` | 0 (wyłączone) | Duże trójkąty z mieszaniem SRC_ALPHA i aktywnym alphazero są obcinane do ośmiokątnego obrysu niezerowej alfy tekstury RGBA4444. Pozostawia próg alfa bez zmian. Warunki i porównanie próbek w docs/09. |
-| `alphaclip=2` | **2 (domyślne od 19.12.2026)** | W2.1 (docs/27). `alphaclip=0` wyłącza. Ta sama otoczka i te same warunki co `alphaclip=1`, ale bez nowych wierzchołków: obrys przyciętego wielokąta w pikselach (zapas 1 px) idzie jako nożyczki układu (0x2C80/0x2C84) tylko dla tego trójkąta, gdy oszczędza co najmniej 4096 px; trójkąt całkiem poza otoczką jest pomijany. Układ zaczyna interpolację od brzegu nożyczek, więc wnętrze może się różnić o 1–2 poziomy RGB565, tak samo jak przy zwykłym `glScissor` aplikacji (GLBENCH v, obraz 243). Quake 3 1024×768 −0,39 ms na klatkę, p95 63,1 → 60,7 ms, bez kosztu CPU w 640×480. |
-| `sqclip=2` | 1 (kwadrat) | Eksperymentalnie obcina także czarne narożniki dużych świateł bez mipmap. Dotyczy kwadratowych tekstur RGB565, ARGB1555 i ARGB4444 o boku 8–64. Nie sprawdzono na Tecrze. |
-| `frontsort=1` | 0 (wyłączone) | Eksperymentalne sortowanie grup z dwiema teksturami, zapisem Z16 i LEQUAL, bez mieszania i testu alfa. Grupy mogą się zamieniać przy rozłącznych zakresach X, Y lub Z. Pamięć robocza do 128 KiB na komendy. Pełny ekran Quake 3 `demo001` 1024×768×16 z `flip=1`, `lazyfinish=1`, `dither=0` daje 27,3 → 27,9 fps. Pomiar i ograniczenia dotyczące zgodności obrazu opisano w docs/09. |
-| `lazyfinish=1` | 0 (wyłączone) | `glFlush`, `glFinish` i kopia na ekran w SwapBuffers nie czekają na układ; ICD jest najwyżej klatkę przed układem, a zaległą listę po SwapBuffers uruchamia osobny wątek, gdy układ stanie. Obraz bez zmian. Odstępstwo: po `glFinish` układ może jeszcze rysować, więc program, który po nim czyta ekran przez GDI albo mierzy czas samego układu, zobaczy stan sprzed końca pracy (`glReadPixels` i rysowanie programowe dalej czekają). Dla gier, które wołają `glFinish` tylko przed SwapBuffers, jak Quake 3. Quake 3 `demo001` 640×480×16: pełny ekran 48,9 → 57,0 fps, okno 46,2 → 54,0 fps; 1024×768 23,4 → 23,6 fps (`docs/09`). |
-| `zalways=1` | 0 (wyłączone) | Tylko diagnostyka G5. Gdy aplikacja wyłączy test Z, a jest bufor Z, ICD ustawia test ALWAYS bez zapisu (`gl/hwtri.c`, `eval_regs`). Obraz bez zmian. Wcześniejsze serie G5 miały ją w INI na Tecrze; `demo001` 1024×768×16 z `flip=1` dawał wtedy 23,8 fps i daje tyle samo bez niej (seria w0, docs/27). Nie zostawiać w INI na Tecrze. |
-| `zskip=1`, `zskip=2` | 0 (wyłączone) | W2.3 (docs/27). ICD śledzi w RAM dolne granice Z na kafelkach 16×16 (`gl/zbound.h`): zapis Z obniża granicę do minimum płaszczyzny trójkąta w kafelku, Clear ją ustawia, rysowanie programowe i utrata powierzchni zerują. Trójkąt LESS/LEQUAL bez zapisu Z, bez szablonu i przesunięcia, którego największe Z w każdym kafelku obrysu leży pod granicą, przechodzi test w każdym pikselu. 1: tylko liczniki w logu (`zs`, pole przechodzących kafelków i całych wierszy). 2: dla takich trójkątów test Z zdjęty (0x2C04 bit 20). Obraz bez zmian (GLBENCH z i a, siatka próbek gry w szumie), Quake 3 1024×768 −0,33 ms na klatkę, ale 640×480 +1,9 ms CPU. 3: jak 2 i co 16. klatkę porównanie granic z buforem Z16 w karcie (wolne). |
-| `zmargin=N` | 8 | Zapas `zskip` w jednostkach Z16, do tego G/256 zależnie od gradientu trójkąta (GLBENCH q). |
-| `grid=1` | 0 (wyłączone) | Diagnostyka obrazu: przy każdym SwapBuffers 32×32 próbki tylnego bufora (siatka ze zmienną fazą) do `C:\TRIDTEST\GRID.BIN`; czeka na układ. Porównanie: `tools/tecra/q3/gridcmp.py` (para przebiegów) i `gridsys.py` (różnice systematyczne wobec kilku przebiegów wzorca, bo demo001 nie jest w pełni powtarzalne). |
-| `fullshot=N,N,...` | puste | Przy `grid=1`: w klatkach o tych numerach (jak w GRID.BIN, od 1) pełny tylny bufor do `C:\TRIDTEST\Fnnnnn.RAW` (RGB565, wiersze od góry). Porównanie: `tools/tecra/q3/rawdiff.py` (para) i `rawsys.py` (różnice systematyczne wobec kilku przebiegów wzorca). |
-| `delayus=N` | 0 | Diagnostyka: aktywne czekanie N µs przy każdym SwapBuffers, do wyrównania szybkości przebiegów przy porównaniu obrazu (komunikaty gry zależą od czasu rzeczywistego). |
-| `cpuprof=1` | 0 (wyłączone) | Diagnostyka W4.0 (docs/27), tylko przy `log=1` (`gl/cpuprof.c`): czas `glDrawElements` (z walidacją stanu Mesy), `draw_prims`, `RunPipeline`, każdego etapu potoku tnl i budowy wierzchołków; liczba blokad `glLockArraysEXT`, rysowań z blokadą i bez, wierzchołków liczonych przez TNL i powtórzonych w tej samej blokadzie z tą samą pozycją i macierzą, przesunięć bazy i podziałów, wybrany wariant emisji `t_vertex`; wiersze `cpuprof:   tnl …` z liczników łatki Mesy `0004-tnl-draw-liczniki-czasu` (wiązanie tablic, indeksów, konwersje typów, `get_space`, `free_space`, `vbo_rebase_prims` razem z ponownym rysowaniem). Obraz bez zmian. |
-| `guard=1` | **1 (domyślne od 19.12.2026)** | W4.1 (docs/27). `guard=0` wyłącza. Pas ochronny: indeksowany trójkąt, który Mesa musiałaby obciąć tylko do boków viewportu, idzie do układu bez obcinania, gdy wszystkie wierzchołki mieszczą się w `-guardlim`…`guardlim-1` px (domyślnie 2048, jak D3D HAL-a, docs/03), a viewport obejmuje prostokąt nożyczek. Wymaga łatki Mesy 0003 (`Driver.Render.ClipTri` przed `clip_tri_4` w `clip_elt_triangles`). Quake 3 profil Z: 640×480 27,21 → 26,69 s, 1024×768 54,21 → 53,34 s (p95 60,1 → 58,7 ms). Obraz: inna interpolacja w trójkątach przecinających krawędź ekranu (0,1–0,9 % pikseli klatki, wizualnie bez różnic). |
-| `guardlim=N` | 2048 | Granica pasa ochronnego dla `guard=1` (diagnostyka). |
-| `texstage=1` | 1 | Zmiana prostokąta tekstury, której układ może jeszcze używać, przez bufor pośredni w karcie i kopię 2D w liście (bez czekania na układ, sekcja „Quake 2”). `texstage=0`: synchronizacja jak dawniej. Obraz bez zmian (GLBENCH 228). |
-| `sgis=1` | 0 | `GL_SGIS_multitexture` w `GL_EXTENSIONS` (wrappery na funkcje ARB są zawsze). Domyślnie nie, bo Quake 2 3.14 jest z nim wolniejszy (sekcja „Quake 2”). |
-| `bgdefer=1` | **1 (domyślne od 19.12.2026)** | W3.1 (docs/27). `bgdefer=0` wyłącza. Po pełnym Clear Z16 do 0xFFFF (przez układ) trójkąty ze stałym Z=1 (niebo z `glDepthRange(1,1)`), LEQUAL z zapisem Z, bez mieszania, testu alfa, szablonu i przesunięcia, idą do RAM zamiast do listy, z tym samym stanem i tymi samymi pasami wierzchołków. Wysyłane są przed pierwszym rysowaniem, które mogłoby zależeć od koloru tła: mieszanie bez EQUAL, maska koloru, Clear Z, linie i punkty, swrast, kopia na ekran, Flip, Finish, zmiana tekstur. Po drodze dozwolone tylko trójkąty nieprzezroczyste z LESS/LEQUAL i zapisem Z oraz trójkąty EQUAL, z Z wierzchołków poniżej 0xFFFF z zapasem (`zmargin` + G/256, dla trójkątów zdegenerowanych i stromych `zmargin`+1 z GLBENCH d). Tło rysuje się wtedy tylko tam, gdzie nic go nie zakryło, z tym samym Z co w oryginale. Quake 3 1024×768 profil Z: 56,04 → 54,22 s (24,0 → 24,8 fps), p95 61,0 → 60,0 ms; 640×480: 27,61 → 27,09 s. Obraz: kolor nieba przy krawędziach zasłon różni się w kilkudziesięciu pikselach na klatkę o 1–2 poziomy (do 9/255), bo układ liczy teksturę inaczej obok pikseli odrzuconych testem Z; to samo daje zmiana kolejności rysowania w samym programie (GLBENCH n, obrazy 255/256). |
-| `flip=1` | 0 (wyłączone) | W pełnym ekranie (okno na cały ekran, na pierwszym planie, niczym niezasłonięte, 16 bpp) SwapBuffers nie kopiuje obrazu, tylko na końcu listy klatki zmienia początek obrazu (0x216C) na bufor, do którego rysowano; następna klatka rysuje do drugiego bufora, dopiero gdy układ przyjmie zmianę. Na czas Flipa CR51 bit 2 (bez czekania na odświeżenie, jak przy kopii); przy wyjściu z pełnego ekranu, zmianie rozmiaru, utracie powierzchni i końcu procesu ekran wraca na pulpit. Obraz bez zmian. Zysk tylko razem z `lazyfinish=1`, gdy granicą jest układ: Quake 3 `demo001` 1024×768×16 23,6 → 27,3 fps, 640×480 bez zmian (57,0) (`docs/09`). |
+| `alphacut=N` (0–255) | 0 (off) | With SRC_ALPHA/ONE_MINUS_SRC_ALPHA or SRC_ALPHA/ONE blending, without Z writes or an application alpha test, skips fragments with alpha ≤ N/255 and whole triangles when all vertex alpha values are ≤ N (smoke, blood, fading particles). Each skipped pixel would change the image by at most N/255 of the color difference. Quake 3 `demo001` 1024×768×16: 23.4 fps off, 23.7 / 23.9 / 24.4 fps at N = 8 / 16 / 32 (`docs/09`). |
+| `alphaclip=1` | 0 (off) | Large triangles with SRC_ALPHA blending and active alphazero are clipped to the octagonal outline of nonzero alpha in an RGBA4444 texture. Keeps the alpha threshold unchanged. Conditions and sample comparison in docs/09. |
+| `alphaclip=2` | **2 (default since 19 Dec 2026)** | W2.1 (docs/27). `alphaclip=0` disables it. Same envelope and conditions as `alphaclip=1`, but without new vertices: the clipped polygon's pixel outline (1 px margin) is set as the chip scissor (0x2C80/0x2C84) for this triangle only when it saves at least 4096 px; triangles entirely outside the envelope are skipped. The chip starts interpolation at the scissor edge, so the interior can differ by 1–2 RGB565 levels, as with the application's regular `glScissor` (GLBENCH v, image 243). Quake 3 1024×768: −0.39 ms per frame, p95 63.1 → 60.7 ms, no CPU cost at 640×480. |
+| `alphaclip=3` | off (default is 2) | Additional band scissors for large 64×64 RGBA4444 sprites with constant 1/w. GLBENCH u on Tecra: −4.6% frame time, small color differences. [Measurement and limitations](36-blood-splatter.md). |
+| `sqclip=2` | 1 (square) | Experimentally also clips black corners of large lights without mipmaps. Applies to square RGB565, ARGB1555, and ARGB4444 textures with sides 8–64. Not tested on the Tecra. |
+| `frontsort=1` | 0 (off) | Experimental sorting of groups with two textures, Z16 writes and LEQUAL, without blending or alpha test. Groups may be swapped when their X, Y, or Z ranges do not overlap. Up to 128 KiB working memory per command. Quake 3 `demo001` fullscreen 1024×768×16 with `flip=1`, `lazyfinish=1`, `dither=0`: 27.3 → 27.9 fps. Measurement and image-compatibility limitations are in docs/09. |
+| `lazyfinish=1` | 0 (off) | `glFlush`, `glFinish`, and the screen copy in SwapBuffers do not wait for the chip; the ICD can be at most one frame ahead, and a worker thread starts the pending list after SwapBuffers when the chip becomes idle. No image changes. Deviation: after `glFinish` the chip may still be drawing, so a program that then reads the screen through GDI or measures chip-only time sees a state from before completion (`glReadPixels` and software rendering still wait). Intended for games that call `glFinish` only before SwapBuffers, such as Quake 3. Quake 3 `demo001` 640×480×16: fullscreen 48.9 → 57.0 fps, window 46.2 → 54.0 fps; 1024×768 23.4 → 23.6 fps (`docs/09`). |
+| `zalways=1` | 0 (off) | G5 diagnostics only. If the application disables Z testing while a Z buffer exists, the ICD sets the test to ALWAYS without writes (`gl/hwtri.c`, `eval_regs`). No image changes. Earlier G5 runs had it enabled in the Tecra INI; `demo001` 1024×768×16 with `flip=1` then gave 23.8 fps and gives the same without it (series w0, docs/27). Do not leave it enabled in the Tecra INI. |
+| `zskip=1`, `zskip=2` | 0 (off) | W2.3 (docs/27). The ICD tracks lower Z bounds in RAM on 16×16 tiles (`gl/zbound.h`): a Z write lowers the bound to the triangle plane's minimum in the tile, Clear sets it, software drawing and surface loss reset it. A LESS/LEQUAL triangle without Z writes, stencil, or offset, whose largest Z in every tile of its bounds is below the bound, passes the test at every pixel. 1: log counters only (`zs`, passing tile area and full rows). 2: disable Z test for such triangles (0x2C04 bit 20). No image changes (GLBENCH z and a, game sample grid within noise); Quake 3 1024×768 −0.33 ms per frame, but 640×480 +1.9 ms CPU. 3: as 2, and every 16th frame compare bounds with card Z16 contents (slow). |
+| `zskip=4`, `zskip=5` | 0 (off) | [Z16 bands](32-z16-bands.md) for large blended triangles without Z writes. 4 checks horizontal bands separately; 5 also compares bounds with Z16 contents every 16 frames. Scissor changes can affect interpolation rounding. |
+| `zmargin=N` | 8 | `zskip` margin in Z16 units, plus G/256 depending on triangle gradient (GLBENCH q). For 4 and 5, values outside 8–65535 revert to 8. |
+| `grid=1` | 0 (off) | Image diagnostics: at each SwapBuffers, writes 32×32 samples of the back buffer (grid with variable phase) to `C:\TRIDTEST\GRID.BIN`; waits for the chip. Compare with `tools/tecra/q3/gridcmp.py` (pair of runs) and `gridsys.py` (systematic differences against several reference runs, since demo001 is not fully repeatable). |
+| `fullshot=N,N,...` | empty | With `grid=1`, on these frame numbers (same numbering as GRID.BIN, starting at 1), writes the full back buffer to `C:\TRIDTEST\Fnnnnn.RAW` (RGB565, rows from top). Compare with `tools/tecra/q3/rawdiff.py` (pair) and `rawsys.py` (systematic differences against several reference runs). |
+| `delayus=N` | 0 | Diagnostics: busy-waits N µs at each SwapBuffers to align run speeds for image comparison (game messages depend on wall-clock time). |
+| `cpuprof=1` | 0 (off) | W4.0 diagnostics (docs/27), only with `log=1` (`gl/cpuprof.c`): time spent in `glDrawElements` (including Mesa state validation), `draw_prims`, `RunPipeline`, each TNL pipeline stage and vertex build; counts of `glLockArraysEXT` locks, draws with and without a lock, TNL-transformed vertices and repeats in the same lock with identical position and matrix, base shifts and splits, selected `t_vertex` emission variant; `cpuprof:   tnl …` rows from Mesa patch `0004-tnl-draw-liczniki-czasu` counters (array binding, indices, type conversions, `get_space`, `free_space`, `vbo_rebase_prims` including redraws). No image changes. |
+| `guard=1` | **1 (default since 19 Dec 2026)** | W4.1 (docs/27). `guard=0` disables it. Guard band: an indexed triangle that Mesa would clip only against viewport sides goes to the chip unclipped when all vertices lie within `-guardlim`…`guardlim-1` px (default 2048, same as D3D HAL, docs/03), and the viewport contains the scissor rectangle. Requires Mesa patch 0003 (`Driver.Render.ClipTri` before `clip_tri_4` in `clip_elt_triangles`). Quake 3 Z profile: 640×480 27.21 → 26.69 s, 1024×768 54.21 → 53.34 s (p95 60.1 → 58.7 ms). Image: different interpolation for triangles crossing the screen edge (0.1–0.9% of frame pixels, visually indistinguishable). |
+| `guardlim=N` | 2048 | Guard-band limit for `guard=1` (diagnostic). |
+| `texstage=1` | 1 | Updates a texture rectangle that the chip may still be using through an intermediate buffer in card memory and a 2D copy in the list (no chip wait, see “Quake 2”). `texstage=0`: synchronize as before. No image changes (GLBENCH 228). |
+| `sgis=1` | 0 | Include `GL_SGIS_multitexture` in `GL_EXTENSIONS` (wrappers for ARB functions are always available). Off by default because Quake 2 3.14 is slower with it (see “Quake 2”). |
+| `bgdefer=1` | **1 (default since 19 Dec 2026)** | W3.1 (docs/27). `bgdefer=0` disables it. After a full Clear of Z16 to 0xFFFF (through the chip), triangles with constant Z=1 (sky with `glDepthRange(1,1)`), LEQUAL and Z writes, no blending, alpha test, stencil, or offset, are stored in RAM instead of the list, with the same state and vertex strips. They are submitted before the first draw that might depend on the background color: blending without EQUAL, color mask, Clear Z, lines and points, swrast, screen copy, Flip, Finish, texture changes. In between, only opaque triangles with LESS/LEQUAL and Z writes, and EQUAL triangles, are allowed, with vertex Z below 0xFFFF by a margin (`zmargin` + G/256; for degenerate and steep triangles, `zmargin`+1 from GLBENCH d). The background is then drawn only where it was not covered, with the same Z as originally. Quake 3 1024×768 Z profile: 56.04 → 54.22 s (24.0 → 24.8 fps), p95 61.0 → 60.0 ms; 640×480: 27.61 → 27.09 s. Image: sky color near occluder edges differs by 1–2 levels in a few dozen pixels per frame (up to 9/255), because the chip computes the texture differently beside pixels rejected by Z; changing draw order in the program itself causes the same effect (GLBENCH n, images 255/256). |
+| `flip=1` | 0 (off) | In fullscreen (window covering the screen, foreground and unobscured, 16 bpp), SwapBuffers does not copy the image. At the end of the frame list it changes the image start (0x216C) to the buffer just drawn to; the next frame draws to the other buffer only after the chip accepts the change. During Flip, CR51 bit 2 is set (no wait for refresh, as with a copy); on leaving fullscreen, resize, surface loss, or process exit, the desktop is restored. No image changes. Helps only with `lazyfinish=1` when chip-bound: Quake 3 `demo001` 1024×768×16 23.6 → 27.3 fps; 640×480 unchanged (57.0) (`docs/09`). |
 
-Bez zmiany obrazu i domyślnie włączone są m.in. `lodfix=1` (wybór mipmapy jak w OpenGL) i
-`sqclip=1` (obcinanie świateł dynamicznych do kwadratu tekstury); opis i pomiary w `docs/09`.
+Other options enabled by default without image changes include `lodfix=1` (mipmap selection as in OpenGL) and `sqclip=1` (clip dynamic lights to the texture square); details and measurements are in `docs/09`.
 
-## Wyniki G0 (13.12.2026)
+## G0 results (13 Dec 2026)
 
-`GLBENCH.EXE` (`tools/tecra/bench/glbench.c`), okno 640x480, pulpit 16 bpp, PIII-M 847 MHz.
-Klatka: Clear koloru i Z, scena, SwapBuffers; 2000 trójkątów, czas do `glFinish`.
+`GLBENCH.EXE` (`tools/tecra/bench/glbench.c`), 640×480 window, 16-bpp desktop, PIII-M 847 MHz. Each frame: color and Z Clear, scene, SwapBuffers; 2000 triangles, timed through `glFinish`.
 
-| Test | Microsoft GDI Generic | Mesa programowo | Mesa null, bez SSE | Mesa null, SSE |
+| Test | Microsoft GDI Generic | Mesa software | Mesa null, no SSE | Mesa null, SSE |
 | --- | --- | --- | --- | --- |
-| 1 clear (µs/klatkę) | 11 544 | 24 255 | 24 | 28 |
+| 1 clear (µs/frame) | 11 544 | 24 255 | 24 | 28 |
 | 2 imm | 27 159 | 51 927 | 3 666 | 2 829 |
 | 3 arrays | 27 054 | 49 113 | 2 688 | 1 368 |
 | 4 elts | 25 192 | 48 423 | 2 113 | 1 076 |
 | 6 culled | 14 661 | 26 534 | 2 665 | 1 460 |
 | 7 tex | 92 581 | 376 094 | 2 719 | 1 397 |
-| 8 q3 | brak rozszerzeń | 1 000 272 | 987 | 550 |
+| 8 q3 | no extensions | 1 000 272 | 987 | 550 |
 | 9 q3pass | 450 820 | 960 177 | 2 018 | 1 125 |
 
-- ICD działa w Windows 98: opengl32 znajduje go przez escape 0x1101 (`.drv` odpowiada: wersja 2,
-  sterownik 1, nazwa `TRID9910`), pokazuje 3 nasze formaty przed 24 formatami Microsoftu,
-  kontekst, `wglGetProcAddress` dla rozszerzeń i wszystkie testy bez błędów GL (pewne).
-- Koszt rdzenia (tryb null: API, vbo, przekształcenie, przycinanie, budowa wierzchołka
-  sprzętowego 36 B przez `_tnl_build_vertices`) z SSE: 0,28 µs na trójkąt w scenie q3
-  (`glLockArraysEXT` + `glDrawElements`, 66 wierzchołków na 100 trójkątów, dwie tekstury),
-  0,54 µs indeksowane, 0,68 µs bez indeksów, 1,4 µs w trybie natychmiastowym (pewne).
-- Wniosek bramki (prawdopodobne): rdzeń nie będzie wąskim gardłem. Układ potrzebuje ok. 1,2 µs
-  na trójkąt 10x10 px (`docs/05`), czyli ponad czterokrotnie więcej niż rdzeń w scenie q3.
-  Bezpośredniego porównania z D3D na nieprzekształconych wierzchołkach (T&L runtime'u) jeszcze
-  nie ma; ścieżka D3D z gotowymi wierzchołkami TL kosztuje w HAL-u 0,19 µs na trójkąt.
-- `q3pass` kosztuje dwa razy tyle co `q3`. Mesa 7.8 nie zachowuje przekształconych wierzchołków
-  między wywołaniami w obrębie `glLockArraysEXT`. Multitekstura pozwala nałożyć mapę światła
-  w pierwszym przebiegu. Powtórzenia pozycji w innych przebiegach z EQUAL opisuje
-  [analiza śladu i obsługi blokad](14-opengl-mesa-i-koszt-klatki.md).
-- Rasteryzacja programowa Mesy jest ok. 2 razy wolniejsza od Microsoftu (Clear z kopią
-  RGBA8888 do DIB-u 565 i `SetDIBitsToDevice` 24 ms zamiast 11,5 ms). Bez znaczenia: w G3
-  bufory przejdą do pamięci karty.
-- Raz (przebieg po podmianie DLL-a) opengl32 nie załadował ICD i użył formatów Microsoftu,
-  bez śladu w logu `tridgl`; następny przebieg bez zmian zadziałał. `GLBENCH` zapisuje teraz
-  odpowiedź `.drv` na escape 0x1101, żeby przy powtórce rozstrzygnąć, czy to `.drv`
-  (warunek w 1000:B450: DGROUP:0x663F & 3 = 0 i G+0x56 bit 0 = 0) (do sprawdzenia).
+- The ICD works in Windows 98: opengl32 finds it through escape 0x1101 (`.drv` replies with version 2, driver 1, name `TRID9910`), lists our 3 formats before Microsoft's 24, creates a context, provides extension functions through `wglGetProcAddress`, and passes all tests without GL errors (certain).
+- Core cost (null mode: API, VBO, transform, clipping, building a 36-byte hardware vertex through `_tnl_build_vertices`) with SSE: 0.28 µs per triangle in the q3 scene (`glLockArraysEXT` + `glDrawElements`, 66 vertices per 100 triangles, two textures), 0.54 µs indexed, 0.68 µs without indices, 1.4 µs immediate mode (certain).
+- Gate conclusion (likely): the core will not be the bottleneck. The chip needs about 1.2 µs per 10×10 px triangle (`docs/05`), over four times the core cost in the q3 scene. A direct D3D comparison with untransformed vertices (runtime T&L) is not yet available; the D3D path with ready TL vertices costs the HAL 0.19 µs per triangle.
+- `q3pass` costs twice as much as `q3`. Mesa 7.8 does not retain transformed vertices across calls within `glLockArraysEXT`. Multitexture can apply the lightmap in the first pass. Repeated positions in later EQUAL passes are discussed in the [trace and lock handling analysis](14-opengl-mesa-and-frame-time.md).
+- Mesa software rasterization is about twice as slow as Microsoft's (Clear with RGBA8888-to-565 DIB copy and `SetDIBitsToDevice` takes 24 ms instead of 11.5 ms). This does not matter: in G3 buffers move to card memory.
+- Once, after replacing the DLL, opengl32 did not load the ICD and used Microsoft's formats, with no `tridgl` log entry; the next run worked without changes. `GLBENCH` now records the `.drv` reply to escape 0x1101 to determine on a repeat whether `.drv` is responsible (condition in 1000:B450: DGROUP:0x663F & 3 = 0 and G+0x56 bit 0 = 0) (to be checked).
 
-### Quake 3 Arena Demo (1.11) na ścieżce programowej
+### Quake 3 Arena Demo (1.11) using software rendering
 
-`C:\Q3ADEMO\QUAKE3.EXE +set r_fullscreen 0 +set r_mode 3 +set logfile 2 +set nextdemo quit
-+timedemo 1 +demo demo001` (wynik w `DEMOQ3\QCONSOLE.LOG`); zrzuty klatek przez
-`+set cl_avidemo 1` zamiast `+timedemo 1` (TGA w `DEMOQ3\SCREENSHOTS`).
+`C:\Q3ADEMO\QUAKE3.EXE +set r_fullscreen 0 +set r_mode 3 +set logfile 2 +set nextdemo quit +timedemo 1 +demo demo001` (result in `DEMOQ3\QCONSOLE.LOG`); capture frames with `+set cl_avidemo 1` instead of `+timedemo 1` (TGA files in `DEMOQ3\SCREENSHOTS`).
 
-- Pierwszy przebieg: gra nie znalazła `GL_EXT_compiled_vertex_array` ani `GL_EXT_texture_env_add`,
-  choć Mesa je zgłaszała. Quake 3 1.11 kopiuje `GL_EXTENSIONS` do bufora 1024 znaków i szuka
-  w kopii, a pełny napis Mesy ma ok. 3250 znaków w kolejności alfabetycznej (pewne, z logu gry:
-  napis urwany po ok. 1000 znakach). Gra rysowała wtedy wierzchołek po wierzchołku
-  (`glArrayElement`): 57,8 fps w trybie null.
-- Poprawka w `gl/swctx.c`: własna lista rozszerzeń w ustalonej kolejności (30 pozycji, ok. 800
-  znaków, najważniejsze dla Quake 3 na początku), tylko spośród włączonych w Mesie; GLSL
-  wyłączony całkiem, więc `GL_VERSION` = 1.5; granice jak w sprzęcie klasy TNT2: tekstury do
-  2048x2048 i dwie jednostki tekstur (trzecia jednostka układu do decyzji w G1).
-- Po poprawce gra używa multitekstury, `GL_EXT_compiled_vertex_array` i `GL_EXT_texture_env_add`
-  oraz rysuje jednym `glDrawElements` na powierzchnię. `timedemo demo001` w trybie null:
-  1346 klatek w 17,3 s, **77,7 fps**. To górna granica od strony CPU (gra i rdzeń Mesy, bez
-  rysowania) w oknie 640x480 na PIII-M 847 MHz (pewne).
-- Ścieżka programowa: 68 klatek `cl_avidemo` w 163 s (ok. 2 s na klatkę z zapisem TGA). Zrzuty
-  poprawne: tekstury z mipmapami, mapy światła, modele, smuga raila (mieszanie addytywne), HUD
-  i czcionki (pewne, oglądane). Zrzut czyta bufor przez `glReadPixels`, więc sprawdza
-  rysowanie Mesy; kopię na ekran sprawdził `GLBENCH`.
-- Format pikseli wybrany przez grę: 1 (16 bpp, Z 16, bez szablonu; demo ma `r_stencilbits 0`).
-- G0 zamknięte. Dalej G1: opis rejestrów silnika 3D potrzebnych Quake 3.
+- First run: the game did not find `GL_EXT_compiled_vertex_array` or `GL_EXT_texture_env_add`, although Mesa reported them. Quake 3 1.11 copies `GL_EXTENSIONS` to a 1024-character buffer and searches the copy; Mesa's full string is about 3250 characters in alphabetical order (certain, from the game log: string truncated after about 1000 characters). The game then drew one vertex at a time (`glArrayElement`): 57.8 fps in null mode.
+- Fix in `gl/swctx.c`: a custom extension list in a fixed order (30 entries, about 800 characters, Quake 3's most important first), drawn only from extensions enabled in Mesa; GLSL fully disabled, so `GL_VERSION` = 1.5; limits like TNT2-class hardware: textures up to 2048×2048 and two texture units (whether to expose the chip's third unit is a G1 decision).
+- After the fix, the game uses multitexture, `GL_EXT_compiled_vertex_array`, and `GL_EXT_texture_env_add`, and draws each surface with one `glDrawElements`. `timedemo demo001` in null mode: 1346 frames in 17.3 s, **77.7 fps**. This is the CPU-side upper bound (game and Mesa core, no rendering) in a 640×480 window on the 847 MHz PIII-M (certain).
+- Software path: 68 `cl_avidemo` frames in 163 s (about 2 s per frame including TGA write). Captures are correct: mipmapped textures, lightmaps, models, additive rail trail, HUD, and fonts (certain, inspected). Capture reads the buffer through `glReadPixels`, so it checks Mesa drawing; `GLBENCH` checked screen copy.
+- Pixel format selected by the game: 1 (16 bpp, Z16, no stencil; demo uses `r_stencilbits 0`).
+- G0 complete. Next: G1, describe 3D engine registers needed by Quake 3.
 
-## Wyniki G1 (13.12.2026)
+## G1 results (13 Dec 2026)
 
-Przemiatanie stanów D3D7 (`STATESWP.EXE`, 385 eksperymentów) z zapisem list oryginału i
-`tools/tecra/g1map.py`. Opis rejestrów: `docs/08-rejestry-3d.md`.
+D3D7 state sweep (`STATESWP.EXE`, 385 experiments) with original list capture and `tools/tecra/g1map.py`. Register description: `docs/08-3d-registers.md`.
 
-- Znane kodowanie (pewne, z zapisu list) wszystkiego, czego Quake 3 używa: format wierzchołka i
-  komenda trójkąta, cel rysowania i bufor Z (adres, pitch, format, funkcja, zapis), test alfa,
-  współczynniki mieszania, culling, Z-bias (naklejki), tekstury (13 formatów z DXT, rozmiary
-  1–2048 także prostokątne, gniazda poziomów mipmap, adresowanie, filtry, przesunięcie LOD) i
-  kombinery dwóch jednostek (tabele operacji i argumentów; odpowiedniki GL_REPLACE, GL_MODULATE,
-  GL_DECAL, GL_ADD). Do tego szablon i mgła.
-- Układ ma dwie jednostki tekstur ze wspólną pulą co najmniej 10 gniazd na poziomy mipmap.
-- Do sprawdzenia obrazami w G4: wierzchołek koloru przy cieniowaniu płaskim, punkty i linie, alfa
-  celu i cel 32 bit, dwa banki 0x2D00, klucz koloru, indeks tablicy mgły, liczba gniazd.
-- G1 zamknięte w zakresie Quake 3. Dalej G2 (wspólny pierścień list) i G3 (rysowanie do
-  powierzchni DirectDraw).
+- Encoding is known (certain, from captured lists) for everything Quake 3 uses: vertex format and triangle command, render target and Z buffer (address, pitch, format, function, write), alpha test, blend factors, culling, Z bias (decals), textures (13 formats including DXT, sizes 1–2048 including rectangular, mip-level slots, addressing, filters, LOD bias), and two-unit combiners (operation and argument tables; equivalents of GL_REPLACE, GL_MODULATE, GL_DECAL, GL_ADD). Stencil and fog are also understood.
+- The chip has two texture units sharing a pool of at least 10 mip-level slots.
+- Still to check with images in G4: color vertex for flat shading, points and lines, target alpha and 32-bit target, both 0x2D00 banks, color key, fog-table index, number of slots.
+- G1 complete for Quake 3. Next: G2 (shared list ring) and G3 (rendering to DirectDraw surfaces).
 
-## G2: dostęp ICD do układu
+## G2: ICD access to the chip
 
-ICD działa w procesie gry, poza callbackami DirectDraw, a z układu korzystają też GDI (`.drv`
-Toshiby) i HAL. Trzeba więc wiedzieć, co chroni rejestry przed równoczesnym zapisem.
+The ICD runs inside the game process, outside DirectDraw callbacks. GDI (Toshiba `.drv`) and the HAL also use the chip, so we need to know what prevents concurrent register writes.
 
-**Pomiar (13.12.2026).** `W16TEST.EXE` sprawdził funkcje blokady Win16 z kernel32 (eksportowane
-tylko numerem, `hal/w16lock.h`): `_ConfirmWin16Lock` zwraca, ile razy wątek ją trzyma, para
-`_EnterSysLevel`/`_LeaveSysLevel` kosztuje 107 ns. Pośrednik HAL-a pyta o blokadę przy wejściu do
-każdego callbacku (`tecractl.py stats`, kolumna W16). Po `DDTEST` i `D3DBENCH` w oknie i w pełnym
-ekranie: 53 021 wywołań pod blokadą, 42 bez niej, wszystkie bez niej to CreateSurfaceEx, które nie
-dotyka układu. DrawPrimitives2, Blt, Flip, Lock i reszta callbacków silnika zawsze pod blokadą
-(pewne). GDI jako kod 16-bitowy działa pod nią zawsze.
+**Measurement (13 Dec 2026).** `W16TEST.EXE` checked Win16 lock functions in kernel32 (exported by ordinal only, `hal/w16lock.h`): `_ConfirmWin16Lock` returns the number of times a thread holds the lock; `_EnterSysLevel`/`_LeaveSysLevel` cost 107 ns as a pair. The HAL proxy checks the lock on entry to each callback (`tecractl.py stats`, W16 column). After `DDTEST` and `D3DBENCH` in windowed and fullscreen modes: 53,021 calls under the lock, 42 without; all unlocked calls were CreateSurfaceEx, which does not touch the chip. DrawPrimitives2, Blt, Flip, Lock, and the other engine callbacks are always under the lock (certain). GDI, as 16-bit code, always runs under it.
 
-**Wniosek: Win16Mutex jest blokadą silnika.** Projekt:
+**Conclusion: Win16Mutex is the engine lock.** Design:
 
-- ICD buduje listy komend w pamięci bez blokady, a każdy dostęp do układu (uruchomienie listy,
-  zapis MMIO, odczyt stanu, czekanie) robi pod Win16Mutex. Blokadę trzyma krótko: GDI i USER stoją
-  w tym czasie, więc czekanie na układ zwalnia ją między odczytami.
-- Pod blokadą ICD robi to samo co HAL: G+0x88 = 0xFF na czas zapisów (VDD nie przełączy wtedy na
-  DOS), sprawdza G+0x56 bit 0 i bit 10 (Windows w tle, pamięć VGA u DOS-a) i wtedy nie dotyka układu.
-- Adresy (MMIO, pamięć karty, bufory AGP) i stan silnika (czy oryginał ma kontekst D3D, czy jego
-  pierścień jest pusty) ICD dostaje od naszego HAL-a przez pamięć współdzieloną, tak jak dziś agent
-  i programy testowe (`tridev.h`: G, MMIO, framebuffer).
-- Gdy działa kontekst D3D oryginału, silnik należy do niego (`docs/06`); ICD czeka albo rysuje
-  programowo. W zwykłym użyciu (jedna gra) się to nie zdarza.
+- The ICD builds command lists in memory without the lock. Every chip access (start a list, write MMIO, read state, wait) takes Win16Mutex. Hold it briefly: GDI and USER are blocked, so chip waits release the lock between reads.
+- Under the lock, the ICD does what the HAL does: set G+0x88 = 0xFF during writes (VDD will not switch to DOS), check G+0x56 bits 0 and 10 (Windows in background, DOS owns VGA memory), and avoid the chip in those cases.
+- The ICD gets addresses (MMIO, card memory, AGP buffers) and engine state (whether the original has a D3D context, whether its ring is empty) from our HAL through shared memory, as the agent and test programs do now (`tridev.h`: G, MMIO, framebuffer).
+- When the original D3D context is active, it owns the engine (`docs/06`); the ICD waits or renders in software. This does not happen in normal use (one game).
 
-**Interfejs HAL → ICD (zrobiony 13.12.2026).** Nagłówek `hal/tridicd.h`, po stronie HAL-a
-`hal/newhal.c`, po stronie ICD `gl/hw.c`.
+**HAL → ICD interface (implemented 13 Dec 2026).** Header `hal/tridicd.h`, HAL side `hal/newhal.c`, ICD side `gl/hw.c`.
 
-- **Blok `TridHalIcd`:** nazwane odwzorowanie pliku stronicowania, które nasz HAL tworzy przy
-  `DriverInit` (w `DDHELP.EXE`, więc żyje do końca sesji), tylko w trybie `new`. Zawiera G, MMIO,
-  adres i rozmiar pamięci karty, liczbę kontekstów D3D oryginału, pole `owner` i opis buforów list.
-  ICD otwiera je przy pierwszym kontekście; gdy bloku nie ma, tworzy obiekt DirectDraw
-  (`ddraw.dll` ładowany dopiero wtedy), co wywołuje `DriverInit`, i próbuje drugi raz.
-- **Protokół `owner`** (kto mógł zostawić w układzie niedokończoną pracę), zmieniany pod
-  Win16Mutex:
-  - HAL na wejściu każdego callbacku, przed oryginałem i przed naszym kodem: jeśli właścicielem
-    jest ICD, czeka na koniec transferu listy (0x2370 bit 8) i bezczynność (0x2800 bity 0 i 31),
-    potem właścicielem jest HAL. Gdy nic nie czeka, to jeden odczyt pamięci.
-  - ICD przy wejściu (`tgl_hw_enter`): bierze Win16Mutex; odmawia, gdy istnieje kontekst D3D
-    oryginału albo G+0x56 ma bit 0 lub 10; zapala G+0x88. Jeśli właścicielem był HAL, czeka na
-    opróżnienie kolejki zapisów i bezczynność silnika 2D, wyłącza kolejkę (0x2C04 bit 22; listy
-    działają bez niej, jak u oryginału) i zostaje właścicielem. Bit kolejki sprawdza przy każdym
-    wejściu, nie tylko przy przejęciu, bo `.drv` włącza kolejkę sam, gdy znika ostatni obiekt
-    DirectDraw (przebieg Quake 3 w G3 skończył z włączoną kolejką). HAL włącza kolejkę z powrotem przy
-    swoim następnym blicie, jak dotąd.
-  - GDI przy obiekcie DirectDraw czeka przed każdą operacją na koniec list i bezczynność (`.drv`,
-    `docs/03`), więc listy ICD go nie wyprzedzą. W drugą stronę ICD, tak jak oryginał, nie czeka na
-    ostatnią operację GDI przed uruchomieniem listy (prawdopodobne, że układ to obsługuje: oryginał
-    robi tak samo).
-- **Bufory list:** ICD pisze w bufory AGP oryginału, ale tylko gdy jego pierścień jest pusty (brak
-  kontekstu D3D) i tylko w te, których nie dotknie (wszystkie poza bieżącym i następnym). Maskę
-  wolnych buforów HAL liczy przy `DriverInit` i po ostatnim ContextDestroy, a przy ContextCreate ją
-  zeruje (`list_gen` mówi ICD, że trzeba wybrać od nowa). Adresy danych oryginału jak w `LISTTEST`,
-  więc tylko dla znanej wersji 6.50.6046.
+- **`TridHalIcd` block:** named paging-file mapping created by our HAL during `DriverInit` (in `DDHELP.EXE`, so it lives for the session), only in `new` mode. Contains G, MMIO, card memory address and size, count of original D3D contexts, `owner` field, and list-buffer information. ICD opens it on its first context. If absent, ICD creates a DirectDraw object (`ddraw.dll` is loaded only then), which invokes `DriverInit`, and tries again.
+- **`owner` protocol** (which party may have left unfinished work in the chip), updated under Win16Mutex:
+  - At entry to every callback, before original or proxy code, the HAL waits for list transfer to finish (0x2370 bit 8) and the engine to become idle (0x2800 bits 0 and 31) if the ICD owns it, then becomes owner. If no wait is needed, this costs one memory read.
+  - On entry (`tgl_hw_enter`), the ICD takes Win16Mutex; refuses if an original D3D context exists or G+0x56 has bit 0 or 10; sets G+0x88. If the HAL owned the chip, it waits for the write queue to drain and the 2D engine to become idle, disables the queue (0x2C04 bit 22; lists work without it, as with the original), and takes ownership. It checks queue state on every entry, not only on takeover, because `.drv` enables the queue itself when the last DirectDraw object disappears (the Quake 3 G3 run ended with it enabled). HAL re-enables it on its next blit, as before.
+  - With a DirectDraw object, GDI waits for list completion and idle before every operation (`.drv`, `docs/03`), so ICD lists cannot overtake it. In the other direction, the ICD, like the original, does not wait for GDI's last operation before starting a list (likely supported by the chip: the original does the same).
+- **List buffers:** ICD writes into the original's AGP buffers only when its ring is empty (no D3D context), and only buffers it will not touch (all but current and next). HAL calculates the free-buffer mask at `DriverInit` and after the last ContextDestroy, and clears it at ContextCreate (`list_gen` tells ICD to choose again). Original data addresses match `LISTTEST`, so this works only with known version 6.50.6046.
 
-**Wynik na Tecrze (13.12.2026, `GLBENCH`, HAL w trybie `new`):**
+**Tecra result (13 Dec 2026, `GLBENCH`, HAL in `new` mode):**
 
-| Co | Wynik |
+| Item | Result |
 | --- | --- |
-| blok od HAL-a | G 0x8031158A, MMIO 0xCC952000, pamięć karty 0xCCD92000 (16 MB) |
-| bufory list oryginału | 4 po 3 MB (AGP 0xF2000000–0xF2BFFFFF), start 0xA0001; wolne dla ICD bufory 2 i 3 (6 MB) |
-| pierwsze wejście (przejęcie od HAL-a) | 3,8–5,5 µs |
-| para `tgl_hw_enter`/`tgl_hw_leave` z silnikiem już u ICD | 126 ns |
-| liczniki po dwóch przebiegach | przejęć przez ICD 2, ustąpień HAL-a 1, przekroczonych limitów 0 |
+| HAL block | G 0x8031158A, MMIO 0xCC952000, card memory 0xCCD92000 (16 MB) |
+| original list buffers | 4 × 3 MB (AGP 0xF2000000–0xF2BFFFFF), start 0xA0001; buffers 2 and 3 free for ICD (6 MB) |
+| first entry (takeover from HAL) | 3.8–5.5 µs |
+| `tgl_hw_enter`/`tgl_hw_leave` pair with engine already owned by ICD | 126 ns |
+| counters after two runs | ICD takeovers 2, HAL handoffs 1, timeouts 0 |
 
-Stan układu przy przejęciu: 0x2120 = 0x04, 0x2370 = 0, 0x2800 = 0x84AA8AFF (bezczynny),
-0x2C04 = 0x029C05C0 (kolejka wyłączona). Liczba buforów różni się od `docs/03` (5 × 3 MB albo
-4 × 2 MB): na Tecrze jest 4 × 3 MB (pewne, odczyt z danych oryginału).
+Chip state at takeover: 0x2120 = 0x04, 0x2370 = 0, 0x2800 = 0x84AA8AFF (idle), 0x2C04 = 0x029C05C0 (queue disabled). Buffer count differs from `docs/03` (5 × 3 MB or 4 × 2 MB): the Tecra has 4 × 3 MB (certain, read from original data).
 
-## G3: bufory okna w pamięci karty (13.12.2026)
+## G3: window buffers in card memory (13 Dec 2026)
 
-Pliki: `gl/surf.c` (DirectDraw i bufory jako renderbuffery Mesy), zmiany w `gl/swctx.c` i
-`gl/icd.c`. Ustawienie `[gl] vram=1` w `TRIDGL.INI` (domyślne); `vram=0` wraca do buforów
-programowych z G0.
+Files: `gl/surf.c` (DirectDraw and buffers as Mesa renderbuffers), changes in `gl/swctx.c` and `gl/icd.c`. `[gl] vram=1` in `TRIDGL.INI` (default); `vram=0` returns to G0 software buffers.
 
-- **DirectDraw w procesie gry.** Jeden obiekt DirectDraw 7 na proces (`DDSCL_NORMAL`, bez okna),
-  wspólny dla kontekstów, z powierzchnią główną. Formaty Z z `IDirect3D7::EnumZBufferFormats`
-  (Tecra: Z16, Z24 z 8 bitami szablonu, Z32).
-- **Bufory.** Kolor to powierzchnia pozaekranowa `OFFSCREENPLAIN | 3DDEVICE` w pamięci lokalnej
-  karty (gdy brakuje miejsca: pamięć systemowa), Z to powierzchnia `ZBUFFER`. Z z szablonem to
-  jedna powierzchnia Z24S8 podpięta w Mesie jako bufor głębi i szablonu. Mesa rysuje do nich
-  programowo pod adresem z Lock (`DDLOCK_NOSYSLOCK`), z odwróconymi wierszami, bo OpenGL liczy y od
-  dołu. Przedni bufor przy podwójnym buforowaniu jest programowy (tylko `glDrawBuffer(GL_FRONT)`
-  i odczyt).
-- **SwapBuffers** to Blt powierzchni na ekran z clipperem okna (DirectDraw sam przycina do
-  widocznych części okna), potem czekanie na koniec Blt, bo procesor zaraz rysuje w tym samym
-  buforze. Utracone powierzchnie (zmiana trybu) są odtwarzane przy MakeCurrent i po SwapBuffers.
-- **Formaty pikseli:** drugi format 16-bitowy ma teraz Z24 i 8 bitów szablonu (wcześniej Z16
-  i szablon), bo układ zna szablon tylko w Z24S8 (`docs/08`).
+- **DirectDraw in the game process.** One DirectDraw 7 object per process (`DDSCL_NORMAL`, no window), shared by contexts, with a primary surface. Z formats from `IDirect3D7::EnumZBufferFormats` (Tecra: Z16, Z24 with 8 stencil bits, Z32).
+- **Buffers.** Color is an offscreen `OFFSCREENPLAIN | 3DDEVICE` surface in local card memory (system memory if space runs out); Z is a `ZBUFFER` surface. Z with stencil uses one Z24S8 surface bound in Mesa as both depth and stencil buffer. Mesa renders to them in software at the address returned by Lock (`DDLOCK_NOSYSLOCK`), with rows inverted because OpenGL counts y from the bottom. With double buffering, the front buffer is in software (only for `glDrawBuffer(GL_FRONT)` and reads).
+- **SwapBuffers** Blts the surface to screen with the window clipper (DirectDraw clips to visible window areas), then waits for the Blt to finish because the CPU is about to draw into that same buffer. Lost surfaces (mode change) are restored at MakeCurrent and after SwapBuffers.
+- **Pixel formats:** the second 16-bit format now has Z24 and 8 stencil bits (previously Z16 and stencil), because the chip supports stencil only in Z24S8 (`docs/08`).
 
-**Wyniki** (`GLBENCH` w oknie 640×480, kolor 16 bpp, Z16; µs na klatkę):
+**Results** (`GLBENCH` in a 640×480 window, 16-bpp color, Z16; µs per frame):
 
-| Test | G0 (pamięć systemowa) | G3 (pamięć karty) |
+| Test | G0 (system memory) | G3 (card memory) |
 | --- | --- | --- |
 | clear | 25 119 | 13 350 |
 | imm | 52 252 | 113 312 |
@@ -306,78 +196,33 @@ programowych z G0.
 | q3 | 964 511 | 1 185 509 |
 | q3pass | 927 647 | 1 645 579 |
 
-Pełny ekran daje te same czasy. Z Z24S8 clear trwa 251 ms, a imm 435 ms na klatkę: czyszczenie
-samego Z z zachowaniem szablonu czyta pamięć karty.
+Fullscreen gives the same times. With Z24S8, clear takes 251 ms and imm 435 ms per frame: clearing Z alone while preserving stencil reads card memory.
 
-- **Zapis do pamięci karty jest szybki, odczyt przez procesor bardzo wolny.** Clear i małe
-  trójkąty są szybsze, a kopia na ekran to blit układu zamiast `SetDIBitsToDevice`.
-  `glReadPixels` 640×480 trwa ok. 250 ms, czyli ok. 0,8 µs na piksel (pewne, pomiar).
-  Rasteryzacja programowa czyta Z przy każdym pikselu i kolor przy mieszaniu, więc jest
-  wolniejsza. Nie ma to znaczenia, bo od G4 rysuje układ; przypadki, które zostaną programowe, nie
-  mogą czytać pamięci karty piksel po pikselu.
-- **Poprawność:**
-  - Zrzuty ekranu `GLBENCH` (okno, Z24S8, pełny ekran) są identyczne co do piksela z G0 w testach
-    1–8.
-  - q3pass różni się najwyżej o 15/255 na kanał. Bufor koloru ma teraz naprawdę 5-6-5 bitów,
-    więc mieszanie wieloprzebiegowe zaokrągla po każdym przebiegu; G0 trzymał 8 bitów na kanał
-    i zaokrąglał dopiero na ekranie. Tak samo zachowuje się każda karta w 16 bpp (prawdopodobne).
-  - `glReadPixels` zwraca to samo co ekran we wszystkich 9 testach; okno i pełny ekran dają
-    identyczne obrazy.
-  - Quake 3 (`demo001`, zrzuty `cl_avidemo`): 34 klatki z tą samą treścią co w G0, różnice do
-    39/255 z tego samego zaokrąglania. Wczytywanie mapy trwa 59 s zamiast 31–34 s (przyczyna do
-    sprawdzenia, prawdopodobnie odczyty z pamięci karty).
-- **Wygaszony ekran (do sprawdzenia w G6).** W trakcie przebiegu Quake 3 Tecra wygasiła ekran,
-  a potem zasnęła. Przez ostatnie 20 klatek przed uśpieniem Blt na ekran zwracał
-  `DDERR_SURFACEBUSY`, odczyt bufora w pamięci karty dawał same jedynki (białe zrzuty), a DirectDraw
-  nie zgłaszał utraty powierzchni (pewne, log ICD i zrzuty). Nie wiadomo, czy to DirectDraw
-  przełącza swoje odwzorowanie pamięci karty na stronę zastępczą, czy układ w trybie oszczędzania
-  nie odpowiada. Do sprawdzenia: co wtedy czyta się z MMIO (ważne dla G4: same jedynki wyglądają
-  jak „silnik bezczynny”) i czy po powrocie rysowanie wraca do normy. Wygaszanie da się wywołać
-  bez usypiania (`SC_MONITORPOWER`). Agent v5 nie pozwala Tecrze zasnąć ani wygasić ekranu
-  (`SetThreadExecutionState`).
-- **Adresy do G4.** Lock z `DDLOCK_NOSYSLOCK` daje adres aliasu (np. 0x833EDC00), inny niż adres
-  pamięci karty z G+0x20 (0xCCD92000). Przesunięcie powierzchni w pamięci karty, potrzebne układowi,
-  trzeba liczyć względem aliasu powierzchni głównej albo z opisu powierzchni w DirectDraw.
+- **Writing card memory is fast; CPU reads are very slow.** Clear and small triangles are faster, and screen copy is a chip Blt instead of `SetDIBitsToDevice`. `glReadPixels` at 640×480 takes about 250 ms, about 0.8 µs per pixel (certain, measured). Software rasterization reads Z for every pixel and color during blending, so it is slower. This does not matter because the chip renders from G4 onward; software-rendered cases must not read card memory pixel by pixel.
+- **Correctness:**
+  - `GLBENCH` screenshots (window, Z24S8, fullscreen) match G0 pixel for pixel in tests 1–8.
+  - q3pass differs by at most 15/255 per channel. The color buffer is now truly 5-6-5, so multipass blending rounds after each pass; G0 kept 8 bits per channel and rounded only on screen. Every 16-bpp card behaves this way (likely).
+  - `glReadPixels` returns the same image as the screen in all 9 tests; window and fullscreen images match.
+  - Quake 3 (`demo001`, `cl_avidemo` captures): 34 frames with the same content as G0, differences up to 39/255 due to the same rounding. Map loading takes 59 s instead of 31–34 s (cause to be checked, probably reads from card memory).
+- **Display sleep (to check in G6).** During a Quake 3 run the Tecra turned off the display and then slept. In the last 20 frames before sleep, Blt to screen returned `DDERR_SURFACEBUSY`, reading the card-memory buffer returned all ones (white captures), and DirectDraw did not report surface loss (certain, ICD log and captures). Unknown whether DirectDraw remaps card memory to a fallback page or the chip does not respond in power-saving mode. Check what MMIO reads then (important for G4: all ones look like “engine idle”) and whether rendering recovers afterward. Can trigger display-off without sleep (`SC_MONITORPOWER`). Agent v5 prevents the Tecra from sleeping or turning off the display (`SetThreadExecutionState`).
+- **Addresses for G4.** Lock with `DDLOCK_NOSYSLOCK` returns an alias address (e.g. 0x833EDC00), different from card memory at G+0x20 (0xCCD92000). Compute the surface offset needed by the chip relative to the primary surface alias or from the DirectDraw surface description.
 
-## G4: rysowanie przez układ (13.12.2026)
+## G4: rendering through the chip (13 Dec 2026)
 
-Pliki: `gl/hwtri.c` (trójkąty i stan układu), `gl/hwtex.c` (tekstury w pamięci karty), lista
-komend w `gl/hw.c`, wypełnienia i powierzchnie tekstur w `gl/surf.c`. Ustawienia w `TRIDGL.INI`:
-`tri=1` (domyślne; 0 = rysuje swrast jak w G3), `tex=1` (domyślne; 0 = teksturowane trójkąty
-rysuje swrast), `tex32=0` (tekstury bez rozmiaru w 16 bitach; 1 = w 32 bitach), `dither=1`,
-`listkb=128` (w G4, zmienione w G5).
+Files: `gl/hwtri.c` (triangles and chip state), `gl/hwtex.c` (textures in card memory), command lists in `gl/hw.c`, fills and texture surfaces in `gl/surf.c`. `TRIDGL.INI` settings: `tri=1` (default; 0 uses swrast as in G3), `tex=1` (default; 0 sends textured triangles to swrast), `tex32=0` (textures without size in 16 bits; 1 in 32 bits), `dither=1`, `listkb=128` (in G4, changed in G5).
 
-**Jak to działa** (pewne, sprawdzone obrazami):
+**How it works** (certain, checked against images):
 
-- **Wierzchołki.** Potok tnl Mesy liczy wierzchołki od razu w formacie układu (`docs/08`):
-  x, y w pikselach celu z y od góry i środkiem piksela w liczbach całkowitych (x − 0,5,
-  H − y − 0,5), z w [0, 1], 1/w, kolor ARGB, potem u, v jednostek 0 i 1. Trójkąt to słowo komendy
-  i trzy wierzchołki kopiowane do listy. Culling i `glPolygonOffset` liczy CPU, cieniowanie płaskie
-  to kolor ostatniego wierzchołka wpisany we wszystkie trzy.
-- **Listy.** ICD pisze listy w wolnych buforach AGP oryginału (blok `TridHalIcd`), dwa odcinki
-  na zmianę, uruchomienie co 128 KB, przy `glFlush`, SwapBuffers i przed każdym dostępem swrast
-  do buforów. Lista zaczyna się pełnym stanem, potem idą tylko zmiany.
-- **Stan.** Z (16 bit i 24+8), funkcja Z, zapis Z, dithering, mieszanie (współczynniki
-  dla celu 565, równanie dodawania), test alfa, dwie jednostki tekstur z trybami `glTexEnv`
-  REPLACE, MODULATE, DECAL i ADD według formatu bazowego (tabela GL 1.3), filtry i mipmapy,
-  zawijanie, lustro i obcięcie. Blok rejestrów tekstur idzie w kolejności oryginału z zapisu G1:
-  jedna jednostka, potem druga z bitem 7 rejestru 0x2D00.
-- **Tekstury.** Każdy poziom to powierzchnia DirectDraw `DDSCAPS_TEXTURE` w pamięci karty,
-  przydzielana przy pierwszym rysowaniu. Mesa trzyma kopię w formacie o układzie bajtów formatu
-  układu (565, 1555, 4444, 8888, L8, A8L8; GL_ALPHA i GL_INTENSITY jako A8L8), więc ładowanie to
-  kopia wierszy. Gdy brak miejsca, wypadają tekstury najdawniej użyte. Przed zapisem do poziomu,
-  który układ mógł jeszcze czytać, ICD czeka na koniec pracy układu. Utrata powierzchni (zmiana
-  trybu, DOS) wymusza ponowne załadowanie.
-- **Clear** koloru i Z16 to wypełnienia przez Blt naszego HAL-a.
-- **Do swrast** (po opróżnieniu listy i czekaniu na układ) idą: mgła, szablon, operacje
-  logiczne, maska koloru, `GL_BLEND` i `GL_COMBINE`, tekstury rzutowe, inne cele niż 565
-  w pamięci karty, tryby wypełnienia inne niż pełny, wygładzanie, wzorki, linie i punkty oraz
-  nożyczki węższe niż okienko widoku. Nożyczki obejmujące okienko widoku nic nie zmieniają, bo
-  tnl obcina do okienka (Quake 3 rysuje tak głowy postaci w HUD-zie).
+- **Vertices.** Mesa's TNL pipeline produces vertices directly in the chip format (`docs/08`): x, y in target pixels, y from top and pixel centers at integer coordinates (x − 0.5, H − y − 0.5), z in [0, 1], 1/w, ARGB color, then u, v for units 0 and 1. A triangle is one command word and three vertices copied to the list. CPU handles culling and `glPolygonOffset`; flat shading writes the last vertex color into all three vertices.
+- **Lists.** The ICD writes lists to free AGP buffers from the original (`TridHalIcd` block), alternating two segments, starting execution every 128 KB, at `glFlush`, SwapBuffers, and before every swrast access to buffers. Each list starts with full state, followed only by changes.
+- **State.** Z (16 and 24+8), Z function and write, dithering, blending (factors for 565 target, add equation), alpha test, two texture units with `glTexEnv` modes REPLACE, MODULATE, DECAL, and ADD per base format (GL 1.3 table), filters and mipmaps, wrap, mirror, and clamp. Texture register block follows the original's G1 capture order: one unit, then the other with bit 7 of register 0x2D00.
+- **Textures.** Each level is a DirectDraw `DDSCAPS_TEXTURE` surface in card memory, allocated on first draw. Mesa keeps a copy in the chip format's byte layout (565, 1555, 4444, 8888, L8, A8L8; GL_ALPHA and GL_INTENSITY as A8L8), so upload copies rows. When space runs out, least recently used textures are evicted. Before writing a level the chip may still be reading, the ICD waits for the chip. Surface loss (mode change, DOS) requires reloading.
+- **Clear** of color and Z16 uses fills through our HAL's Blt.
+- **Sent to swrast** (after flushing the list and waiting for the chip): fog, stencil, logic ops, color mask, `GL_BLEND` and `GL_COMBINE`, projected textures, targets other than 565 in card memory, fill modes other than solid, smoothing, stipple, lines and points, and scissors narrower than the viewport. Scissors containing the viewport do nothing because TNL clips to the viewport (Quake 3 uses this for HUD heads).
 
-**Wyniki `GLBENCH`** (okno 640×480, 16 bpp, Z16, 3 klatki na test, µs na klatkę):
+**`GLBENCH` results** (640×480 window, 16 bpp, Z16, 3 frames per test, µs per frame):
 
-| Test | G3 (swrast w pamięci karty) | G4a (bez tekstur) | G4b, tekstury 16 bit | G4b, tekstury 32 bit |
+| Test | G3 (swrast in card memory) | G4a (no textures) | G4b, 16-bit textures | G4b, 32-bit textures |
 | --- | --- | --- | --- | --- |
 | clear | 13 350 | 4 058 | | 3 763 |
 | imm | 113 312 | 9 534 | | 10 198 |
@@ -389,480 +234,257 @@ rysuje swrast), `tex32=0` (tekstury bez rozmiaru w 16 bitach; 1 = w 32 bitach), 
 | q3 | 1 185 509 | (swrast) | 13 624 | 17 053 |
 | q3pass | 1 645 579 | (swrast) | 18 015 | 20 129 |
 
-**Poprawność obrazów `GLBENCH`** (porównanie z G3):
+**`GLBENCH` image correctness** (compared with G3):
 
-- Testy 1, 4, 6 identyczne co do piksela.
-- W testach 2, 3, 5 i 7 różnią się tylko piksele, których środek leży dokładnie na krawędzi
-  trójkąta: układ przypisuje je inaczej niż swrast (w teście 2: 10 137 pikseli, wszystkie po
-  stronie układu). GL dopuszcza obie reguły, wspólne krawędzie (elts) nie mają szczelin (pewne).
-- q3 i q3pass różnią się najwyżej o 16/255 (tekstury 16 bit, filtrowanie układu).
-- Wybór poziomu mipmapy przez układ zgadza się z GL: przesunięcie LOD o +0,5 (eksperyment)
-  nie zmieniło testu tex, a w q3 dało o 50% pikseli więcej różnych o ponad 16 (pewne).
+- Tests 1, 4, and 6 are pixel-identical.
+- In tests 2, 3, 5, and 7, only pixels whose centers lie exactly on a triangle edge differ: the chip assigns them differently from swrast (test 2: 10,137 pixels, all assigned by the chip). GL allows both rules; shared edges (`elts`) have no gaps (certain).
+- q3 and q3pass differ by at most 16/255 (16-bit textures, chip filtering).
+- Chip mip-level selection agrees with GL: a +0.5 LOD shift (experiment) did not change `tex`, and in q3 it increased by 50% the pixels differing by more than 16 (certain).
 
-**Quake 3 Arena Demo 1.11** (`timedemo demo001`, okno 640×480, 16 bpp, tekstury 16 bit):
+**Quake 3 Arena Demo 1.11** (`timedemo demo001`, 640×480 window, 16 bpp, 16-bit textures):
 
-| Wersja | fps |
+| Version | fps |
 | --- | --- |
-| G0 tryb null (granica CPU: gra i rdzeń bez rysowania) | 77,7 |
-| G3 (swrast w pamięci karty) | ok. 0,5 |
-| G4b, nożyczki do swrast | 16,9 |
-| G4b, nożyczki obejmujące okienko widoku na układzie | **32,1** |
+| G0 null mode (CPU ceiling: game and core without rendering) | 77.7 |
+| G3 (swrast in card memory) | about 0.5 |
+| G4b, scissors sent to swrast | 16.9 |
+| G4b, scissors containing viewport handled by chip | **32.1** |
 
-W całym demie 3,9 mln trójkątów (1,8 mln odrzuconych przez culling), 5 471 Clear przez układ,
-121 721 bloków rejestrów tekstur (ok. 90 na klatkę), tekstury 6,5 MB w karcie bez usuwania, żadnego
-przekroczenia limitu czekania. Zrzuty `cl_avidemo` (6 z 68 klatek porównane z G0): ta sama treść,
-w tym naklejki krwi (przesunięcie Z i mieszanie), napisy HUD-u, głowy postaci, wybuchy
-(mieszanie addytywne), broń z odbiciem otoczenia i mapy światła; różnica ponad 48/255 w 0,03–0,15%
-pikseli (krawędzie), ponad 16/255 w 0,6–9,6% (tekstury 16 bit).
+Across the demo: 3.9 million triangles (1.8 million culled), 5,471 chip Clears, 121,721 texture register blocks (about 90 per frame), 6.5 MB of textures in card with no evictions, no wait timeouts. `cl_avidemo` captures (6 of 68 frames compared with G0): same content including blood decals (Z offset and blending), HUD text, character heads, explosions (additive blending), weapon environment reflection and lightmaps; differences above 48/255 in 0.03–0.15% of pixels (edges), above 16/255 in 0.6–9.6% (16-bit textures).
 
-**Bufory list przy ponownym `DriverInit` (naprawione, pewne).** Gdy proces zwolni ostatni obiekt
-DirectDraw w systemie, następny program DirectDraw lub OpenGL wywołuje `DriverInit` od nowa. Przed
-poprawką liczba buforów list oryginału malała z każdym takim startem (4, 3, potem brak list), więc
-co trzecie uruchomienie programu OpenGL po restarcie rysowało programowo.
+**List buffers on repeated `DriverInit` (fixed, certain).** When a process releases the system's last DirectDraw object, the next DirectDraw or OpenGL program invokes `DriverInit` again. Before the fix, the original's list-buffer count fell on each startup (4, 3, then no lists), so every third OpenGL launch after reboot rendered in software.
 
-- **Przyczyna była w naszym HAL-u.** Poza D3D trzymamy zapalony bit 18 pola G+0x56 (oryginał na
-  MMIO, `docs/06`). Oryginał przy `DriverInit` z tym bitem pomija przydział AGP (IOCTL 0x8002)
-  i ustawienie liczby buforów, ale i tak zmniejsza ją o jeden (kod: liczba 5 ustawiana tylko
-  w gałęzi z listami, zmniejszenie zawsze). Wcześniejsza hipoteza o zbyt małej aperturze AGP była
-  błędna: przydział to zawsze pełne 15 MB.
-- **Naprawa** (`new_pre_init` w `hal/newhal.c`, wołane przez pośrednika przed `DriverInit`
-  oryginału):
-  - przy ponownym `DriverInit` HAL bierze Win16Mutex, czeka na listy ICD, gasi
-    `TRIDICD_F_LISTS` (ICD zamknie listy przy najbliższym uruchomieniu i otworzy je od nowa)
-    i gasi bit 18, żeby oryginał ustawił pierścień jak przy starcie; po `DriverInit` bit wraca;
-  - mini-VDD przy każdym IOCTL 0x8002 zwalnia poprzedni obszar AGP i rezerwuje nowy. HAL podmienia
-    `DeviceIoControl` w tablicy importów oryginału: pierwszy przydział idzie do mini-VDD, a każdy
-    następny dostaje zachowany wynik. Obszar list nie zmienia więc położenia przez całą sesję
-    Windows i ICD nie może pisać do zwolnionej pamięci (zamknięcie uchwytu w mini-VDD niczego nie
-    zwalnia, pewne z kodu).
-- **Sprawdzone na Tecrze:** sześć uruchomień `GLBENCH` pod rząd z `D3DBENCH` w środku i trzy
-  uruchomienia Quake 3: zawsze 4 bufory po 3 MB, ICD ma 2 wolne, przydział AGP 15 MB doszedł
-  do mini-VDD raz. `q3` w `GLBENCH` 13,5–13,7 ms we wszystkich sześciu, Quake 3 32,2, 32,2
-  i 32,1 fps. `D3DBENCH` w pełnym ekranie z czasami jak pomiar bazowy oryginału.
+- **Cause was in our HAL.** Outside D3D we keep bit 18 of G+0x56 set (original MMIO, `docs/06`). With the bit set at `DriverInit`, the original skips AGP allocation (IOCTL 0x8002) and setting the buffer count, but still decrements it (code: count 5 is set only in the list branch; decrement is unconditional). The earlier theory that the AGP aperture was too small was wrong: allocation is always the full 15 MB.
+- **Fix** (`new_pre_init` in `hal/newhal.c`, called by the proxy before original `DriverInit`):
+  - On repeated `DriverInit`, HAL takes Win16Mutex, waits for ICD lists, clears `TRIDICD_F_LISTS` (ICD will close lists at next start and reopen them), and clears bit 18 so the original sets up the ring as at startup; bit 18 is restored after `DriverInit`.
+  - On each IOCTL 0x8002, mini-VDD frees the previous AGP area and reserves a new one. HAL replaces the original's imported `DeviceIoControl`: the first allocation goes to mini-VDD, and later calls receive the saved result. Thus the list area does not move during the Windows session, and ICD cannot write to freed memory (closing the handle in mini-VDD does not free it, certain from code).
+- **Checked on the Tecra:** six consecutive `GLBENCH` launches with `D3DBENCH` in between and three Quake 3 launches: always 4 buffers of 3 MB, 2 free for ICD, and the 15 MB AGP allocation reached mini-VDD once. `GLBENCH` q3 was 13.5–13.7 ms in all six runs; Quake 3 was 32.2, 32.2, and 32.1 fps. Fullscreen `D3DBENCH` times matched the original baseline.
 
-**Poprawione przy okazji:** zmiana stanu w środku listy szła do układu dopiero na początku
-następnej listy (G4a). Teraz każda zmiana stanu zaznacza go do wysłania przed najbliższym
-trójkątem.
+**Also fixed:** state changes in the middle of a list used to reach the chip only at the start of the next list (G4a). Now each state change marks it to be sent before the next triangle.
 
-**Dalej:** G5 niżej.
+**Next:** G5 below.
 
-## G5: wydajność, część 1 (13.12.2026)
+## G5: performance, part 1 (13 Dec 2026)
 
-**Profil.** ICD liczy czas RDTSC w kategoriach (`tgl_prof` w `gl/hw.c`, wynik w `TRIDGL.LOG`
-przy zamknięciu kontekstu: µs na klatkę i wywołania na klatkę). Quake 3 `demo001`, okno
-640×480, stan po G4:
+**Profile.** ICD uses RDTSC to time categories (`tgl_prof` in `gl/hw.c`; written to `TRIDGL.LOG` on context close as µs per frame and calls per frame). Quake 3 `demo001`, 640×480 window, state after G4:
 
-| Kategoria | µs na klatkę |
-| --- | --- |
-| Clear (3 na klatkę): uruchomienie listy i wypełnienie przez Blt HAL-a | 9 519 |
-| w tym Blt HAL-a (czeka na koniec list ICD, potem na swoje wypełnienie) | 5 733 |
-| czekanie na koniec poprzedniej listy przed uruchomieniem następnej | 6 107 |
-| SwapBuffers: Blt na ekran przez HAL (czeka na koniec list ICD) | 2 270 |
-| przeliczanie stanu (`hwtri_update`, 118 na klatkę) | 1 020 |
+| Category | µs per frame |
+| --- | ---: |
+| Clear (3 per frame): start list and fill through HAL Blt | 9 519 |
+| including HAL Blt (waits for ICD lists, then its own fill) | 5 733 |
+| wait for previous list to finish before starting next | 6 107 |
+| SwapBuffers: HAL Blt to screen (waits for ICD list) | 2 270 |
+| state calculation (`hwtri_update`, 118 per frame) | 1 020 |
 
-Każdy Blt HAL-a zatrzymywał procesor do końca pracy układu, a potem układ stał, dopóki
-procesor nie zapisał następnej listy.
+Each HAL Blt stalled the CPU until the chip finished, then the chip sat idle until the CPU wrote the next list.
 
-**Zmiany:**
-- **Clear w liście** (`lclear=1`, domyślnie): wypełnienie silnikiem 2D wprost w liście ICD,
-  tymi samymi zapisami co Clear oryginału w D3D (zapis list `D3DBENCH`, test clear): 0x2150
-  cel, 0x2158 kolor, 0x215C = ~0, 0x2138, 0x2140, 0x2128 = 0x4004, komenda 0x2124, a po nim
-  dwa wypełnienia 1×1 jak u oryginału. Tylko bufory 16-bitowe (565 i Z16); inne przez Blt.
-- **Kopia na ekran w liście** (`lpresent=1`, domyślnie): prostokąty obcinania okna
-  z obcinacza DirectDraw, każdy kopiowany silnikiem 2D (0x2154 źródło, 0x213C jego pozycja,
-  0x2128 = 4, ROP 0xCC) z bufora koloru do pamięci ekranu. SwapBuffers nie czeka na układ.
-  GDI przy obiekcie DirectDraw czeka na koniec list (`docs/03`), więc nie pisze do ekranu
-  w trakcie kopii. Kodowanie kopii w liście to nasze przeniesienie kopii MMIO z HAL-a
-  (oryginał w zapisach kopii w liście nie ma), sprawdzone zrzutami ekranu przez GDI.
-- **Listy po 32 KB** (`listkb=32`, w części 1, było 128): układ zaczyna pracę wcześniej
-  w klatce (128 KB: 33,5 fps, 32 KB: 34,9, 16 KB: 34,1 przy samym Clear w liście).
+**Changes:**
 
-**Wyniki** (Quake 3 `demo001`, okno 640×480, 16 bpp, dithering włączony):
+- **Clear in list** (`lclear=1`, default): 2D engine fill directly in the ICD list, using the same writes as original D3D Clear (captured `D3DBENCH` list, clear test): 0x2150 target, 0x2158 color, 0x215C = ~0, 0x2138, 0x2140, 0x2128 = 0x4004, command 0x2124, then two 1×1 fills as in the original. 16-bit buffers only (565 and Z16); other formats use Blt.
+- **Screen copy in list** (`lpresent=1`, default): each window clip rectangle from DirectDraw's clipper is copied by the 2D engine (0x2154 source, 0x213C its position, 0x2128 = 4, ROP 0xCC) from color buffer to screen memory. SwapBuffers does not wait for the chip. With a DirectDraw object, GDI waits for list completion (`docs/03`), so it does not write to the screen during the copy. The list copy encoding is our port of the HAL's MMIO copy (original has no list-copy captures); checked against GDI screenshots.
+- **32 KB lists** (`listkb=32`, previously 128 in part 1): chip starts earlier in the frame (128 KB: 33.5 fps, 32 KB: 34.9, 16 KB: 34.1 with only Clear in list).
 
-| Wersja | fps |
-| --- | --- |
-| G4 (Clear i SwapBuffers przez Blt HAL-a, listy 128 KB) | 31,9–32,2 |
-| Clear w liście | 33,5 |
-| Clear w liście, listy 32 KB | 34,9 |
-| Clear i kopia na ekran w liście, listy 32 KB | **37,7–37,8** |
-| to samo przy 320×240 | 54,6 (z listami 16 KB i kopią przez HAL) |
+**Results** (Quake 3 `demo001`, 640×480 window, 16 bpp, dithering enabled):
 
-Po zmianach SwapBuffers kosztuje 75 µs, Clear 11 µs na klatkę. `GLBENCH` (`tex` 8,7 → 6,9 ms,
-`imm` 9,8 → 7,1 ms, `q3` 13,5 → 12,6 ms), zrzuty ekranu przez GDI identyczne co do piksela
-z G4.
+| Version | fps |
+| --- | ---: |
+| G4 (Clear and SwapBuffers through HAL Blt, 128 KB lists) | 31.9–32.2 |
+| Clear in list | 33.5 |
+| Clear in list, 32 KB lists | 34.9 |
+| Clear and screen copy in list, 32 KB lists | **37.7–37.8** |
+| same at 320×240 | 54.6 (16 KB lists and copy through HAL) |
 
-**Granica jest teraz w układzie (prawdopodobne).** Zostało ok. 9,7 ms na klatkę czekania na
-koniec poprzedniej listy, a w 320×240 (cztery razy mniej pikseli) tylko ok. 2 ms przy klatce
-18 ms czasu procesora. W 640×480 układ potrzebuje więc ok. 26 ms na klatkę Quake 3 (wypełnianie
-z teksturami, mieszanie, dwie jednostki), a procesor ok. 16 ms. Ustawienia gry są domyślne
-(`GL_LINEAR_MIPMAP_NEAREST`, `picmip 1`), filtr odpowiada im w układzie.
+After the changes SwapBuffers costs 75 µs and Clear 11 µs per frame. `GLBENCH` (`tex` 8.7 → 6.9 ms, `imm` 9.8 → 7.1 ms, `q3` 13.5 → 12.6 ms); GDI screenshots are pixel-identical to G4.
 
-**Pełny ekran** (`r_fullscreen 1`, tryb 640×480×16): **39,6 fps**. Zmiana trybu ekranu wywołuje
-ponowne `DriverInit`, listy zostają (4 bufory, przydział AGP oddany z zachowanego, `docs/07` G4).
-Kopia na ekran działa tu tak samo jak w oknie (okno gry zajmuje cały ekran).
+**The chip is now the bottleneck (likely).** About 9.7 ms per frame remains waiting for the previous list to finish; at 320×240 (one quarter the pixels), only about 2 ms, with 18 ms CPU time per frame. At 640×480 the chip therefore needs about 26 ms per Quake 3 frame (textured fill, blending, two units), while the CPU needs about 16 ms. Game settings are default (`GL_LINEAR_MIPMAP_NEAREST`, `picmip 1`); chip filter matches.
 
-**Jeden nowy wierzchołek na trójkąt** (`vreuse=1`, domyślnie): gdy trójkąt dzieli krawędź
-z poprzednim w tej samej liście (indeksy w VB tnl, bez wierzchołków z obcinania, bez cieniowania
-płaskiego i przesunięcia Z), komenda z kodem gniazd (`docs/08`) i tylko nowy wierzchołek: 10 słów
-zamiast 28 przy dwóch jednostkach. W Quake 3 to połowa trójkątów (1,98 mln z 3,95 mln), list
-na klatkę 8 zamiast 11, **38,3 fps** (było 37,8). Mało, bo układ ogranicza wypełnianie pikseli,
-nie pobieranie. Obraz: `GLBENCH` identyczny co do piksela, klatki `cl_avidemo` z Quake 3 różnią
-się od `vreuse=0` o 0–61 pikseli, tyle samo co dwa przebiegi `vreuse=0` (0–52, losowe efekty).
+**Fullscreen** (`r_fullscreen 1`, 640×480×16 mode): **39.6 fps**. Display mode change invokes `DriverInit` again; lists remain (4 buffers, AGP allocation reused, see `docs/07` G4). Screen copy works the same as in a window (game window covers the screen).
 
-**Następna lista przed bezczynnością układu (pytanie 1 z `docs/06`): nie warto (pewne co do
-zysku).** Z 9,8 ms czekania na klatkę 9,5 ms to czekanie na koniec pobierania poprzedniej listy
-(0x2370 bit 8), a tylko 0,3 ms od pobrania do bezczynności: kolejka poleceń w układzie jest
-płytka i pobieranie idzie w tempie wykonywania. Uruchamianie zaraz po pobraniu dałoby najwyżej
-0,3 ms, przy ryzyku zawieszenia; ICD dalej czeka na bezczynność jak oryginał.
+**One new vertex per triangle** (`vreuse=1`, default): when a triangle shares an edge with the previous one in the same list (indices in TNL VB, no clipped vertices, no flat shading or Z offset), send the command with the vertex slot code (`docs/08`) and only the new vertex: 10 words instead of 28 with two units. In Quake 3 this is half the triangles (1.98 million of 3.95 million), 8 lists per frame instead of 11, **38.3 fps** (was 37.8). Small gain because the chip is limited by pixel fill, not fetch. Image: `GLBENCH` pixel-identical; Quake 3 `cl_avidemo` frames differ from `vreuse=0` by 0–61 pixels, same as two `vreuse=0` runs (0–52, random effects).
 
-**GDI obok OpenGL.** `GDISTRES` z Quake 3 jako programem potomnym: 0 złych pikseli na 114 768
-sprawdzonych, gra 35,0 fps przy stałym rysowaniu GDI obok. Pierwsze przebiegi zgłaszały ok. 2 000
-złych pikseli także w trybie `null` (ICD nie dotyka układu) i ze starą ścieżką: dolna część okna
-`GDISTRES` leżała pod paskiem zadań. Okno przesunięte wyżej (y = 480).
+**Starting the next list before chip idle (question 1 in `docs/06`): not worthwhile (gain is known).** Of 9.8 ms wait per frame, 9.5 ms is waiting for the previous list fetch to finish (0x2370 bit 8), and only 0.3 ms from fetch completion to idle: the chip command queue is shallow and fetch keeps pace with execution. Starting right after fetch could save at most 0.3 ms, with hang risk; ICD continues waiting for idle like the original.
 
-## G5: wydajność w 16 bpp, część 2 (13.12.2026)
+**GDI alongside OpenGL.** `GDISTRES` with Quake 3 as a child: 0 wrong pixels out of 114,768 checked; game runs at 35.0 fps while GDI draws continuously. Early runs reported about 2,000 wrong pixels even in `null` mode (ICD does not touch chip) and with the old path: lower part of `GDISTRES` window was behind taskbar. Moved window upward (y = 480).
 
-**Rosnące listy** (w tej serii `lazy=1`, `listkb=4`). Po każdych 4 KB ICD sprawdza,
-czy poprzednia lista jeszcze działa. Jeśli tak, procesor dopisuje do bieżącej listy
-aż do kolejnego sprawdzenia lub końca odcinka AGP. Jeżeli układ jest wolny, ICD wysyła
-listę. Jawne opróżnienie nadal wymusza wysłanie i przechodzi przez te same kontrole
-bezczynności oraz własności silnika. Powrót do części 1 przez `lazy=0` i `listkb=32`.
+## G5: 16-bpp performance, part 2 (13 Dec 2026)
 
-Quake 3 `demo001`, okno 640×480×16, Z16, `picmip 1`, `GL_LINEAR_MIPMAP_NEAREST`,
-światła dynamiczne włączone. W jednej serii stałe 32 KB dały 38,2 fps, rosnąca
-lista sprawdzana co 32 KB dała 40,3 fps, co 8 KB 42,6 fps i co 4 KB **43,2 fps**.
-Dziewięć zrzutów GLBENCH zgodnych ze wzorcem według porównania w pierwszej sesji.
+**Growing lists** (this series used `lazy=1`, `listkb=4`). Every 4 KB the ICD checks whether the previous list is still running. If so, the CPU keeps appending to the current list until the next check or the end of the AGP segment. If the chip is idle, ICD submits the list. An explicit flush still forces submission and performs the same idle and ownership checks. Return to part 1 with `lazy=0` and `listkb=32`.
 
-Próby wycofane lub bez zysku:
+Quake 3 `demo001`, 640×480×16 window, Z16, `picmip 1`, `GL_LINEAR_MIPMAP_NEAREST`, dynamic lights enabled. In one series, fixed 32 KB lists gave 38.2 fps, growing lists checked every 32 KB gave 40.3 fps, every 8 KB 42.6 fps, and every 4 KB **43.2 fps**. Nine GLBENCH captures matched the reference in the first-session comparison.
 
-- Odroczenie wysyłania przy SwapBuffers z dodatkowym wątkiem dało 42,7 zamiast
-  43,2 fps, przy 320×240 odpowiednio 57,7 i 59,5 fps.
-- Pełny ekran 640×480, eksperymentalna wersja z przełączaniem buforów dała 46,1 fps
-  wobec 45,8 fps z kopią. Po GLBENCH pozostał ustawiony bit 2 CR51. Kod usunięty,
-  po przywróceniu kopii wykonano restart.
-- Dithering włączony i wyłączony dał w oknie po 43,3 fps.
+Reverted attempts or attempts with no gain:
 
-**Profil klatek.** `[gl]` w TRIDGL.INI, `log=1` i `frametimes=1` (domyślnie 0).
-Przy zamykaniu kontekstu ICD wypisuje do TRIDGL.LOG pierwsze 2048 odstępów między
-SwapBuffers. Po słowie `times` jest indeks od zera i do 16 czasów w µs. Profil jest
-wspólny dla procesu. W logu narastającym należy brać ostatni start ICD. Histogram
-obejmuje też ładowanie gry. W poniższej serii z 1378 odstępów bierzemy ostatnie
-1345 między 1346 klatkami dema. Ich suma zgadza się z czasem z konsoli gry.
+- Deferring submission at SwapBuffers with an extra thread gave 42.7 instead of 43.2 fps; at 320×240, 57.7 and 59.5 fps respectively.
+- Fullscreen 640×480, experimental buffer-switching version gave 46.1 fps versus 45.8 with copy. CR51 bit 2 remained set after GLBENCH. Code removed; after restoring copy, rebooted.
+- Dithering on and off both gave 43.3 fps in a window.
 
-Porównanie plików z tej samej sekwencji klatek:
+**Frame profiling.** `[gl]` settings in TRIDGL.INI, `log=1` and `frametimes=1` (default 0). On context close the ICD writes the first 2048 intervals between SwapBuffers to TRIDGL.LOG. After `times` comes a zero-based index and up to 16 times in µs. Profile is shared by the process. In an appended log, use the most recent ICD start. Histogram also includes game loading. In the following run, of 1378 intervals we use the final 1345 between the demo's 1346 frames. Their sum matches the time shown in the game console.
+
+Compare files from the same frame sequence:
 
 ```sh
 python3 -I tools/tecra/frametimes.py --last 1345 work/results/g5/diag/0.log work/results/g5/diag/4.log
 ```
 
-**Koszt grup trójkątów.** Tymczasowa wersja ICD pomijała wybraną grupę w `hw_tri`
-po odrzuceniu tylnych ścian. Zostają transformacje i część pracy nad stanem. Zmienia
-się obraz, także zawartość Z i koszt kolejnych przejść. Wyników nie można sumować.
-Ostatnia kolumna to średnia dla tych samych 68 odstępów, które były najdłuższe
-w pierwszym przebiegu kontrolnym. Pliki lokalne w `work/results/g5/diag/`.
+**Cost of triangle groups.** A temporary ICD version skipped a selected group in `hw_tri` after backface culling. Transforms and some state work remain. The image changes, including Z contents and the cost of later passes, so results cannot be added together. The final column is the average for the same 68 intervals that were longest in the first control run. Local files in `work/results/g5/diag/`.
 
-| Plik | Pominięta grupa | fps | p99 (ms) | ≥40 ms | 68 odstępów (ms) |
+| File | Skipped group | fps | p99 (ms) | ≥40 ms | 68 intervals (ms) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 0 | żadna | 43,3 | 44,3 | 30 | 40,21 |
-| 1 | mieszanie ONE, ONE | 44,5 | 42,4 | 17 | 38,22 |
-| 2 | mieszanie z celem ONE, źródło inne niż ONE | 45,9 | 39,7 | 14 | 35,65 |
-| 4 | mieszanie z celem innym niż ONE | 52,0 | 28,5 | 0 | 24,59 |
-| 7 | całe mieszanie | 56,8 | 22,8 | 0 | 19,42 |
-| 8 | bez mieszania, dwie jednostki tekstur | 51,9 | 39,0 | 13 | 35,16 |
-| 16 | bez mieszania, najwyżej jedna jednostka | 45,1 | 44,3 | 25 | 40,02 |
-| 0b | żadna, powtórzenie | 43,2 | 44,3 | 30 | 40,17 |
+| 0 | none | 43.3 | 44.3 | 30 | 40.21 |
+| 1 | ONE, ONE blending | 44.5 | 42.4 | 17 | 38.22 |
+| 2 | blending with destination ONE, source other than ONE | 45.9 | 39.7 | 14 | 35.65 |
+| 4 | blending with destination other than ONE | 52.0 | 28.5 | 0 | 24.59 |
+| 7 | all blending | 56.8 | 22.8 | 0 | 19.42 |
+| 8 | no blending, two texture units | 51.9 | 39.0 | 13 | 35.16 |
+| 16 | no blending, at most one unit | 45.1 | 44.3 | 25 | 40.02 |
+| 0b | none, repeat | 43.2 | 44.3 | 30 | 40.17 |
 
-W okolicy odstępów 937–942 (numeracja od zera po odcięciu ładowania) grupa 4
-odpowiada za dużą część spadku płynności. Po jej pominięciu czasy spadają z ok.
-50 do 20 ms i brakuje części HUD. Nie ustalono, które efekty są w tym miejscu
-widoczne. Pomijanie trójkątów służyło wyłącznie do diagnozy.
+Around intervals 937–942 (zero-based after removing loading), group 4 accounts for much of the stutter. Skipping it drops times from about 50 to 20 ms and removes part of the HUD. The visible effects at this point were not identified. Triangle skipping was for diagnosis only.
 
-**Próby bez pomijania geometrii.** Ograniczenie powtórzeń w bloku rejestrów
-tekstur (plik 256) wyeliminowało 1 160 857 zapisów w przebiegu, ale dało 43,2 fps.
-W połączeniu z testem alfa (288) wyszło 43,9 fps wobec 44,0 z samym testem
-alfa (32). Wersja z ograniczeniem zapisów wycofana.
+**Attempts without skipping geometry.** Reducing repeats in the texture register block (file 256) eliminated 1,160,857 writes in the run but gave 43.2 fps. Combined with alpha test (288), it gave 43.9 fps versus 44.0 with alpha test alone (32). Write-reduction version reverted.
 
-**Odrzucanie przezroczystych pikseli** (`alphazero=1`, domyślnie włączone tylko przy nieaktywnym ditheringu sprzętowym).
-Przy równaniu ADD i współczynnikach SRC_ALPHA i ONE_MINUS_SRC_ALPHA lub ONE
-fragment o zerowej alfie pozostawia kolor celu. Wtedy ICD może włączyć sprzętowy
-test alfa GREATER 0, jeśli aplikacja nie używa własnego testu, nie zapisuje Z i układ nie wykonuje ditheringu.
-Szablon trafia do swrast. Test nie zmienia współczynników mieszania.
+**Rejecting transparent pixels** (`alphazero=1`, enabled by default only when hardware dithering is off). With ADD equation and SRC_ALPHA plus ONE_MINUS_SRC_ALPHA or ONE factors, a zero-alpha fragment leaves destination color unchanged. The ICD can then enable hardware alpha test GREATER 0 if the application has no alpha test of its own, does not write Z, and the chip is not dithering. Stencil is sent to swrast. The test does not change blend factors.
 
-Ważne ograniczenie potwierdzone zrzutami. GLBENCH pkz, testy 116 i 117, osiem
-warstw tekstury RGBA z przezroczystym pasem i gradientem alfa. Pierwsza wersja
-bez warunku na dithering (`a0` i `a1`) dawała w Quake 3 43,3 i 44,0 fps, ale
-z ditheringiem w obu testach GLBENCH zmieniała 46 800 z 307 200 pikseli.
-Bez ditheringu (`d0` i `d1`) pary BMP są identyczne. Dlatego kod sprawdza
-bit EN_DITHER przy składaniu stanu. W tej serii domyślne było `dither=1`.
-Obecnie `gl/icd.c` przyjmuje domyślnie `dither=0`.
-Wymuszenie `alphazero=0` wyłącza optymalizację niezależnie od ditheringu.
+Important limitation confirmed by captures. GLBENCH pkz, tests 116 and 117, eight RGBA texture layers with a transparent band and alpha gradient. First version without a dithering condition (`a0` and `a1`) gave Quake 3 43.3 and 44.0 fps, but with dithering changed 46,800 of 307,200 pixels in both GLBENCH tests. Without dithering (`d0` and `d1`), BMP pairs are identical. Therefore code checks EN_DITHER while assembling state. This series defaulted to `dither=1`. `gl/icd.c` now defaults to `dither=0`. Setting `alphazero=0` disables the optimization regardless of dithering.
 
-Końcowy ICD, `dither=0`, porównanie `g0.log` i `g1.log` w tej samej wersji DLL:
+Final ICD, `dither=0`, compare `g0.log` and `g1.log` from the same DLL:
 
-| alphazero | fps | p99 (ms) | maks. (ms) | ≥40 ms | średnia 68 najwolniejszych z g0 (ms) |
+| alphazero | fps | p99 (ms) | max (ms) | ≥40 ms | average of 68 slowest from g0 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 0 | 43,2 | 44,3 | 51,7 | 30 | 40,18 |
-| 1 | 43,9 | 42,6 | 48,2 | 19 | 38,35 |
+| 0 | 43.2 | 44.3 | 51.7 | 30 | 40.18 |
+| 1 | 43.9 | 42.6 | 48.2 | 19 | 38.35 |
 
-Zrzuty GLBENCH 116 i 117 zgodne bajt w bajt przy `dither=0` (g0/g1) oraz
-przy `dither=1` (gd wobec a0, czyli wersji kontrolnej bez optymalizacji).
-Porównanie nie obejmowało zrzutów Quake 3. Na Tecrze po testach przywrócono
-poprzedni ICD, INI z `dither=0` i poprzedni GLBENCH.
+GLBENCH 116 and 117 captures match byte for byte with `dither=0` (g0/g1) and with `dither=1` (gd versus a0, the control version without optimization). Comparison did not include Quake 3 captures. After the tests the previous ICD, `dither=0` INI, and previous GLBENCH were restored on the Tecra.
 
-**GLBENCH p.** We wcześniejszych pomiarach `z` i `zodrz` miały odwróconą kolejność
-głębokości, `q3` odrzucał siedem z ośmiu warstw, a w `addz` wszystkie przechodziły
-(brak zapisu Z i głębokość mniejsza od wartości Clear). Po poprawce 30 klatek
-na test w oknie 640×480, osiem warstw z Clear i SwapBuffers, czasy na klatkę
-z `work/results/g5/diag/fill.txt`:
+**GLBENCH p.** Earlier measurements had reversed depth order in `z` and `zodrz`; `q3` rejected seven of eight layers, and `addz` passed all of them (no Z writes and depth less than Clear value). After the fix, 30 frames per test in a 640×480 window, eight layers with Clear and SwapBuffers, per-frame times from `work/results/g5/diag/fill.txt`:
 
-| Test | Wynik (ms) |
+| Test | Result (ms) |
 | --- | ---: |
-| z, osiem zapisanych warstw | 23,59 |
-| zodrz, tylko pierwsza zapisana | 11,34 |
-| q3, dwie tekstury i osiem zapisanych warstw | 39,21 |
-| q3add, test Z bez zapisu, mieszanie ONE, ONE | 34,53 |
-| addz, odrzucenie wszystkich warstw przez Z | 9,60 |
+| z, eight written layers | 23.59 |
+| zodrz, only first layer written | 11.34 |
+| q3, two textures and eight written layers | 39.21 |
+| q3add, Z test without writes, ONE/ONE blending | 34.53 |
+| addz, all layers rejected by Z | 9.60 |
 
-Dalsze pomiary G5, w tym ustawienie `coverage=1`, opisuje
-[analiza wydajności OpenGL w 16 bpp](09-wydajnosc-opengl-16bpp.md).
+Further G5 measurements, including `coverage=1`, are in the [OpenGL 16-bpp performance analysis](09-opengl-performance-16bpp.md).
 
-## Co wnosi ICD Tridenta z 6.50.6077 (13.12.2026, `scripts/analyze-6077.sh`, `work/out6077/`)
+## What Trident's 6.50.6077 ICD contributes (13 Dec 2026, `scripts/analyze-6077.sh`, `work/out6077/`)
 
-Nowszy sterownik Tridenta (kopia z Tecry, `work/tecra/bak6077/`) ma własny ICD `TRIDICDF.DLL`
-na kodzie przykładowym OpenGL (ścieżki „OG”, geometria na CPU z MMX). Opis własnymi słowami,
-bez przenoszenia kodu.
+The newer Trident driver (copy from Tecra, `work/tecra/bak6077/`) has its own `TRIDICDF.DLL` ICD based on sample OpenGL code (the “OG” paths, geometry on CPU with MMX). Description in our own words; no code copied.
 
-**Budowa.** Bufory to powierzchnie DirectDraw (jak u nas, G3), SwapBuffers przez Blt. Z `.drv`
-rozmawia escape'em 0x1100 (`ExtEscape`, wejście 0x2C bajtów), stamtąd bierze adresy; blokada
-Win16Mutex przez KERNEL32 o numerach 93, 97, 98 (jak `hal/w16lock.h`). Rysuje albo przez port
-wierzchołka MMIO (0x2818–0x2864), albo przez listy komend z tymi samymi pakietami, co HAL.
-Nie potwierdzono w ICD pakietów 0x7FD0–0x7FD2. Wcześniejsze dopasowania
-bajtów w TRIDICDF.DLL obejmowały m.in. granice instrukcji i adresy w tablicach.
-Próby ścieżki C z HAL-a opisuje [docs/12](12-tnl.md). Rozszerzenia skromniejsze
-od naszych: `ARB_multitexture`, `EXT_abgr`, `EXT_bgra`, `EXT_compiled_vertex_array`,
-`EXT_packed_pixels`, `EXT_paletted_texture`, `EXT_vertex_array`, `WIN_swap_hint`.
+**Design.** Buffers are DirectDraw surfaces (as ours, G3), SwapBuffers through Blt. It talks to `.drv` through escape 0x1100 (`ExtEscape`, 0x2C-byte input) and gets addresses from there; Win16Mutex lock through KERNEL32 ordinals 93, 97, 98 (as `hal/w16lock.h`). Draws through either the MMIO vertex port (0x2818–0x2864) or command lists with the same packets as the HAL. No 0x7FD0–0x7FD2 packets were confirmed in the ICD. Earlier byte matches in TRIDICDF.DLL included instruction boundaries and table addresses. HAL C-path experiments are described in [docs/12](12-tnl.md). Its extensions are fewer than ours: `ARB_multitexture`, `EXT_abgr`, `EXT_bgra`, `EXT_compiled_vertex_array`, `EXT_packed_pixels`, `EXT_paletted_texture`, `EXT_vertex_array`, `WIN_swap_hint`.
 
-**Rzeczy, które nasz ICD robi dziś programowo (swrast), a układ umie (pewne z kodu ICD,
-działanie na Tecrze do sprawdzenia):**
+**Functions our ICD currently renders in software (swrast) that the chip can handle (certain from ICD code; Tecra behavior to be checked):**
 
-| Funkcja OpenGL | Jak robi to ICD Tridenta | U nas dziś |
+| OpenGL feature | Trident ICD implementation | Our current implementation |
 | --- | --- | --- |
-| nożyczki i prostokąty obcinania okna | 0x2C80 = dół \| góra << 16 \| 0x8000, 0x2C84 = prawa \| lewa << 16, 0x2C88 = 0xFFFFFFFF; przy kilku prostokątach okna rysuje partię raz na prostokąt | nożyczki mniejsze od okienka widoku: swrast (`F_SCISSOR`); 0x2C80/0x2C84 ustawiamy tylko na cały bufor |
-| `glColorMask` | 0x2C94 = maska bitów piksela złożona z masek kanałów według formatu celu | swrast (`F_MASK`) |
-| `glPolygonMode` LINE i POINT | pole prymitywu w słowie formatu: 0x20 trójkąty, 0x40 linie, 0 punkty | swrast |
-| linie i punkty | te same kody prymitywu (prawdopodobne dla `GL_LINES`, `GL_POINTS`) | swrast z czekaniem na układ przed każdą partią |
-| mgła GL | 0x2C08–0x2C14 i tablica 0x2CBC/0x2CC0 (kodowanie już w `docs/08`) | swrast (`F_FOG`) |
-| szablon | 0x2C60–0x2C70 (kodowanie już w `docs/08`) | swrast (`F_STENCIL`) |
-| przesunięcie Z | 0x2C1C/0x2C20 z flagą w 0x2C00 | CPU, działa |
-| culling | bit 16 komendy wybiera odrzucaną orientację, kierunek z `glFrontFace` | CPU, działa (taniej: trójkąt w ogóle nie trafia do listy) |
-| płaski kolor bez tekstury | 0x2C90 = kolor ARGB, wierzchołek to tylko x, y (2 słowa) | pełny wierzchołek 5 słów |
-| tekstury paletowe | paleta przez port 0x2CC0 | brak rozszerzenia |
+| scissor and window clip rectangles | 0x2C80 = bottom \| top << 16 \| 0x8000, 0x2C84 = right \| left << 16, 0x2C88 = 0xFFFFFFFF; with multiple window rectangles, draws the batch once per rectangle | scissors smaller than viewport: swrast (`F_SCISSOR`); 0x2C80/0x2C84 set only for whole buffer |
+| `glColorMask` | 0x2C94 = pixel bit mask assembled from channel masks for target format | swrast (`F_MASK`) |
+| `glPolygonMode` LINE and POINT | primitive field in format word: 0x20 triangles, 0x40 lines, 0 points | swrast |
+| lines and points | same primitive codes (likely for `GL_LINES`, `GL_POINTS`) | swrast, waiting for chip before each batch |
+| GL fog | 0x2C08–0x2C14 and table 0x2CBC/0x2CC0 (encoding already in `docs/08`) | swrast (`F_FOG`) |
+| stencil | 0x2C60–0x2C70 (encoding already in `docs/08`) | swrast (`F_STENCIL`) |
+| Z offset | 0x2C1C/0x2C20 with flag in 0x2C00 | CPU, works |
+| culling | command bit 16 selects culled orientation, direction from `glFrontFace` | CPU, works (cheaper: omit triangle from list) |
+| flat color without texture | 0x2C90 = ARGB color, vertex contains only x, y (2 words) | full 5-word vertex |
+| paletted textures | palette through port 0x2CC0 | no extension |
 
-Dla Quake 3 to nic nie zmienia (granica w wypełnianiu, a gra tych funkcji prawie nie używa),
-ale każda z nich usuwa przejście na rysowanie programowe, które w innych programach kosztuje
-dziesiątki razy więcej (G6, solidność). HAL 6077 różni się od 6046 tylko listą gier z profilami
-i usuniętymi ustawieniami `EnableAGPAdjust`, `ViewPortAdjust`; zestaw rejestrów ten sam.
+This changes nothing for Quake 3 (fill-bound, and the game rarely uses these features), but each feature avoids falling back to software, which can cost dozens of times more in other programs (G6 robustness). HAL 6077 differs from 6046 only in its list of games with profiles and removed `EnableAGPAdjust` and `ViewPortAdjust` settings; register set is the same.
 
-### Funkcje z ICD Tridenta w naszym ICD (13.12.2026, `gl/hwtri.c`, `GLBENCH x`)
+### Trident ICD features in our ICD (13 Dec 2026, `gl/hwtri.c`, `GLBENCH x`)
 
-Zrobione własnym kodem, w kilku miejscach inaczej niż u Tridenta:
+Implemented in our own code, with some differences from Trident:
 
-| Funkcja | Jak u nas | Wynik na Tecrze |
+| Feature | Our implementation | Tecra result |
 | --- | --- | --- |
-| nożyczki | prostokąt obcinania 0x2C80/0x2C84 z nożyczek przyciętych do bufora; puste nożyczki: nic nie idzie do układu | obraz 220 jak swrast (różnice tylko na krawędziach szerokich linii) |
-| `glColorMask` | 0x2C94 w układzie ARGB 8888 (inaczej niż zakładało `docs/07`: maska 565 zapisywała zły kanał) | 221: różnice najwyżej 15/255 (zaokrąglenie gradientu) |
-| linie, punkty | czworokąty w liście (szeroka linia i punkt GL), bez kodu prymitywu linii układu; dawniej swrast z opróżnieniem listy i czekaniem na układ | 20 000 linii: 28 ms na klatkę zamiast 314 ms, punkty 27 ms zamiast 270 ms |
-| `glPolygonMode` LINE/POINT | krawędzie i wierzchołki z flagami krawędzi tnl jako linie i punkty powyżej; przesunięcie Z dla linii i punktów dalej przez swrast | 223 jak swrast poza pikselami na granicach |
-| mgła GL | współczynnik na wierzchołek z tnl w alfie koloru zwierciadlanego (tryb 0x10); także w swrast mgła na wierzchołek, żeby obie ścieżki dawały ten sam obraz (GL dopuszcza to przy każdej wskazówce) | 224 jak swrast (różnice filtrowania tekstur) |
-| kolor zwierciadlany | słowo koloru zwierciadlanego, 0x2C04 bit 3 | 224 |
-| szablon | 0x2C60–0x2C70 przy buforze 24+8, jedna strona; przy włączonym szablonie bez `alphazero` i `sqclip` (fragmenty bez wpływu na kolor zmieniają szablon) | 225: różnice najwyżej 15/255 |
-| Clear Z 24 bit, szablonu, koloru z maską | czworokąt 3D (Z ALWAYS, szablon REPLACE z maską zapisu, kolor przez 0x2C94); wypełnienie 2D zna tylko 16 bit | 226 identyczny ze swrast |
+| scissor | 0x2C80/0x2C84 clip rectangle from scissors clipped to buffer; empty scissors: nothing sent to chip | image 220 matches swrast (differences only at wide-line edges) |
+| `glColorMask` | 0x2C94 in ARGB 8888 chip layout (contrary to assumption in `docs/07`: 565 mask wrote wrong channel) | 221: differences at most 15/255 (gradient rounding) |
+| lines, points | quads in list (wide line and GL point), no chip line primitive code; previously swrast with list flush and chip wait | 20,000 lines: 28 ms/frame instead of 314 ms; points 27 ms instead of 270 ms |
+| `glPolygonMode` LINE/POINT | TNL edge flags used for edges and vertices as lines and points above; Z offset for lines and points still through swrast | 223 matches swrast apart from boundary pixels |
+| GL fog | per-vertex factor from TNL in specular-color alpha (mode 0x10); also per-vertex fog in swrast so both paths produce same image (GL allows this for any hint) | 224 matches swrast (texture-filter differences) |
+| specular color | specular-color word, 0x2C04 bit 3 | 224 |
+| stencil | 0x2C60–0x2C70 with 24+8 buffer, one-sided; when stencil enabled, disable `alphazero` and `sqclip` (fragments with no color effect can still change stencil) | 225: differences at most 15/255 |
+| 24-bit Z, stencil, and masked color Clear | 3D quad (Z ALWAYS, stencil REPLACE with write mask, color via 0x2C94); 2D fill supports only 16 bits | 226 identical to swrast |
 
-Rejestry mgły i szablonu idą do układu dopiero od pierwszego użycia w kontekście, więc Quake 3
-dostaje te same listy co wcześniej: 9 obrazów `GLBENCH z` identycznych ze wzorcem, `demo001`
-640×480 49,0 fps w pełnym ekranie (bez zmian) i 46,3 fps w oknie.
+Fog and stencil registers are sent to the chip only from their first use in a context, so Quake 3 gets the same lists as before: nine `GLBENCH z` images match reference; `demo001` 640×480 49.0 fps fullscreen (unchanged) and 46.3 fps windowed.
 
-**Linie na granicy pikseli.** Linia o współrzędnych całkowitych w oknie leży dokładnie na krawędzi
-czworokąta, a wybór kolumny albo wiersza zależałby od szumu zaokrągleń. ICD przesuwa czworokąt o
-1/16 piksela wzdłuż krótszej osi: kolumna w prawo (jak swrast), wiersz w górę okna. Swrast
-rozstrzyga wiersz zależnie od kierunku linii (reguła rombu), więc prostokąt z `GL_LINE_LOOP` na
-współrzędnych całkowitych może mieć dolną krawędź o wiersz wyżej niż w swrast. Punkty o parzystym
-rozmiarze rysujemy według specyfikacji (środek floor(x + 1/2)); swrast przesuwa je o wiersz.
+**Lines on pixel boundaries.** A line with integer window coordinates lies exactly on a quad edge; choosing a column or row would depend on rounding noise. ICD shifts the quad by 1/16 pixel along the shorter axis: column to the right (as swrast), row toward the top of the window. Swrast chooses the row based on line direction (diamond rule), so a `GL_LINE_LOOP` rectangle at integer coordinates can have its bottom edge one row higher than in swrast. Even-sized points are drawn per spec (center floor(x + 1/2)); swrast shifts them by one row.
 
-Zostaje przez swrast: linie z wzorkiem i wygładzane, punkty z tłumieniem i sprite'y, szablon
-dwustronny, operacje logiczne. Kod prymitywu linii układu (0x10 albo 0x40) i tablice mgły (tryby
-0x1A, 0x1B) nie są potrzebne. COMBINE, ramka tekstury i palety: następna sekcja.
+Still handled by swrast: stippled and smoothed lines, attenuated points and sprites, two-sided stencil, logic operations. Chip line primitive codes (0x10 or 0x40) and fog tables (modes 0x1A, 0x1B) are unnecessary. COMBINE, texture border, and palettes: next section.
 
-### GL_COMBINE, ramka tekstury, palety i licznik swrast (14.12.2026, `GLBENCH c`)
+### GL_COMBINE, texture border, palettes, and swrast counter (14 Dec 2026, `GLBENCH c`)
 
-Trzy rzeczy, które ICD zgłaszał w `GL_EXTENSIONS`, a rysował programowo, idą teraz przez układ.
-Kod własny, kodowanie rejestrów z `docs/08`.
+Three features the ICD reported in `GL_EXTENSIONS` but rendered in software now use the chip. Our own code; register encoding from `docs/08`.
 
-- **`GL_ARB/EXT_texture_env_combine`** (`gl/hwtri.c`, `comb_chan`): REPLACE, MODULATE ze skalą
-  1/2/4, ADD, ADD_SIGNED ze skalą 1/2, SUBTRACT oraz INTERPOLATE, gdy trzecim argumentem jest alfa
-  (operacje BLEND*ALPHA układu; przy `ONE_MINUS_SRC_ALPHA` argumenty zamienione). Źródła TEXTURE,
-  PRIMARY_COLOR, PREVIOUS, CONSTANT; operandy z dopełnieniem i alfą w kolorze. Stała
-  (`GL_TEXTURE_ENV_COLOR`) idzie do 0x2D08, który układ ma jeden dla obu jednostek: dwie jednostki
-  z różnymi stałymi rysuje swrast. Programowo zostają też DOT3, INTERPOLATE kolorem, skala przy
-  REPLACE/ADD/SUBTRACT i źródła innych jednostek (crossbar).
-- **`GL_CLAMP_TO_BORDER`**: kod obcięcia z bitem ramki (0x2D10 bity 15/14 dla jednostki 0, 0x2D38
-  dla jednostki 1), kolor w 0x2D28 jak teksel formatu bazowego (np. tekstura RGB ma ramkę z alfą 1).
-  Kolor jest jeden dla obu jednostek: różne kolory ramki rysuje swrast.
-- **Tekstury z paletą** (`GL_EXT_paletted_texture`, `GL_EXT_shared_texture_palette`,
-  `gl/hwtex.c`): przy ładowaniu do karty indeksy zamieniają się na kolory palety, format według
-  palety (RGB i RGBA bez przezroczystości 565, alfa tylko 0 albo 1 → 1555, inna alfa 4444 albo
-  8888 przy `tex32`, L8, A8L8). Po zmianie palety obiektu albo wspólnej tekstura ładuje się od nowa.
-  Mesa 7.8.2 przy `glColorTableEXT(GL_TEXTURE_2D, …)` nie podawała sterownikowi obiektu tekstury
-  (swrast czyta paletę wprost, więc tego nie widać); poprawia to łatka
-  `gl/mesa-patches/0002-colortable-paleta-tekstury.patch`. `GL_EXT_paletted_texture` doszło do
-  listy rozszerzeń (738 znaków).
-- **Licznik rysowania programowego** (`log=1`): przy zamknięciu kontekstu log ma wiersze
-  `hwtri: swrast: powody …, <przyczyna> (jednostka u: a b c): przebiegów, wierzchołków, ms`
-  z czasem potoku tnl i swrast według powodu (np. tryb combine, adresowanie, mieszanie). Dla nowej
-  gry od razu widać, co ją spowalnia. Bez `log=1` licznik nic nie kosztuje.
+- **`GL_ARB/EXT_texture_env_combine`** (`gl/hwtri.c`, `comb_chan`): REPLACE, MODULATE with scale 1/2/4, ADD, ADD_SIGNED with scale 1/2, SUBTRACT, and INTERPOLATE when the third argument is alpha (chip BLEND*ALPHA operations; swap arguments for `ONE_MINUS_SRC_ALPHA`). Sources TEXTURE, PRIMARY_COLOR, PREVIOUS, CONSTANT; operands with complement and alpha from color. Constant (`GL_TEXTURE_ENV_COLOR`) goes to 0x2D08, which the chip has only once for both units: two units with different constants use swrast. DOT3, color INTERPOLATE, scale with REPLACE/ADD/SUBTRACT, and other-unit sources (crossbar) also remain software-rendered.
+- **`GL_CLAMP_TO_BORDER`**: clamp code with border bit (0x2D10 bits 15/14 for unit 0, 0x2D38 for unit 1), color in 0x2D28 in base-format texel representation (e.g. RGB texture border has alpha 1). The color is shared by both units; different border colors use swrast.
+- **Paletted textures** (`GL_EXT_paletted_texture`, `GL_EXT_shared_texture_palette`, `gl/hwtex.c`): on upload to card, indices are converted to palette colors, with format chosen from palette (RGB and opaque RGBA 565; alpha only 0 or 1 → 1555; other alpha 4444 or 8888 with `tex32`; L8, A8L8). After object or shared palette changes, texture is reloaded. Mesa 7.8.2 did not pass the texture object to the driver for `glColorTableEXT(GL_TEXTURE_2D, …)` (swrast reads palette directly, hiding this); fixed by `gl/mesa-patches/0002-colortable-paleta-tekstury.patch`. `GL_EXT_paletted_texture` added to extension list (738 characters).
+- **Software-rendering counter** (`log=1`): on context close, log contains `hwtri: swrast: powody …, <przyczyna> (jednostka u: a b c): przebiegów, wierzchołków, ms` rows with TNL and swrast pipeline time by reason (e.g. combine mode, addressing, blending). For a new game this immediately shows what slows it down. Counter has no cost without `log=1`.
 
-Wyniki na Tecrze (`tools/tecra/q3/glfx.sh NAZWA "ini" c`, wzorzec `tri=0`):
+Results on Tecra (`tools/tecra/q3/glfx.sh NAME "ini" c`, reference `tri=0`):
 
-| Obraz | Zgodność ze swrast |
+| Image | Match to swrast |
 | --- | --- |
-| GLB230: 10 kafelków combine (jedna i dwie jednostki) i 2 przez swrast | wszystkie kafelki w granicach zaokrąglenia 565 (≤ 16 poziomów) |
-| GLB231: ramka, filtr liniowy i najbliższy, jedna i dwie jednostki | poza jednym pikselem przejścia tekstura–ramka przy filtrze liniowym (inna faza filtra, do 79 poziomów) w granicach zaokrąglenia |
-| GLB232: palety RGBA z testem alfa, RGB, L, A, wspólna, zmiana palety po użyciu | w granicach zaokrąglenia 565 i 4444; przy filtrze najbliższym różnice na granicach tekseli (jak w innych obrazach z tym filtrem) |
+| GLB230: 10 combine tiles (one and two units) and 2 through swrast | all tiles within 565 rounding (≤ 16 levels) |
+| GLB231: border, linear and nearest filtering, one and two units | within rounding except one texture-to-border transition pixel with linear filtering (different filter phase, up to 79 levels) |
+| GLB232: RGBA palettes with alpha test, RGB, L, A, shared palette, palette change after use | within 565 and 4444 rounding; with nearest filtering, differences at texel boundaries (as in other images with this filter) |
 
-Regresja: 9 obrazów `GLBENCH z` identycznych ze wzorcem; Quake 3 `demo001` 640×480 48,9 fps
-w pełnym ekranie i 46,2 fps w oknie (było 49,0 i 46,3, w granicach rozrzutu), licznik nie pokazał
-w grze żadnego rysowania przez swrast.
+Regression: nine `GLBENCH z` images identical to reference; Quake 3 `demo001` 640×480 48.9 fps fullscreen and 46.2 fps windowed (was 49.0 and 46.3, within run variation); counter showed no swrast drawing in the game.
 
-## Ryzyka
+## Risks
 
-| Ryzyko | Co robimy |
+| Risk | Mitigation |
 | --- | --- |
-| Niepełny opis silnika 3D | G1 zrobione dla stanów Quake 3 (`docs/08`); otwarte punkty sprawdzamy obrazami w G4, czego nie umiemy, robi Mesa programowo |
-| ICD rysuje poza callbackami DirectDraw, równolegle z GDI | zbadane (G2): GDI i callbacki silnika działają pod Win16Mutex, ICD bierze tę samą blokadę na czas dostępu do układu; protokół `owner` z HAL-em działa (`hal/tridicd.h`) |
-| ICD a pierścień list oryginału | bufory tylko przy pustym pierścieniu i poza bieżącym i następnym; przy ContextCreate HAL zabiera je ICD (maska 0) i najpierw czeka na listy ICD |
-| Bufory list oryginału przy ponownym `DriverInit` | naprawione: bit 18 G+0x56 gaszony przed `DriverInit`, przydział AGP zachowany na całą sesję (G4) |
-| CRT MinGW-w64 a Windows 98 | sprawdzać importy względem bibliotek z Tecry (`tools/pe9x.py`) |
-| SSE na Windows 98 | Mesa sprawdza obsługę SSE przez system w czasie działania; kod kompilowany bez SSE, asembler SSE tylko po wykryciu; test niezamaskowanych wyjątków pominięty łatką (G0) |
-| Koszt rdzenia Mesy na CPU | bramka G0; szybkie ścieżki w sterowniku |
+| Incomplete 3D engine description | G1 done for Quake 3 states (`docs/08`); check open items with images in G4; Mesa handles unsupported items in software |
+| ICD draws outside DirectDraw callbacks, concurrently with GDI | investigated in G2: GDI and engine callbacks use Win16Mutex, ICD takes same lock during chip access; HAL `owner` protocol works (`hal/tridicd.h`) |
+| ICD and original list ring | use buffers only with empty ring and outside current and next; at ContextCreate HAL takes them from ICD (mask 0) and first waits for ICD lists |
+| Original list buffers on repeated `DriverInit` | fixed: clear bit 18 G+0x56 before `DriverInit`, preserve AGP allocation for session (G4) |
+| MinGW-w64 CRT and Windows 98 | check imports against Tecra libraries (`tools/pe9x.py`) |
+| SSE on Windows 98 | Mesa checks system SSE support at runtime; code compiled without SSE, SSE assembly only after detection; patch skips unmasked-exception test (G0) |
+| Mesa core CPU cost | G0 gate; driver fast paths |
 
-## Quake 2 (19.12.2026)
+## Quake 2 (19 Dec 2026)
 
-**Instalacja.** Quake 2 Demo 3.14 (`q2-314-demo-x86.exe` z mirrora Yamagi, MD5
-`4d1cd4618e80a38db59304132ea0856c` jak w dokumentacji Yamagi; `pak0.pak`
-`27d77240466ec4f3253256832b54db8a`). Samorozpakowujący ZIP rozpakowany na Macu (`unzip`, bez
-uruchamiania instalatora) do `work/games/q2x/`; na Tecrę w `C:\Q2DEMO` tylko `QUAKE2.EXE`,
-`REF_GL.DLL`, `REF_SOFT.DLL` i `BASEQ2` (`PAK0.PAK`, `GAMEX86.DLL`, `PLAYERS`). Nagrane demo
-`demos/q2demo1.dm2` jest w `pak0.pak`.
+**Installation.** Quake 2 Demo 3.14 (`q2-314-demo-x86.exe` from Yamagi mirror, MD5 `4d1cd4618e80a38db59304132ea0856c` as in Yamagi documentation; `pak0.pak` `27d77240466ec4f3253256832b54db8a`). Self-extracting ZIP unpacked on Mac (`unzip`, without running installer) to `work/games/q2x/`; only `QUAKE2.EXE`, `REF_GL.DLL`, `REF_SOFT.DLL`, and `BASEQ2` (`PAK0.PAK`, `GAMEX86.DLL`, `PLAYERS`) copied to Tecra `C:\Q2DEMO`. Recorded demo `demos/q2demo1.dm2` is in `pak0.pak`.
 
-**Pomiar.** `tools/tecra/q2/q2run.sh NAZWA [cvar wartość ...]`: `timedemo` w oknie 640×480 przez
-renderer OpenGL. Komendy po `map` Quake 2 odkłada do wejścia klienta do gry, którego przy demie
-nie ma, więc gra po demie zostaje w konsoli. Uruchamia ją `LOGWAIT.EXE`
-(`tools/tecra/bench/logwait.c`): czyta `QCONSOLE.LOG` (`logfile 2`) i po wyniku wpisuje do okna
-gry `quit` jako komunikaty klawiszy; zabija proces dopiero, gdy gra nie wyjdzie (kod 4).
-Quake 2 zapisuje cvary w `config.cfg`, więc skrypt zawsze ustawia `gl_ext_multitexture 1`.
+**Measurement.** `tools/tecra/q2/q2run.sh NAME [cvar value ...]`: `timedemo` in a 640×480 window through OpenGL renderer. Quake 2 queues commands after `map` for game-client input, unavailable during demo playback, so it remains at the console afterward. `LOGWAIT.EXE` (`tools/tecra/bench/logwait.c`) handles it: reads `QCONSOLE.LOG` (`logfile 2`) and after the result types `quit` into the game window as key messages; kills the process only if the game does not exit (code 4). Quake 2 saves cvars in `config.cfg`, so script always sets `gl_ext_multitexture 1`.
 
-**Punkty (cząstki).** Quake 2 rysuje cząstki jako punkty z `GL_EXT_point_parameters`
-(rozmiar 40, min 2, max 40, tłumienie 0,01 + 0,01 d²) i `GL_POINT_SMOOTH`. ICD wysyłał takie
-punkty do swrast (`hwpoints` wykluczało wygładzanie i tłumienie), a `to_sw` podawał stały
-rozmiar zamiast rozmiaru wierzchołka: każda cząstka była kołem 40 px rysowanym programowo
-(1,2 fps, 65 247 punktów przez swrast). Teraz rozmiar jak `get_size` w swrast (rozmiar
-wierzchołka z etapu tnl, granice użytkownika i implementacji), punkt bez wygładzania jako
-kwadrat, wygładzony jako koło: wielokąt wewnętrzny (promień r − 0,707) z alfą wierzchołka
-i pierścień do r + 0,707 z alfą 0 (pokrycie mnoży alfę jak w `smooth_point` swrast), 12–24
-boków obróconych o pół kroku, promień między wielokątem wpisanym a opisanym. Przy małym
-promieniu wewnętrznym wachlarz ze środka. GLBENCH 227 (`x`): duże koła, kwadraty z tłumieniem
-i brzegi z mieszaniem prawie jak swrast; najmniejsze punkty (1–3 px) mają trochę inny kształt.
-Sprite'y punktowe (`PointSprite`) dalej przez swrast.
+**Points (particles).** Quake 2 draws particles as points using `GL_EXT_point_parameters` (size 40, min 2, max 40, attenuation 0.01 + 0.01 d²) and `GL_POINT_SMOOTH`. ICD sent these points to swrast (`hwpoints` excluded smoothing and attenuation), and `to_sw` supplied constant size instead of vertex size: each particle became a software-rendered 40 px circle (1.2 fps, 65,247 points through swrast). Now size follows swrast `get_size` (vertex size from TNL stage, user and implementation limits); unsmoothed point is a square, smoothed point a circle: inner polygon (radius r − 0.707) with vertex alpha and ring to r + 0.707 with alpha 0 (coverage multiplies alpha as in swrast `smooth_point`), 12–24 sides rotated by half a step, radius between inscribed and circumscribed polygon. For small inner radius, use a fan from center. GLBENCH 227 (`x`): large circles, attenuated squares, and blended edges nearly match swrast; smallest points (1–3 px) have a slightly different shape. Point sprites (`PointSprite`) still use swrast.
 
-**Tekstury zmieniane w trakcie klatki** (docs/15, zadanie 01). Z multiteksturą Quake 2 przy
-światłach dynamicznych zmienia mapę świateł (`glTexSubImage2D`, np. 16×16 w 128×128)
-przed każdą oświetloną powierzchnią. ICD ładował wtedy cały poziom i przedtem czekał na koniec
-pracy układu: 20 685 załadowań (638 MB) w demie, `texload` 6,9 ms na klatkę, 14 synchronizacji
-i ponad 100 uruchomień list na klatkę.
-- `hwtex.c` pamięta sumę zmienionych prostokątów poziomu (`part`, `rect`) i ładuje tylko ją
-  (metadane `sqclip`/`alphaclip` liczone dalej z całego poziomu w RAM): 5,4 MB zamiast 638 MB.
-- Gdy tekstura może być w użyciu (`texstage=1`), teksele idą do bufora pośredniego w karcie
-  (512×256 w 16 bpp, wiersze przydzielane po kolei, wolne po skończeniu listy z kopią), a do
-  listy trafia kopia 2D do tekstury (`tgl_list_copy2d`), więc zmiana następuje w kolejności
-  z rysowaniem. Tylko przy pulpicie 16 bpp (silnik 2D kopiuje piksele pulpitu); teksele 8 i 32
-  bit jako połówki albo pary pikseli 16 bit. GLBENCH 228 (zmiany prostokątów między
-  rysowaniami w klatce, 565, 4444, dwie jednostki): ten sam obraz co przy synchronizacji,
-  różnice wobec swrast tylko z zaokrąglenia 16 bit; pamięć podręczna tekstur układu nie
-  pokazała starych tekseli.
+**Textures changed during a frame** (docs/15, task 01). With multitexture, Quake 2 updates lightmap (`glTexSubImage2D`, e.g. 16×16 in 128×128) before each lit surface when dynamic lights are enabled. ICD then uploaded the whole level and waited for chip completion first: 20,685 uploads (638 MB) in demo, `texload` 6.9 ms/frame, 14 synchronizations and over 100 list starts per frame.
 
-**Rozszerzenia z logu gry.** `GL_SGIS_multitexture` (Quake 2 3.14 nie zna ARB): wrappery
-`glSelectTextureSGIS`, `glSelectTextureCoordSetSGIS`, `glMTexCoord2fSGIS` (też
-`glMultiTexCoord2fSGIS` i wersje `fv`) na funkcje ARB, jednostki jak w grach id
-(0x835E, 0x835F). Nazwy SGIS ICD sprawdza przed Mesą, bo `_glapi_get_proc_address` zwraca dla
-nieznanej nazwy pusty wpis zamiast NULL (pierwsza wersja wywaliła grę). Z SGIS Quake 2 wymienia
-mapę świateł przy każdej powierzchni (410 przeliczeń stanu na klatkę zamiast 80, ok. 5,4 µs
-każde) i jest wolniejszy niż w dwóch przejściach, więc nazwa w `GL_EXTENSIONS` tylko przy
-`sgis=1`. `WGL_EXT_swap_control` (Quake 2 i Quake 3 pytają o `wglSwapIntervalEXT`) do zrobienia;
-`WGL_EXT_gamma_control` i `WGL_3DFX_gamma_control` zbędne (Quake 3: „GAMMA: hardware” przez
-`SetDeviceGammaRamp`, Quake 2 przelicza tekstury). `GL_S3_s3tc` (Quake 3, kompresja przy
-wgrywaniu) wymaga kompresora DXT w ICD i zmienia obraz: osobna decyzja.
+- `hwtex.c` tracks the union of changed level rectangles (`part`, `rect`) and uploads only that region (while `sqclip`/`alphaclip` metadata is still computed over the full level in RAM): 5.4 MB instead of 638 MB.
+- If texture may still be in use (`texstage=1`), texels go to an intermediate card buffer (512×256 at 16 bpp, rows allocated sequentially and freed when list containing the copy completes), and a 2D copy into texture (`tgl_list_copy2d`) is added to the list, so update is ordered with drawing. Only with 16-bpp desktop (2D engine copies desktop pixels); 8- and 32-bit texels are represented as halves or pairs of 16-bit pixels. GLBENCH 228 (rect changes between draws in a frame, 565, 4444, two units): same image as synchronized path, differences from swrast only from 16-bit rounding; chip texture cache did not show stale texels.
 
-| `q2demo1.dm2`, okno 640×480 | fps |
+**Extensions from game log.** `GL_SGIS_multitexture` (Quake 2 3.14 does not know ARB): wrappers `glSelectTextureSGIS`, `glSelectTextureCoordSetSGIS`, `glMTexCoord2fSGIS` (also `glMultiTexCoord2fSGIS` and `fv` versions) around ARB functions, unit IDs as used by games (0x835E, 0x835F). ICD checks SGIS names before Mesa because `_glapi_get_proc_address` returns an empty entry rather than NULL for unknown names (first version crashed game). With SGIS, Quake 2 updates lightmap at every surface (410 state recalculations per frame instead of 80, about 5.4 µs each) and is slower than two passes, so name is in `GL_EXTENSIONS` only with `sgis=1`. `WGL_EXT_swap_control` (Quake 2 and Quake 3 ask for `wglSwapIntervalEXT`) remains to be done; `WGL_EXT_gamma_control` and `WGL_3DFX_gamma_control` unnecessary (Quake 3: “GAMMA: hardware” through `SetDeviceGammaRamp`; Quake 2 recalculates textures). `GL_S3_s3tc` (Quake 3, compress on upload) needs a DXT compressor in ICD and changes image: separate decision.
+
+| `q2demo1.dm2`, 640×480 window | fps |
 | --- | ---: |
-| przed (punkty przez swrast) | 1,2 |
-| punkty przez układ | 48,9 |
-| z tym oraz fragmentami tekstur i kopią w liście, dwa przejścia (domyślnie) | 51,3 |
-| `sgis=1`: tylko punkty | 28,1 |
-| `sgis=1`: fragmenty tekstur | 39,1 |
-| `sgis=1`: fragmenty i kopia w liście | 42,4 (`listkb=4`: 45,9) |
+| before (points through swrast) | 1.2 |
+| points through chip | 48.9 |
+| plus texture regions and list copy, two passes (default) | 51.3 |
+| `sgis=1`: points only | 28.1 |
+| `sgis=1`: texture regions | 39.1 |
+| `sgis=1`: texture regions and list copy | 42.4 (`listkb=4`: 45.9) |
 
-## Half-Life: Uplink (19.12.2026)
+## Half-Life: Uplink (19 Dec 2026)
 
-**Instalacja.** `hluplink.exe` z archive.org (dwie niezależne kopie, `hluplink` i
-`Half-lifeUplink`, ten sam MD5 `498afa6af130a64ff5966774654b0f18`, 50 872 079 B). To instalator
-Wise: pliki są kolejnymi strumieniami deflate, każdy z CRC32 (po niektórych jeden bajt
-wypełnienia). Rozpakowany na Macu własnym skryptem w Pythonie (bez uruchamiania instalatora), nazwy
-plików ze skryptu instalatora w tej samej kolejności; wszystkie 83 pliki z poprawnym CRC, w
-`work/games/hlx/`. Na Tecrze w `C:\HLDEMO` bez `unwise.exe`; `pak0.pak` (79 MB) w dwóch częściach
-złączonych `copy /b` (agent przyjmuje do 64 MB). W `pak0.pak` nie ma nagranych dem (mapy
-`hldemo1`–`hldemo3` i szkolenie `t0a0*`), więc do `timedemo` demo trzeba nagrać w grze
-(`record NAZWA` … `stop`, plik `valve\NAZWA.dem`).
+**Installation.** `hluplink.exe` from archive.org (two independent copies, `hluplink` and `Half-lifeUplink`, same MD5 `498afa6af130a64ff5966774654b0f18`, 50,872,079 B). It is a Wise installer: files are successive deflate streams, each with CRC32 (some followed by one padding byte). Unpacked on Mac with a custom Python script (without running installer), filenames taken from installer script in the same order; all 83 files had valid CRCs, in `work/games/hlx/`. On Tecra in `C:\HLDEMO`, without `unwise.exe`; `pak0.pak` (79 MB) split in two and joined with `copy /b` (agent accepts up to 64 MB). `pak0.pak` has no recorded demos (maps `hldemo1`–`hldemo3` and training `t0a0*`), so record a demo in game for `timedemo` (`record NAME` … `stop`, file `valve\NAME.dem`).
 
-**Wybór OpenGL.** Opcja `-gl` w tej wersji nie istnieje; silnik i tryb gra bierze z rejestru
-`HKCU\Software\Valve\HLDemo\Settings`: `EngineType` 1 = programowy, 2 = OpenGL (`hw.dll`,
-`opengl32.dll`), `EngineMode` to numer trybu (0 = 320×240, 3 = 640×480; `EngineModeW/H` nie
-decydują). `tools/tecra/hl/hlgl.reg` ustawia OpenGL 640×480×16 w pełnym ekranie, `hlrun.sh` wgrywa
-go przed każdym przebiegiem. Gra pyta tylko o `glColorTableEXT` i `glBindTextureEXT` (bez
-multitekstury), oba ICD ma.
+**Selecting OpenGL.** This version has no `-gl` option; engine and mode come from registry `HKCU\Software\Valve\HLDemo\Settings`: `EngineType` 1 = software, 2 = OpenGL (`hw.dll`, `opengl32.dll`), `EngineMode` is mode number (0 = 320×240, 3 = 640×480; `EngineModeW/H` do not decide). `tools/tecra/hl/hlgl.reg` selects fullscreen OpenGL 640×480×16, and `hlrun.sh` installs it before each run. Game asks only for `glColorTableEXT` and `glBindTextureEXT` (no multitexture); ICD has both.
 
-**Skróty na pulpicie** (`MKLINK.EXE`, `IShellLink`): Quake 2 (OpenGL, pełny ekran 640×480),
-Quake 3 Arena Demo, Half-Life Uplink, Opposing Force Demo (`-game gearbox -opengl -width 640 -height 480 -full`).
+**Desktop shortcuts** (`MKLINK.EXE`, `IShellLink`): Quake 2 (OpenGL, fullscreen 640×480), Quake 3 Arena Demo, Half-Life Uplink, Opposing Force Demo (`-game gearbox -opengl -width 640 -height 480 -full`).
 
-## Half-Life: Opposing Force Demo z `timedemo blast` (19.12.2026)
+## Half-Life: Opposing Force Demo with `timedemo blast` (19 Dec 2026)
 
-**Źródło.** Do Uplink nie ma w sieci gotowego dema do pomiarów. Paczka „Opposing Force with BLAST”
-z archive.org (`opposing-force-with-blast`, `Opposing Force with BLAST.rar`, 79 532 154 B, MD5
-`45de1506627ed0919ea8b28bf0750df3` zgodne z archive.org; jedna kopia, wrzucona przez osobę
-prywatną) to zainstalowane demo Opposing Force z dodanymi `gearbox\blast.dem` (3,2 MB, 4843
-klatki) i `blast2.dem`. Autor podaje 49 fps na Pentium II 450 z Voodoo2 w 800×600. Archiwum
-rozpakowane 7-Zipem na Tecrze bez folderu `goodies` (instalatory i sterowniki innych kart, w tym
-własne `opengl32.dll`); gra w `C:\OFDEMO` nie ma `opengl32.dll`. Plik startowy w paczce nazywał się
-`ofdemo -dev -console.exe`, przemianowany na `OFDEMO.EXE`.
+**Source.** No ready-to-use demo for measurements is available online for Uplink. Archive.org package “Opposing Force with BLAST” (`opposing-force-with-blast`, `Opposing Force with BLAST.rar`, 79,532,154 B, MD5 `45de1506627ed0919ea8b28bf0750df3` matching archive.org; one copy, uploaded by private individual) is installed Opposing Force demo plus `gearbox\blast.dem` (3.2 MB, 4843 frames) and `blast2.dem`. Author reports 49 fps on Pentium II 450 with Voodoo2 at 800×600. Archive unpacked with 7-Zip on Tecra without `goodies` folder (installers and other card drivers, including their own `opengl32.dll`); game in `C:\OFDEMO` has no `opengl32.dll`. Launcher was named `ofdemo -dev -console.exe` in package, renamed `OFDEMO.EXE`.
 
-**Start.** `OFDEMO.EXE` to program startowy z oknem menu (MFC); silnik rusza po przycisku, a
-polecenia z linii (`+timedemo`) wykonuje dopiero wtedy. `LOGWAIT.EXE -click Console` naciska
-przycisk „Console” (`BM_CLICK` na oknie potomnym o tym napisie). Opcje silnika: `-game gearbox
--opengl -width 640 -height 480 -full -condebug` (ta wersja ma je w linii poleceń, w odróżnieniu
-od Uplink). Start dema otwiera konsolę na pół ekranu, więc `+toggleconsole` idzie po `+timedemo`.
-Skrypt `tools/tecra/of/ofrun.sh NAZWA [DEMO [polecenia]]`. `timedemo` pokazuje każdą klatkę
-nagrania, więc przy niskim fps akcja wygląda na zwolnioną.
+**Launch.** `OFDEMO.EXE` is a menu-window launcher (MFC); engine starts after clicking a button and only then executes command-line options (`+timedemo`). `LOGWAIT.EXE -click Console` clicks the “Console” button (`BM_CLICK` on child window with that text). Engine options: `-game gearbox -opengl -width 640 -height 480 -full -condebug` (this version accepts them on command line, unlike Uplink). Starting demo opens console over half the screen, so `+toggleconsole` follows `+timedemo`. Script: `tools/tecra/of/ofrun.sh NAME [DEMO [commands]]`. `timedemo` displays every recorded frame, so at low fps the action looks slowed down.
 
-**Tekstury z paletą.** Silnik ma `GL_EXT_paletted_texture` i `GL_EXT_shared_texture_palette` i przed
-każdą teksturą ustawia paletę wspólną na jej własną (122 308 zmian w demie). ICD rozpoznawał paletę
-po liczniku zmian, więc każda zmiana przeładowywała całą teksturę: 209 649 wgrań poziomów (1,9 GB),
-`texload` 6,3 ms i `update` 11,7 ms na klatkę. Teraz `hwtex.c` pamięta skrót zawartości palety
-(FNV-1a z formatem i rozmiarem) i przeładowuje teksturę tylko wtedy, gdy zawartość różni się od
-tej, z którą ją wgrano (licznik w logu: „zmian palet …, przeładowań …”). GLBENCH `c` (230–232) bez
-różnic obrazu; test zmiany zawartości palety dalej przeładowuje.
+**Paletted textures.** Engine supports `GL_EXT_paletted_texture` and `GL_EXT_shared_texture_palette` and sets shared palette to each texture's own palette before every texture (122,308 changes in demo). ICD identified palette by change counter, so every change reloaded full texture: 209,649 level uploads (1.9 GB), `texload` 6.3 ms and `update` 11.7 ms per frame. Now `hwtex.c` keeps a hash of palette contents (FNV-1a over format and size) and reloads texture only when contents differ from those used at upload (log counters: “palette changes …, reloads …”). GLBENCH `c` (230–232) showed no image differences; test changing palette contents still reloads.
 
-| `blast`, 640×480×16, pełny ekran | fps | `update` ms/klatkę | `texload` ms/klatkę |
+| `blast`, 640×480×16 fullscreen | fps | `update` ms/frame | `texload` ms/frame |
 | --- | ---: | ---: | ---: |
-| przed, konsola na pół ekranu | 20,4 | 11,7 | 6,3 |
-| `gl_palette_tex 0` (gra bez palet), konsola | 25,2 | 5,4 | 0,2 |
-| skrót palety, bez konsoli | 34,0 | 3,5 | 0,2 |
-
+| before, console over half screen | 20.4 | 11.7 | 6.3 |
+| `gl_palette_tex 0` (game without palettes), console | 25.2 | 5.4 | 0.2 |
+| palette hash, no console | 34.0 | 3.5 | 0.2 |

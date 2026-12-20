@@ -1,5 +1,5 @@
 /*
- * Zapis list komend oryginalnego HAL-a (diagnoza D1, docs/06-tryb-new.md).
+ * Zapis list komend oryginalnego HAL-a (diagnoza D1, docs/06-new-hal-mode.md).
  *
  * Nazwane odwzorowanie pliku stronicowania TRIDCAP_NAME tworzy pośrednik HAL-a, gdy
  * w C:\TRIDTEST\HAL.INI jest [hal] capture=KB (KB na jeden znacznik testu, 0 = wyłączone).

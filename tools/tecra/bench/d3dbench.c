@@ -1,5 +1,5 @@
 /*
- * D3DBENCH.EXE: test Direct3D 7 dla stanowiska na Tecrze (docs/05-testy-na-tecrze.md).
+ * D3DBENCH.EXE: test Direct3D 7 dla stanowiska na Tecrze (docs/05-testing-on-the-tecra.md).
  *
  *   D3DBENCH [plik_wyników] [opcje]
  *   D3DBENCH plik vb0|vb1|sb0|sb1 [plik_TCAP]  osobna seria VB na Tecrze (docs/05)

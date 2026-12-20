@@ -1,4 +1,4 @@
-/* Tryb new pośrednika (newhal.c): nasze implementacje callbacków silnika, docs/06-tryb-new.md. */
+/* Tryb new pośrednika (newhal.c): nasze implementacje callbacków silnika, docs/06-new-hal-mode.md. */
 #ifndef NEWHAL_H
 #define NEWHAL_H
 

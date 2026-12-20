@@ -1,5 +1,5 @@
 # TAGENT.EXE: agent stanowiska testowego na Tecrze (Windows 98, PE 32-bit, bez CRT).
-# Opis: docs/05-testy-na-tecrze.md.
+# Opis: docs/05-testing-on-the-tecra.md.
 #
 #   make          buduje build/tagent.exe i sprawdza go (pe9x.py check-exe)
 #   make clean

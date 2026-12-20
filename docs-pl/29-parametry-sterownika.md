@@ -18,6 +18,7 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 
 | Parametr | Domyślnie | Stan domyślny | Co zmienia w obrazie | Zysk |
 | --- | --- | --- | --- | --- |
+| `zskip=4`/`5` | 0 | wyłączone | [Pasy Z16](32-pasy-z16.md) dla dużych efektów z mieszaniem. Nożyczki mogą zmienić zaokrąglenia. 5 dodaje kontrolę Z16 w VRAM | 4 w Q3 1024×768 skraca czas o 1,36%, w scenach 937–942 o 7,3% |
 | `guard` | 1 | **włączone** (od 19.12.2026) | Trójkąty przecinające krawędź ekranu rysowane bez obcinania (pas ochronny układu): inna interpolacja w tych trójkątach, ok. 0,4 % pikseli klatki, 95 % z nich o 1–2 stopnie RGB565 | Quake 3: 640×480 +1,0 fps, 1024×768 +0,4 fps |
 | `bgdefer` | 1 | **włączone** (od 19.12.2026) | Niebo (Z=1) rysowane po zasłaniającym świecie: kolor nieba przy krawędziach zasłon, kilkadziesiąt pikseli na klatkę o 1–2 poziomy (do 9/255) | 1024×768 24,0 → 24,8 fps |
 | `alphaclip` | 2 | **włączone** (tryb 2, od 19.12.2026) | Duże sprite'y z mieszaniem rysowane z nożyczkami do obrysu niezerowej alfy: 49–163 px w GLBENCH v, do 15/255, jak sam `glScissor` | 1024×768 23,8 → 24,0 fps, p95 63,1 → 60,7 ms |
@@ -25,6 +26,7 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 | `tex32` | 0 | **tekstury w 16 bitach** | Tekstury bez podanego rozmiaru (`GL_RGB`, `GL_RGBA`) w RGB565/ARGB4444 zamiast 8888: mniejsza głębia kolorów tekstur, jak w sterownikach 16 bpp klasy TNT2 | mniej pamięci karty i przepustowości |
 | `lodfix` | 1 | **włączone** | Wybór poziomu mipmapy przesunięty o +2/32…+3/32, żeby progi zgadzały się z regułą OpenGL (układ zaniża lambda o 0–0,086). Obraz bliżej OpenGL niż bez poprawki; GLBENCH z bez zmian | — (poprawność) |
 | `alphaclip=1` | 2 | wyłączone (stara wersja) | Obcinanie dużych sprite'ów do ośmiokąta z nowymi wierzchołkami: 139–487 px w GLBENCH, w grze ponad 150/255 | zastąpione przez tryb 2 |
+| `alphaclip=3` | 2 | wyłączone, eksperyment | Pasy dla rozbryzgów 64×64, do 9/255 zmiany kanału | GLBENCH u 25,24 → 24,07 ms, [docs/36](36-rozbryzgi.md) |
 | `alphacut=N` | 0 | wyłączone | Pomija fragmenty z alfą ≤ N/255 przy mieszaniu (dym, krew, cząstki); każdy piksel zmienia się najwyżej o N/255 | 1024×768 23,4 → 24,4 fps przy N=32 |
 | `frontsort` | 0 | wyłączone | Sortowanie grup nieprzezroczystych od bliższych: inna kolejność rysowania, efekt jak przy `bgdefer` | przy `bgdefer=1` brak, 640×480 wolniej (W3.2) |
 | `sqclip=2` | 1 | wyłączone (tryb 1 domyślny) | Obcinanie także czarnych narożników dużych świateł bez mipmap; nie sprawdzone na Tecrze | nieznany |
@@ -46,6 +48,7 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 | `lazy` | 1 | włączone | Lista rośnie, dopóki układ pracuje | |
 | `listkb=N` | 1 | 1 KB | Co ile KB sprawdzać, czy uruchomić listę | 4 = stare zachowanie |
 | `vreuse` | 1 | włączone | Trójkąt dzielący krawędź z poprzednim wysyła jeden nowy wierzchołek | |
+| `cmdreuse` | 0 | wyłączone | Pomija powtórzone nagłówki kolejnych trójkątów w jednej liście. Niezależne od `vreuse`. [Weryfikacja](31-kontynuacja-komend.md) | 4 B na pominięty nagłówek przed wyrównaniem |
 | `alphazero` | 1 | włączone (tylko bez ditheringu) | Test alfa > 0 przy mieszaniu, w którym przezroczysty fragment nic nie zmienia | przy `dither=1` sam się wyłącza (inaczej zmieniałby obraz) |
 | `sqclip` | 1 | włączone | Światła dynamiczne obcięte do kwadratu tekstury z czarnym brzegiem | 1024×768 22,7 → 23,4 fps |
 | `lazyfinish` | 1 | **włączone** (od 20.12.2026, decyzja użytkownika) | `glFlush`, `glFinish` i kopia bez czekania na układ; **odstępstwo od specyfikacji** `glFinish` (profil E, docs/27): wraca przed końcem pracy układu (odczyt pikseli w ICD, GDI w `.drv` i HAL i tak czekają na listy). Wariant z czekającym `glFinish` nic nie daje w Quake 3, bo gra woła `glFinish` co klatkę (średnio 2,7 ms czekania) | z `flip=1` (20.12.2026): 640×480 pełny ekran 51,1 → 60,0 fps, 1024×768 24,8 → 29,2, okno 640×480 48,3 → 57,5 |

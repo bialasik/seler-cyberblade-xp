@@ -5,7 +5,7 @@
  * tak samo jak zakładka Tridenta TDisPlus.dll: w kluczu urządzenia ekranu
  *   HKLM\System\CurrentControlSet\Services\Class\Display\NNNN\shellex\PropertySheetHandlers\<nazwa>
  *   = {CLSID}, HKCR\CLSID\{CLSID}\InProcServer32 = TRIDCFG.DLL, ThreadingModel = Apartment
- * (cfg/tridcfg.reg). Pola wyboru odpowiadają przełącznikom z docs/29-parametry-sterownika.md:
+ * (cfg/tridcfg.reg). Pola wyboru odpowiadają przełącznikom z docs/29-driver-settings.md:
  * OpenGL w C:\TRIDTEST\TRIDGL.INI [gl] (ICD czyta przy starcie programu), DirectDraw/Direct3D
  * w C:\TRIDTEST\HAL.INI (HAL czyta przy DriverInit, czyli po restarcie Windows), PCIRetryOff
  * w tConfig klucza sterownika (czyta go oryginalny .drv przy starcie Windows). Wartość równa

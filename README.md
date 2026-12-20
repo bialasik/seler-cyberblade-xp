@@ -2,8 +2,8 @@
 
 A faster Windows 98 graphics driver for the Trident CyberBlade XP (PCI 1023:9910) in the
 Toshiba Tecra 8200, written from scratch. It adds hardware OpenGL, which the original
-Trident/Toshiba driver lacks, and speeds up DirectDraw/Direct3D. The project documentation
-in `docs/` is in Polish.
+Trident/Toshiba driver lacks, and speeds up DirectDraw/Direct3D. Read the documentation
+in [English](docs/) or [Polish](docs-pl/).
 
 - **`gl/` – `TRIDGL.DLL`**: hardware OpenGL driver (ICD) built on the Mesa 7.8.2 core. The
   original Toshiba package only has Microsoft's software OpenGL. Quake 3 Demo `demo001`,
@@ -16,9 +16,10 @@ in `docs/` is in Polish.
   and HAL settings (`docs/29`).
 - **`tools/`**: test bench (agent on the Tecra, `tecractl.py`), benchmark programs, game
   benchmark scripts, analysis tools.
-- **`docs/`** and [CLAUDE.md](CLAUDE.md): hardware documentation, analysis of the original
-  driver (for interoperability only), plans and measurements. Start with
-  `docs/10-przekazanie.md`.
+- **Documentation** covers the hardware, the original driver, benchmarks and development
+  plans. Start with the [project handover](docs/10-handover.md) or its
+  [Polish original](docs-pl/10-przekazanie.md). Document numbers match across languages.
+  [CLAUDE.md](CLAUDE.md) contains additional project notes in Polish.
 
 ## Requirements
 
@@ -34,11 +35,11 @@ MinGW-w64 i686: `brew install mingw-w64` (or the `gcc-mingw-w64-i686` package on
 Python 3, GNU make. The scripts need bash (Linux, macOS, WSL on Windows).
 
 - HAL: `cd hal && make` → `hal/build/trid9910.dll`, checked for Win98 compatibility by
-  `tools/pe9x.py`. Details: [docs/04-budowanie-win98.md](docs/04-budowanie-win98.md).
+  `tools/pe9x.py`. Details: [docs/04-building-for-win98.md](docs/04-building-for-win98.md).
 - ICD: `scripts/fetch-mesa.sh` (Mesa 7.8.2 sources into `work/ext/`), then `cd gl && make` →
   `gl/build/tridgl.dll`, checked by `tools/pe9x.py check-icd`. Results:
   [docs/07-opengl.md](docs/07-opengl.md),
-  [16 bpp performance and Quake 3 profiling](docs/09-wydajnosc-opengl-16bpp.md).
+  [16 bpp performance and Quake 3 profiling](docs/09-opengl-performance-16bpp.md).
 - Tab: `cd cfg && make` → `cfg/build/tridcfg.dll`.
 
 ## Release packages
@@ -123,7 +124,7 @@ Agent: `cd tools/tecra/agent && make` → `build/tagent.exe`; test programs:
 `cd tools/tecra/bench && make` → `build/ddtest.exe`, `build/d3dbench.exe`,
 `build/engtest.exe`, `build/fliptest.exe`, `build/glbench.exe` and others. Control from the
 Mac: `python3 -I tools/tecra/tecractl.py --help` (first `init --mac-ip …`, then
-`serve-agent`). Description: [docs/05-testy-na-tecrze.md](docs/05-testy-na-tecrze.md).
+`serve-agent`). Description: [docs/05-testing-on-the-tecra.md](docs/05-testing-on-the-tecra.md).
 
 ## Analysing the original driver (local only)
 
