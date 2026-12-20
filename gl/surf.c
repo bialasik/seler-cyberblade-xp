@@ -173,7 +173,7 @@ static inline struct tgl_vrb *vrb(struct gl_renderbuffer *rb)
     return (struct tgl_vrb *)rb;
 }
 
-static void flip_leave(struct tgl_vrb *v, const char *why);
+static void flip_leave(struct tgl_vrb *v, const char *why, int cur);
 
 static inline BYTE *row(struct tgl_vrb *v, GLint y)
 {
@@ -529,7 +529,7 @@ static GLboolean vrb_storage(GLcontext *ctx, struct gl_renderbuffer *rb, GLenum 
     HRESULT r;
     (void)ctx; (void)ifmt;
 
-    flip_leave(v, "zmiana rozmiaru");
+    flip_leave(v, "zmiana rozmiaru", 0);
     surf_free(v);
     if (!w)
         w = 1;
@@ -691,7 +691,7 @@ int tgl_vrb_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD v
 
 static void vrb_delete(struct gl_renderbuffer *rb)
 {
-    flip_leave(vrb(rb), "usunięcie bufora");
+    flip_leave(vrb(rb), "usunięcie bufora", 0);
     surf_free(vrb(rb));
     free(rb);
     tgl_dd_release();
@@ -797,7 +797,7 @@ int tgl_vrb_validate(struct gl_renderbuffer *rb)
     if (IDirectDrawSurface7_IsLost(v->surf) != DDERR_SURFACELOST)
         return 0;
     tgl_log("surf: bufor %d utracony, odtwarzam", v->kind);
-    flip_leave(v, "utrata powierzchni");
+    flip_leave(v, "utrata powierzchni", 0);
     tgl_surf_lost_gen++;
     v->mem = NULL;
     if (IDirectDrawSurface7_Restore(v->surf) != DD_OK || !surf_addr(v))
@@ -972,11 +972,32 @@ static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG 
  * ekran, zmiana rozmiaru, utrata powierzchni, usunięcie bufora, koniec procesu) ekran
  * wraca na A, a CR51 do stanu sprzed Flipa.
  */
+int tgl_frame_cclear;               /* glClear koloru tylnego bufora w tej klatce */
+float tgl_frame_oparea;             /* pole trójkątów nieprzezroczystych w tej klatce (hwtri) */
+static DWORD fl_noclr, fl_copies;
+
+/* Flip tylko dla klatek, które przerysowują cały ekran. Format pikseli obiecuje PFD_SWAP_COPY:
+ * po SwapBuffers tylny bufor ma zawartość pokazanej klatki. Programy, które w części klatek
+ * tylko dorysowują (intro Serious Sama: 30-56 trójkątów logo i wygaszenia na poprzedniej
+ * klatce, bez czyszczenia; ekran tytułowy: postać na półprzezroczystym tle kładzionym na
+ * poprzednią klatkę), przy Flipie dostawały klatkę sprzed dwóch i mrugały. Klatka liczy się
+ * jako pełna przy Clear koloru albo gdy trójkąty bez mieszania mają łącznie pole co najmniej
+ * ekranu (świat gry 3D zawsze; samej liczby trójkątów nie wystarczyło);
+ * Flip dopiero po FLIP_STREAK pełnych klatkach z rzędu, inaczej kopia na ekran (zawartość
+ * tylnego bufora zostaje). */
+#define FLIP_STREAK     3
+/* Flip między dwoma własnymi buforami w pamięci karty: B to bufor koloru programu, A to druga
+ * powierzchnia tego samego rozmiaru. Bufor ekranu Windows (primary) w trybie Flip nie jest
+ * pokazywany: GDI rysuje do niego przy zmianie trybu i odświeżaniu okien, a jako jeden
+ * z buforów Flipu dawał przebłyski obcego obrazu (Serious Sam na starcie). */
 static struct {
     struct tgl_vrb *v;              /* bufor w trybie Flip, NULL: kopia */
     int shown;                      /* 1: na ekranie B, rysujemy do A */
-    DWORD a_off, b_off;
+    DWORD a_off, b_off, p_off;      /* p_off: bufor ekranu Windows */
+    DWORD streak;                   /* pełnych klatek z rzędu */
+    int copied;                     /* poprzednia klatka pokazana kopią (albo pierwsza) */
     BYTE *a_mem, *b_mem;
+    LPDIRECTDRAWSURFACE7 a_surf;
     DWORD flips;
 } fl;
 
@@ -987,9 +1008,12 @@ static void flip_target(int to_a)
 }
 
 /* Wyjście z trybu Flip dla bufora v (NULL: dla każdego): ekran wraca na A, cel na B. */
-static void flip_leave(struct tgl_vrb *v, const char *why)
+/* Wyjście z trybu Flip. cur = 1: na ekran Windows trafia klatka z bufora celu (właśnie
+ * pokazywana przez present), cur = 0: klatka obecnie na ekranie. */
+static void flip_leave(struct tgl_vrb *v, const char *why, int cur)
 {
     int shown;
+    DWORD src;
 
     if (!fl.v || (v && fl.v != v))
         return;
@@ -998,14 +1022,28 @@ static void flip_leave(struct tgl_vrb *v, const char *why)
         tgl_list_flush();
         tgl_list_idle(1000);
     }
-    if (shown && !tgl_hw_set_start(fl.a_off))
-        tgl_log("surf: nie udało się przywrócić początku ekranu %06lx", fl.a_off);
+    src = cur ? (shown ? fl.a_off : fl.b_off) : !fl.flips ? fl.p_off : (shown ? fl.b_off : fl.a_off);
+    if (src != fl.p_off && tgl_list.ok && tgl_list_room(24) == TGL_HW_OK && tgl_list.ok
+        && tgl_list_copy2d(TGL_SURF2D(fl.p_off, fl.v->pitch), 0, 0, TGL_SURF2D(src, fl.v->pitch),
+                           0, 0, (int)fl.v->base.Width, (int)fl.v->base.Height)) {
+        tgl_list_flush();
+        tgl_list_idle(1000);
+    }
+    if (fl.flips && !tgl_hw_set_start(fl.p_off))
+        tgl_log("surf: nie udało się przywrócić początku ekranu %06lx", fl.p_off);
+    if (fl.a_surf) {
+        IDirectDrawSurface7_Release(fl.a_surf);
+        fl.a_surf = NULL;
+    }
     tgl_flip_wait = 0;
     if (!tgl_hw_novsync(0))
         tgl_log("surf: nie udało się przywrócić CR51");
     flip_target(0);
-    tgl_log("surf: Flip wyłączony (%s), Flipów %lu, na ekranie był %s", why, fl.flips,
-            shown ? "B" : "A");
+    tgl_log("surf: Flip wyłączony (%s), Flipów %lu, kopii (klatki dorysowywane) %lu, bez Clear"
+            " koloru %lu, na ekranie był %s", why, fl.flips, fl_copies, fl_noclr, shown ? "B" : "A");
+    fl_noclr = fl_copies = 0;
+    fl.streak = 0;
+    fl.copied = 0;
     fl.v = NULL;
     fl.shown = 0;
     fl.flips = 0;
@@ -1013,7 +1051,7 @@ static void flip_leave(struct tgl_vrb *v, const char *why)
 
 void tgl_surf_flip_off(void)
 {
-    flip_leave(NULL, "zamknięcie ICD");
+    flip_leave(NULL, "zamknięcie ICD", 0);
 }
 
 static int full_clip(LPDIRECTDRAWCLIPPER c, LONG w, LONG h)
@@ -1034,7 +1072,7 @@ static int present_flip(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, HWND hwnd, POI
                         LONG h)
 {
     LPDDRAWI_DDRAWSURFACE_GBL pg;
-    DWORD fb, fbsize, poff = 0, *q;
+    DWORD fb, fbsize, poff = 0;
     int ok;
 
     ok = tgl_cfg.flip && tgl_list.ok && v->hwok && v->kind == TGL_VRB_RGB565
@@ -1048,48 +1086,95 @@ static int present_flip(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, HWND hwnd, POI
         poff = (DWORD)pg->fpVidMem - fb;
         ok = poff < fbsize && !(poff & 15) && pg->lPitch == v->pitch
             && poff + (DWORD)pg->lPitch * (DWORD)h <= fbsize
-            && (!fl.v || (fl.v == v && fl.a_off == poff)) && full_clip(c, w, h);
+            && (!fl.v || (fl.v == v && fl.p_off == poff)) && full_clip(c, w, h);
     }
     if (!ok) {
         if (fl.v == v) {
-            int shown = fl.shown;
-            flip_leave(v, "okno nie na cały ekran");
+            flip_leave(v, "okno nie na cały ekran", 1);
             RedrawWindow(NULL, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
-            return shown;                   /* ostatnia klatka narysowana do A, już na ekranie */
+            return 1;                       /* ta klatka skopiowana na ekran Windows */
         }
         if (fl.v)
-            flip_leave(NULL, "inny bufor");
+            flip_leave(NULL, "inny bufor", 0);
         return 0;
     }
     if (!fl.v) {
+        struct tgl_vrb a;
+        DWORD aoff;
+
+        ZeroMemory(&a, sizeof a);
+        a.kind = v->kind;
+        if (surf_create(&a, (GLuint)w, (GLuint)h, 0) != DD_OK || !surf_addr(&a)
+            || a.pitch != v->pitch || !vid_offset(a.surf, a.mem, &aoff, "drugi bufor Flipu")) {
+            tgl_log("surf: brak drugiego bufora Flipu %ldx%ld, zostaje kopia", (long)w, (long)h);
+            if (a.surf)
+                IDirectDrawSurface7_Release(a.surf);
+            tgl_cfg.flip = 0;
+            return 0;
+        }
         fl.v = v;
         fl.b_off = v->hwoff;
         fl.b_mem = v->mem;
-        fl.a_off = poff;
-        fl.a_mem = (BYTE *)pg->fpVidMem;
+        fl.p_off = poff;
+        fl.a_surf = a.surf;
+        fl.a_off = aoff;
+        fl.a_mem = a.mem;
         fl.shown = 0;
         fl.flips = 0;
         tgl_hw_novsync(1);
         tgl_log("surf: Flip włączony: A %06lx, B %06lx, pitch %ld, %ldx%ld", fl.a_off, fl.b_off,
                 (long)v->pitch, (long)w, (long)h);
     }
+    if (tgl_frame_cclear || tgl_frame_oparea >= (float)w * (float)h) {
+        if (fl.streak < FLIP_STREAK)
+            fl.streak++;
+    } else {
+        fl.streak = 0;
+    }
+    if (fl.streak < FLIP_STREAK) {
+        /* Klatka dorysowywana: kopia celu na bufor pokazywany, cel bez zmian. */
+        DWORD d = !fl.flips ? fl.p_off : fl.shown ? fl.b_off : fl.a_off;
+        hwtri_bg_flush(1);
+        if (tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok
+            || !tgl_list_copy2d(TGL_SURF2D(d, v->pitch), 0, 0, TGL_SURF2D(v->hwoff, v->pitch), 0, 0,
+                                (int)w, (int)h))
+            return 0;
+        fl_copies++;
+        fl.copied = 1;
+        if (tgl_cfg.lazyfinish)
+            tgl_list_kick_idle();
+        else
+            tgl_list_flush();
+        return 1;
+    }
     hwtri_bg_flush(1);                      /* odroczone tło przed zmianą początku obrazu */
-    if (tgl_list_room(2) != TGL_HW_OK || !tgl_list.ok)
-        return 0;
-    q = tgl_list.p;
-    *q++ = TGL_REG(0x216C);
-    *q++ = (v->hwoff & 0x01FFFFFCu) | 0x06000000u;
-    tgl_list.p = q;
-    /* Lista kończy się na zmianie początku obrazu: następna klatka (rysowana do bufora, który
-     * schodzi z ekranu) idzie w nowej liście, uruchamianej po przyjęciu zmiany. */
-    tgl_list_cut_flip();
-    if (tgl_cfg.lazyfinish)
+    if (fl.copied || !fl.flips) {
+        /* Wejście we Flip: drugi bufor (następny cel) dostaje tę klatkę, żeby fragmenty,
+         * których program nie przerysowuje (tło ekranu tytułowego), były w obu buforach. */
+        DWORD o = v->hwoff == fl.a_off ? fl.b_off : fl.a_off;
+        if (tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok
+            || !tgl_list_copy2d(TGL_SURF2D(o, v->pitch), 0, 0, TGL_SURF2D(v->hwoff, v->pitch), 0, 0,
+                                (int)w, (int)h))
+            return 0;
+        fl.copied = 0;
+    }
+    /* Zmiana początku obrazu przez CPU (MMIO), gdy układ skończy całą klatkę, łącznie
+     * z rasteryzacją, a przed uruchomieniem listy następnej klatki (hw.c, flip_commit).
+     * Zapis 0x216C w liście wykonywał czytnik poleceń, zanim układ dorysował koniec klatki:
+     * przy lazyfinish na ekran trafiała klatka bez ostatniego dużego czworokąta (mruganie
+     * wygaszenia w Serious Samie, docs/09). */
+    /* Lista kończy się na tej klatce: następna klatka (rysowana do bufora, który schodzi
+     * z ekranu) idzie w nowej liście, uruchamianej po przyjęciu zmiany. */
+    tgl_list_flip_after(v->hwoff);
+    if (tgl_cfg.lazyfinish) {
         tgl_list_kick_idle();               /* resztę uruchomi wątek (tgl_list_handoff) */
-    else if (tgl_list_flush() != TGL_HW_OK)
+        tgl_flip_watch();                   /* wątek zmieni początek obrazu po klatce */
+    } else if (tgl_list_flush() != TGL_HW_OK || tgl_list_idle(1000))
         return 1;                           /* lista przepadła: ekran bez zmian */
     fl.shown = !fl.shown;
     flip_target(fl.shown);
     fl.flips++;
+    fl_noclr += !tgl_frame_cclear;
     return 1;
 }
 
@@ -1125,6 +1210,8 @@ int tgl_vrb_present(struct gl_renderbuffer *rb, HWND hwnd, void **clipper)
         unsigned long long t0 = tgl_tsc();
         int ok = present_flip(v, c, hwnd, p, w, h) || present_list(v, c, p, w, h);
         TP_ADD(TP_PRESENT, t0);
+        tgl_frame_cclear = 0;
+        tgl_frame_oparea = 0;
         if (ok)
             return 1;
     }

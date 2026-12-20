@@ -146,6 +146,7 @@ static const WORD st_reg[NSTATE] = {
 
 struct hwtri {
     GLcontext *ctx;
+    DWORD opaque;                   /* 1: trójkąt bez mieszania, z pełną maską koloru */
     GLuint reasons;
     int hw_funcs;                   /* zainstalowane nasze funkcje rysowania */
     int dirty;                      /* stan mógł się zmienić od ostatniego wysłania */
@@ -1632,6 +1633,8 @@ static void bg_hold(struct hwtri *h, GLuint e0, GLuint e1, GLuint e2, const GLfl
             bgq.used = (unsigned)(h->bsv_p - bgq.words);
             h->sv_p = NULL;
             h->tris++;
+            if (h->opaque)
+                tgl_frame_oparea += FABSF(cc) * 0.5f;
             h->reused++;
             bgq.held++;
             bgq.area += FABSF(cc) * 0.5f;
@@ -1652,6 +1655,8 @@ static void bg_hold(struct hwtri *h, GLuint e0, GLuint e1, GLuint e2, const GLfl
         h->bsv_p = NULL;
     h->sv_p = NULL;
     h->tris++;
+            if (h->opaque)
+                tgl_frame_oparea += FABSF(cc) * 0.5f;
     bgq.held++;
     bgq.area += FABSF(cc) * 0.5f;
 }
@@ -2345,6 +2350,8 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
             h->sv_p = p + 1 + vw;
             tri_commit(h, h->sv_p);
             h->tris++;
+            if (h->opaque)
+                tgl_frame_oparea += FABSF(cc) * 0.5f;
             h->reused++;
             return;
         }
@@ -2374,6 +2381,8 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
     }
     tri_commit(h, p + 1 + 3 * vw);
     h->tris++;
+            if (h->opaque)
+                tgl_frame_oparea += FABSF(cc) * 0.5f;
     /* Wierzchołki zmienione dla tego trójkąta (kolor płaski, przesunięcie Z) nie nadają się
      * do ponownego użycia. */
     if (tgl_cfg.vreuse && ctx->Light.ShadeModel != GL_FLAT && !ctx->Polygon.OffsetFill) {
@@ -2820,6 +2829,8 @@ static void update(GLcontext *ctx)
         h->ntb = 0;
         h->bgsafe = h->bgsky = 0;
     }
+    h->opaque = !ctx->Color.BlendEnabled && ctx->Color.ColorMask[0][0] && ctx->Color.ColorMask[0][1]
+                && ctx->Color.ColorMask[0][2];
     h->dirty = 1;
     if (r != h->reasons && h->logs < 40) {
         h->logs++;

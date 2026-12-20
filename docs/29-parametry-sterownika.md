@@ -55,6 +55,9 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 | `sgis` | 0 | wyłączone | `GL_SGIS_multitexture` w `GL_EXTENSIONS` | Quake 2 3.14 z nim 42,4 fps, bez 51,3 |
 | `zskip=1`/`2` | 0 | wyłączone | Granice Z w RAM; 2 zdejmuje test Z dla udowodnionych trójkątów | 1024×768 −0,33 ms, 640×480 +1,9 ms CPU |
 
+Ustawienia są wspólne dla wszystkich programów, bez wyjątków dla poszczególnych gier.
+`flip=1` z `lazyfinish=1` działa także w Serious Samie (od 20.12.2026, docs/09).
+
 ## 3. Diagnostyka (bez wpływu na obraz)
 
 | Parametr | Domyślnie | Co robi |

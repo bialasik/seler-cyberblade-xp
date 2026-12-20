@@ -1169,3 +1169,37 @@ To nie gwarantuje zgodności całego obrazu. Pozostawiono opcję wyłączoną.
   granicy. Wylicza przecięcia od wewnątrz niezależnie od kierunku krawędzi.
   Zmiana dotyczy także sqclip=1, wymaga ponownej kontroli obrazu na sprzęcie.
   Testy lokalne w tools/tecra/tests/texlayout.c, alphaclip.c i clipplane.c.
+
+## Flip w Serious Samie (20.12.2026)
+
+Serious Sam: The First Encounter Demo (`tools/tecra/ss/ssrun.sh`, 80 s intro i dem, 640×480)
+mrugał z `flip=1` i `lazyfinish=1` (logo przy wygaszaniu, potem scena z postacią i napisem).
+Przyczyny ustalone pomiarem (pewne):
+
+1. **Zapis 0x216C w liście** zmieniał ekran, zanim układ dorysował koniec klatki. Teraz zmianę
+   początku obrazu robi procesor przez MMIO po bezczynności układu, przed następną listą
+   (`flip_commit` w `list_idle` i w wątku list, `gl/hw.c`).
+2. **Bufor ekranu Windows jako bufor Flipu** dawał przebłyski obcego obrazu (GDI rysuje do niego).
+   Flip działa między dwoma własnymi powierzchniami: B (bufor koloru programu) i A (nowa).
+3. **Gra nie czyści koloru**, a klatki intro (pierwsze ok. 75) rysuje z mieszaniem na poprzedniej.
+   Flip dopiero po trzech pełnych klatkach z rzędu (Clear koloru albo trójkąty nieprzezroczyste
+   o polu ≥ ekran), wcześniej kopia na pokazywany bufor; przy wejściu we Flip drugi bufor
+   dostaje kopię klatki.
+4. **Pusta lista w miejscu Flipu.** Gdy koniec klatki uruchomił już `glFinish` albo wątek list,
+   `list_flush` wracał od razu i Flip przechodził na listę następnej klatki: jej początek rysował
+   do bufora jeszcze pokazywanego. Diagnostyka (próbki pokazywanego bufora i przegląd słów każdej
+   listy) dała 18 list z celem 0x2C50 = pokazywany bufor, każda ok. 10 ms przed jedną z 18 zmian
+   pokazywanego bufora. Po poprawce (Flip od razu oczekujący) 0 i 0, mrugania brak.
+5. **Wątek list czekał na Flip w pętli z `Sleep(0)`** przy najwyższym priorytecie; w Windows 98
+   gra stała wtedy do końca klatki w układzie. `Sleep(1)`.
+
+| Pomiar (pełny ekran, domyślne ustawienia) | ICD z a7b9906 | po poprawkach |
+| --- | ---: | ---: |
+| Quake 3 `demo001` 640×480 | 60,2 fps | 58,6 fps |
+| Quake 3 `demo001` 1024×768 | 29,2 fps | 29,7 fps |
+| Serious Sam `ssrun.sh` 80 s | mruga | 48,1 fps, bez mrugania |
+
+Koszt w Quake 3 640×480 (ok. 2,5%) to poprawna kolejność: ekran zmienia się dopiero po całej
+klatce w układzie. Logi: `work/results/ss/` (`dg3`–`dg5`, `fx1`–`fx3`), `work/results/q3/hd-*`,
+`fx2-*`. Serious Sam: reklama `DEMO32.EXE` zostaje po wyjściu z gry i spowalnia następny przebieg
+o połowę; `ssrun.sh` zamyka ją przed i po pomiarze (`PSLIST.EXE wynik DEMO32.EXE`).

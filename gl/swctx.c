@@ -555,6 +555,8 @@ static void drv_clear(GLcontext *ctx, GLbitfield mask)
 {
     unsigned long long t0 = tgl_tsc();
 
+    if ((mask & BUFFER_BIT_BACK_LEFT) && !ctx->Scissor.Enabled)
+        tgl_frame_cclear = 1;
     if (tgl_of(ctx)->hwt)
         mask = hwtri_clear(ctx, mask);
     if (mask)

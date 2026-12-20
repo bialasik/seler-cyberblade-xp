@@ -205,6 +205,39 @@ DWORD tgl_list_epoch, tgl_done_epoch;
 volatile int tgl_flip_wait;
 struct tgl_prof tgl_prof;
 
+/* Flip przez CPU (surf.c present_flip): flip_next = adres | 1 dla listy, którą zamyka
+ * tgl_list_cut_flip; po jej uruchomieniu przechodzi do flip_pend, a flip_commit wpisuje
+ * 0x216C przez MMIO, gdy układ stoi (list_idle przed następną listą albo wątek lazyfinish). */
+static DWORD flip_next;
+static volatile DWORD flip_pend;
+static volatile LONG flip_busy;
+
+static void flip_commit(void)
+{
+    DWORD v = __atomic_exchange_n(&flip_pend, 0, __ATOMIC_SEQ_CST);
+
+    if (v) {
+        unsigned long long t1 = tgl_tsc();
+        __atomic_store_n(&flip_busy, 1, __ATOMIC_SEQ_CST);
+        tgl_hw_set_start(v & ~1u);
+        __atomic_store_n(&flip_busy, 0, __ATOMIC_SEQ_CST);
+        TP_ADD(TP_FLIPWAIT, t1);
+    } else {
+        while (__atomic_load_n(&flip_busy, __ATOMIC_SEQ_CST))
+            Sleep(0);
+    }
+}
+
+static int list_flush(void);
+
+void tgl_list_flip_after(DWORD off)
+{
+    flip_next = (off & 0x01FFFFFCu) | 1u;
+    tgl_list_cut_flip();
+    if (tgl_list.ok && tgl_list.p == tgl_list.base)
+        list_flush();                       /* pusta lista: Flip od razu oczekujący */
+}
+
 static struct {
     int n;
     DWORD *lin[LIST_SEGS];
@@ -259,8 +292,10 @@ static int list_idle(DWORD ms)
     /* Skończone są listy już uruchomione, nie ta, którą właśnie zapisujemy: list_flush
      * czeka tu przed jej uruchomieniem, a jej tekstury są już oznaczone. */
     tgl_done_epoch = tgl_list_epoch;
-    /* Zapis 0x216C z listy wykonany; bufor schodzący z ekranu wolny dopiero po przyjęciu
-     * zmiany (bez synchronizacji pionowej ok. 0,1 ms, docs/06). */
+    /* Układ stoi: klatka z poprzedniej listy cała narysowana, teraz zmiana początku obrazu.
+     * Bufor schodzący z ekranu wolny dopiero po przyjęciu zmiany (bez synchronizacji
+     * pionowej ok. 0,1 ms, docs/06). */
+    flip_commit();
     if (tgl_flip_wait) {
         unsigned long long t1 = tgl_tsc();
         hw_wait(TRIDICD_R_STATUS, 4u, 4u, 50);
@@ -593,8 +628,27 @@ static int list_flush(void)
         hwtri_front_flush();
     base = tgl_list.base;
     n = (DWORD)(tgl_list.p - base);
-    if (!n)
+    if (!n) {
+        /* Pusta lista w miejscu Flipu: cała klatka jest już w uruchomionych listach (Finish,
+         * wątek list). Zmiana ekranu czeka wtedy od razu na bezczynność układu, przed
+         * pierwszą listą następnej klatki. Bez tego Flip przechodził na listę następnej
+         * klatki, a jej początek rysował do bufora jeszcze pokazywanego (mruganie w Serious
+         * Samie przy postaci i logo). */
+        if (ls.flip_in) {
+            ls.flip_in = 0;
+            if (flip_next) {
+                tgl_flip_wait = 1;
+                __atomic_store_n(&flip_pend, flip_next, __ATOMIC_SEQ_CST);
+                flip_next = 0;
+            }
+        }
+        if (ls.cut) {
+            DWORD cap = ls.words - LIST_SLACK, lim = (DWORD)tgl_cfg.listkb * 256u;
+            ls.cut = 0;
+            tgl_list.end = base + (lim < cap ? lim : cap);
+        }
         return TGL_HW_OK;
+    }
     if (tgl_cfg.nokick) {
         /* Diagnostyka: cała praca CPU bez układu (obraz czarny). */
         tgl_prof.kick_idle++;
@@ -653,6 +707,10 @@ static int list_flush(void)
     if (ls.flip_in) {
         tgl_flip_wait = 1;                  /* następna lista dopiero po przyjęciu zmiany */
         ls.flip_in = 0;
+        if (flip_next) {
+            __atomic_store_n(&flip_pend, flip_next, __ATOMIC_SEQ_CST);
+            flip_next = 0;
+        }
     }
     ls.busy[ls.cur] = 1;
     ls.cur = (ls.cur + 1) % ls.n;
@@ -902,6 +960,19 @@ static DWORD WINAPI kq_main(LPVOID arg)
             tgl_prof.kq_polls++;
             Sleep(1);
         }
+        /* Flip po klatce: gdy układ skończy, zmiana początku obrazu, nawet jeśli gra nie
+         * uruchomi zaraz następnej listy (ekran wczytywania). */
+        while (__atomic_load_n(&flip_pend, __ATOMIC_SEQ_CST) && !kq_quit && tgl_kq != 1) {
+            if (engine_idle() && engine_idle() && engine_idle()) {
+                flip_commit();
+                break;
+            }
+            /* Sleep(1), nie Sleep(0): wątek ma najwyższy priorytet, a w Windows 98 Sleep(0)
+             * oddaje procesor tylko wątkom o tym samym priorytecie, więc gra stała do końca
+             * klatki w układzie (Quake 3 640x480: 54 zamiast 60 fps). Następną listę gry
+             * i tak poprzedza flip_commit w list_idle. */
+            Sleep(1);
+        }
     }
 }
 
@@ -917,11 +988,8 @@ void tgl_list_take_slow(void)
     }
 }
 
-void tgl_list_handoff(void)
+static int kq_start(void)
 {
-    hwtri_bg_flush(1);
-    if (!tgl_cfg.lazyfinish || tgl_cfg.nokick || !tgl_list.ok || tgl_list.p == tgl_list.base)
-        return;
     if (!kq_thr) {
         DWORD id;
         kq_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -932,11 +1000,27 @@ void tgl_list_handoff(void)
                 CloseHandle(kq_ev);
             kq_ev = NULL;
             tgl_cfg.lazyfinish = 0;         /* bez wątku: z powrotem jak w specyfikacji */
-            return;
+            return 0;
         }
         SetThreadPriority(kq_thr, THREAD_PRIORITY_HIGHEST);
         tgl_log("hw: lazyfinish: wątek uruchamiający %lx", id);
     }
+    return kq_thr != NULL;
+}
+
+void tgl_flip_watch(void)
+{
+    if (__atomic_load_n(&flip_pend, __ATOMIC_SEQ_CST) && kq_start())
+        SetEvent(kq_ev);
+}
+
+void tgl_list_handoff(void)
+{
+    hwtri_bg_flush(1);
+    if (!tgl_cfg.lazyfinish || tgl_cfg.nokick || !tgl_list.ok || tgl_list.p == tgl_list.base)
+        return;
+    if (!kq_start())
+        return;
     tgl_prof.kq_hand++;
     __atomic_store_n(&tgl_kq, 1, __ATOMIC_RELEASE);
     SetEvent(kq_ev);

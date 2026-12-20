@@ -128,6 +128,10 @@ DWORD tgl_hw_cmd2d_extra(void);             /* bity 16 i 17 słowa komendy 2D (z
 /* Flip w pełnym ekranie (G5, surf.c). tgl_flip_wait: zapis 0x216C z listy uruchomiony, przed
  * następną listą tgl_list_idle czeka na 0x2120 bit 2 (zmiana przyjęta). */
 extern volatile int tgl_flip_wait;
+extern int tgl_frame_cclear;
+extern float tgl_frame_oparea;   /* pole trójkątów nieprzezroczystych w klatce (px) */
+void tgl_list_flip_after(DWORD off);  /* Flip po klatce przez CPU (hw.c) */
+void tgl_flip_watch(void);
 int   tgl_hw_novsync(int on);               /* CR51 bit 2: 1 włącza (zapamiętuje stan), 0 przywraca */
 int   tgl_hw_set_start(DWORD off);          /* początek obrazu przez MMIO i czekanie na przyjęcie */
 
