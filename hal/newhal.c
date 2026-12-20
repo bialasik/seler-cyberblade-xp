@@ -802,6 +802,73 @@ static void bus128_apply(void)
     bus128_check();
 }
 
+/* agpwc (docs/33, D7): MTRR1 F0000000-F1FFFFFF, dolna połowa apertury AGP ze stertą tekstur
+ * DirectDraw, z UC na WC przez TRIDMSR.VXD z katalogu SYSTEM (tools/tecra/bench/tridmsr.s).
+ * Zmieniamy tylko dokładnie ten układ (baza F0000000, maska FE000800, typ UC albo WC); VxD
+ * sprawdza to drugi raz przed zapisem. Czytane przy każdym DriverInit; po wyłączeniu opcji
+ * przywracamy UC, jeśli przełączyliśmy w tym procesie. Restart Windows i tak wraca do UC. */
+#define AGPWC_VXD "\\\\.\\TRIDMSR.VXD"
+static int g_agpwc_ours;
+static long g_agpwc_state;                  /* new_agpwc_state() */
+static DWORD g_agpwc_val;
+
+static void agpwc_apply(void)
+{
+    static DWORD r[100];
+    DWORD in[4], o[4] = { 0, 0, 0, 0 }, ret = 0, base, mask;
+    int want = GetPrivateProfileIntA("new", "agpwc", 0, MODE_FILE) != 0;
+    HANDLE h;
+
+    if (!want && !g_agpwc_ours) {
+        g_agpwc_state = 0;
+        return;
+    }
+    h = CreateFileA(AGPWC_VXD, 0, 0, NULL, 0, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        g_agpwc_state = -1;
+        g_agpwc_val = GetLastError();
+        return;
+    }
+    if (!DeviceIoControl(h, 1, NULL, 0, r, sizeof r, &ret, NULL) || r[0] != 0x5252544Du
+        || (r[2] & 0xFF) < 2) {
+        g_agpwc_state = -2;
+        goto out;
+    }
+    base = r[6 + 4];                        /* MTRR1: base lo, mask lo */
+    mask = r[6 + 4 + 2];
+    g_agpwc_val = base;
+    if (mask != 0xFE000800u || (base & ~0xFFu) != 0xF0000000u || (base & 0xFF) > 1) {
+        g_agpwc_state = -3;
+        goto out;
+    }
+    if ((base & 0xFF) == (DWORD)want) {
+        g_agpwc_state = want ? 2 : 0;
+        if (!want)
+            g_agpwc_ours = 0;
+        goto out;
+    }
+    in[0] = 1;
+    in[1] = base;
+    in[2] = mask;
+    in[3] = (DWORD)want;
+    if (!DeviceIoControl(h, 2, in, sizeof in, o, sizeof o, &ret, NULL)) {
+        g_agpwc_state = -4;
+        goto out;
+    }
+    g_agpwc_val = o[3];
+    g_agpwc_ours = want;
+    g_agpwc_state = want ? 1 : 3;
+out:
+    CloseHandle(h);
+}
+
+long new_agpwc_state(DWORD *val)
+{
+    if (val)
+        *val = g_agpwc_val;
+    return g_agpwc_state;
+}
+
 /* NOVSYNC: bit 2 CR51 (nowy początek obrazu od razu, nie przy odświeżeniu; ENGTEST)
  * i bit 14 G+0x56, który czyta oryginał (przy nim nie śledzi oczekujących Flipów). */
 static void set_novsync(int on)
@@ -1085,6 +1152,7 @@ int new_init(HMODULE original, BYTE *g)
     if (!g_contexts)
         orig_mmio(1);
     bus128_apply();
+    agpwc_apply();
     icd_publish();
     return 0;
 }

@@ -102,6 +102,12 @@ DWORD WINAPI DriverInit(DWORD context)
     measure_event(TRIDEV_T_DRIVERINIT, context, result, mode, (DWORD)patched);
     log_line("trid9910 proxy: DriverInit(%08lx) = %08lx, tryb %s, opakowane %d\r\n",
              context, result, (DWORD)mode_names[mode], (DWORD)patched);
+    if (mode == TRIDEV_MODE_NEW) {
+        DWORD v = 0;
+        long s = new_agpwc_state(&v);
+        if (s)
+            log_line("trid9910 proxy: agpwc %ld, MTRR1 base %08lx\r\n", (DWORD)s, v, 0, 0);
+    }
     return result;
 }
 

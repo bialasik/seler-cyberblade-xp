@@ -119,6 +119,10 @@ static const struct opt k_opt[] = {
     { F_HAL, "new", "e1", 1, 0, 0, L"Windowed D3D (E1)",
       L"Experiment: windowed D3D without flushing the pipeline. Faster in a window; "
       L"switching to DOS not tested. Needs a Windows restart. (e1)" },
+    { F_HAL, "new", "agpwc", 1, 0, 0, L"AGP textures WC",
+      L"Write-combining for AGP texture memory (CPU MTRR1 to WC via TRIDMSR.VXD): loading "
+      L"textures into AGP about 65 -> 540 MB/s. Helps only games that keep textures in AGP. "
+      L"Experimental. Windows restart. (agpwc)" },
     /* Wartość tekstowa w podkluczu tConfig klucza sterownika; czyta ją oryginalny .drv. */
     { F_REG, NULL, "PCIRetryOff", 1, 0, 0, L"PCI retry off",
       L"The card no longer makes the chipset retry CPU writes: writes to video memory 116 -> "
@@ -334,7 +338,8 @@ static LPCDLGTEMPLATE build_template(void)
     titem(BS_GROUPBOX, 132, 4, 114, 115, 0xFFFF, 0x80, L"DirectDraw / Direct3D");
     for (i = 0; i < NOPT; i++) {
         int gl = k_opt[i].file == F_GL, row = gl ? ngl++ : nhal++;
-        titem(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138, (short)(16 + row * 11),
+        titem(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138,
+              (short)(16 + row * (gl ? 11 : 10)),             /* DD/D3D: 10 pól w ramce 115 */
               gl ? 112 : 104, 10, (WORD)(ID_OPT0 + i), 0x80, k_opt[i].label);   /* F_REG: z HAL */
     }
     titem(BS_GROUPBOX, 132, 123, 114, 62, 0xFFFF, 0x80, L"Description");

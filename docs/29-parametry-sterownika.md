@@ -78,9 +78,10 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 | `[new] blt`, `lock`, `flip`, `status`, `queue` | 1 | Grupy podmian N1 (Blt, Lock, Flip, statusy, kolejka zapisów 0x2F00) | bez zmian |
 | `[new] novsync` | 0 (na Tecrze 1) | Każdy Flip bez czekania na odświeżenie (dodaje `DDFLIP_NOVSYNC`, także dla Flipa oryginału przy D3D); wymaga `flip=1` | możliwe rozdarcie obrazu (tearing) |
 | `[new] forcevsync` | 0 | Diagnoza: zdejmuje `DDFLIP_NOVSYNC` z każdego Flipa (`novsync` ma pierwszeństwo). Przy D3D oryginał i tak nie czeka na odświeżenie, więc tempo Flipów się nie zmienia (GTA3, 19.12.2026) | jak z vsync tam, gdzie Flip robi nasz kod |
+| `[new] bus128` | 0 | Diagnoza (docs/33): po każdym `DriverInit` i przy `Flip` ustawia flagę 128-bit w G+0x5E, 0x2126 bit 1 i resetuje jednostkę AGP (CR3A bit 2). Czytane przy każdym `DriverInit`, działa bez restartu Windows. Bez zysku w D3DBENCH (20.12.2026) | bez zmian |
+| `[new] agpwc` | 0 | Eksperyment (docs/33, D7): przy każdym `DriverInit` HAL ładuje `TRIDMSR.VXD` z `C:\WINDOWS\SYSTEM` i zmienia typ MTRR1 (F0000000–F1FFFFFF, sterta tekstur AGP DirectDraw) z UC na WC, tylko przy dokładnie takim układzie rejestru jak na Tecrze. Wyłączenie: `agpwc=0` i restart Windows (BIOS ustawia UC). Wczytywanie tekstur do AGP 65 → 543 MB/s, D3DBENCH `upload` 24,1 → 10,0 ms; FPS w stałej scenie bez zmian. Stan w `C:\TRIDHAL.LOG` (`agpwc N`). Sprawdzone na Tecrze 20.12.2026 (`agpwc 1`, `upload` 24,1 → 9,7 ms). Niesprawdzone: dłuższa praca i to, czy coś używa F0000000–F0BFFFFF | bez zmian w próbie |
 | `[new] e1` | 0 | D3D w oknie bez opróżniania potoku (eksperyment E1) | bez zmian w testach; niesprawdzone przełączanie na DOS |
 
-| `[new] bus128` | 0 | Diagnoza (docs/33): po każdym `DriverInit` i przy `Flip` ustawia flagę 128-bit w G+0x5E, 0x2126 bit 1 i resetuje jednostkę AGP (CR3A bit 2). Czytane przy każdym `DriverInit`, działa bez restartu Windows. Bez zysku w D3DBENCH (20.12.2026) | bez zmian |
 ## 5. Domyślna konfiguracja w skrócie
 
 Włączone i zmieniające obraz: `guard=1`, `bgdefer=1`, `alphaclip=2`, `lodfix=1` (w stronę
@@ -98,8 +99,8 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
 
 - Pola wyboru: 14 opcji OpenGL z `TRIDGL.INI` [gl] (`guard`, `bgdefer`, `alphaclip=2`, `lodfix`,
   `dither`, `tex32`, `sqclip`, `alphazero`, `earlyclear`, `texstage`, `lazyfinish`, `flip`,
-  `sgis`, `log`) i 8 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
-  `status`, `queue`, `e1`). Pole „Description” pokazuje opis zaznaczonej opcji.
+  `sgis`, `log`) i 9 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
+  `status`, `queue`, `e1`, `agpwc`). Pole „Description” pokazuje opis zaznaczonej opcji.
 - Pole „PCI retry off” (20.12.2026) w grupie DirectDraw/Direct3D: wartość tekstowa
   `PCIRetryOff` = „1” w podkluczu `tConfig` klucza sterownika (`Display\NNNN`, w którym
   `DEFAULT\drv` = `trid9910.drv`; na Tecrze `0001`); puste pole usuwa wpis. Czyta ją oryginalny

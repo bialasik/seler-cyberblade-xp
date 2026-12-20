@@ -32,6 +32,10 @@ void new_yield_icd(void);
 /* 1: oryginał to analizowana wersja 6.50.6046 (adresy jego danych są znane). */
 int new_original_known(HMODULE original);
 
+/* Stan opcji agpwc po ostatnim DriverInit (docs/33, D7): 0 wyłączona, 1 MTRR1 przełączony na WC,
+ * 2 MTRR1 już WC, 3 przywrócony UC; -1 TRIDMSR.VXD się nie załadował (val = błąd), -2 odczyt
+ * nieudany, -3 inny układ MTRR1 (val = base lo), -4 zapis odrzucony. val: base lo MTRR1. */
+long new_agpwc_state(DWORD *val);
 /* Włączone grupy podmian (NEW_*), do pamięci współdzielonej. */
 DWORD new_groups(void);
 

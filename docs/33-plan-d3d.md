@@ -474,6 +474,13 @@ który może go zamknąć.
   dokładnie obecny układ. Ryzyko: nie wiadomo, czy coś w F0000000–F0BFFFFF (12 MB poniżej sterty)
   wymaga UC. To nie jest zmiana taktowania ani timingów. ICD trzyma tekstury w pamięci karty
   (docs/09), więc OpenGL tego nie dotyczy.
+- **Opcja `[new] agpwc`** (20.12.2026, domyślnie 0, docs/29): HAL przy każdym `DriverInit` w trybie
+  `new` ładuje `TRIDMSR.VXD` z `C:\WINDOWS\SYSTEM`, czyta MTRR1 i zmienia typ na WC tylko przy bazie
+  F0000000, masce FE000800 i typie UC albo WC; inny układ zostawia bez zmian. Wynik w
+  `C:\TRIDHAL.LOG`. Pole „AGP textures WC” na zakładce „3D Driver”. Wyłączenie: `agpwc=0` i restart
+  Windows. Sprawdzone na Tecrze 20.12.2026: po restarcie pierwszy `DriverInit` (z MTRRRD) dał
+  `agpwc 1, MTRR1 base f0000001`, MTRRRD pokazuje MTRR1 WC, D3DBENCH `a` `upload` 24,1 → 9,7 ms,
+  pozostałe 19 scen w granicach 3 % (`filltex` 20,8 → 20,1 ms); logi w `work/results/agptex/`.
 
 ### D8. CPU w `DrawPrimitives2` i badania (P3)
 
