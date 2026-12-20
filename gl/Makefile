@@ -81,7 +81,20 @@ $(B)/%.o: %.c $(PATCHED)
 
 $(OWN_O): tgl.h
 $(B)/coverage.o $(B)/hwtri.o: overdraw.h
-$(B)/hwtri.o: front.h zbound.h
+$(B)/hwtri.o $(B)/hwtex.o: alphaband.h zbound.h
+$(B)/hwtri.o: front.h zbound.h zband.h tricmd.h
+# Prywatna diagnostyka Quake III, osobne katalogi wynikowe (docs/35).
+ifneq ($(filter probe scan,$(WORLD)),)
+ifeq ($(B),build)
+$(error WORLD wymaga osobnego katalogu B)
+endif
+$(OWN_O): CFLAGS += -include ../tools/tecra/q3/worldprobe.h
+$(OWN_O): ../tools/tecra/q3/worldprobe.h
+$(B)/hwtri.o: ../tools/tecra/q3/worldprobe.inc
+ifeq ($(WORLD),scan)
+$(B)/hwtri.o: CFLAGS += -DTGL_WORLD_SCAN
+endif
+endif
 $(B)/hw.o: ../hal/tridicd.h ../hal/w16lock.h
 $(B)/swctx.o $(B)/surf.o $(B)/hwtri.o $(B)/hwtex.o: surf.h
 $(B)/swctx.o $(B)/hwtri.o: hwtri.h

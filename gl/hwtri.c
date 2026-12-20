@@ -48,9 +48,12 @@
 #include "hwtri.h"
 #include "overdraw.h"
 #include "front.h"
+#include "tricmd.h"
 #include "cpuprof.h"
 #define ZB_MARGIN (tgl_cfg.zmargin)
 #include "zbound.h"
+#include "zband.h"
+#include "alphaband.h"
 
 #define REG(r)      (0x7F88000Fu | (((DWORD)(r) - 0x2000u) / 4u) << 4)
 #define FMT_BASE    0xFFC30000u             /* słowo formatu: 0xFF80_0000 + stałe bity 22, 17, 16 */
@@ -145,6 +148,14 @@ static const WORD st_reg[NSTATE] = {
 #define F_BUFMASK   (F_OFF | F_HW | F_BUF)
 
 struct hwtri {
+#ifdef TGL_WORLD_PROBE
+    DWORD world_mode, world_states, world_mod, world_mip[2];
+#ifdef TGL_WORLD_SCAN
+    int world_class;
+    double world_area[5];
+    DWORD world_tri[5];
+#endif
+#endif
     GLcontext *ctx;
     DWORD opaque;                   /* 1: trójkąt bez mieszania, z pełną maską koloru */
     GLuint reasons;
@@ -156,6 +167,7 @@ struct hwtri {
     DWORD sent[NSTATE];             /* wartości w bieżącej liście */
     DWORD fmt, sent_fmt;
     DWORD cmd;                      /* słowo komendy trójkąta */
+    struct tri_run run;
     int units;                      /* 0, 1 albo 2 jednostki tekstur */
     int vw;                         /* słów na wierzchołek */
     struct gl_texture_object *tobj[2];
@@ -193,6 +205,8 @@ struct hwtri {
     int asc_on;                     /* alphaclip=2: w regs nożyczki zawężone dla jednego trójkąta */
     DWORD asc_80, asc_84;           /* nożyczki stanu (do przywrócenia) */
     DWORD asc_tris, asc_dropped;
+    DWORD ab_test, ab_hit, ab_parts;
+    double ab_cut;
     double asc_saved;               /* pole obrysu trójkąta poza zawężonymi nożyczkami */
     int zcand;                      /* zskip: test LESS/LEQUAL bez zapisu, można go pominąć */
     int zskipping;                  /* zskip=2: w regs test Z zdjęty dla udowodnionego trójkąta */
@@ -240,6 +254,8 @@ static struct {
 } zs_cur, zs_all;
 static struct zs_sample { DWORD cand, proven, vertex, tiles, rows; } *zs_samples;
 static DWORD zs_count;
+
+static DWORD zq_test, zq_pass, zq_parts;
 
 static inline struct hwtri *H_(GLcontext *ctx)
 {
@@ -873,6 +889,10 @@ static DWORD color_mask(const GLubyte *m)
            | (m[2] ? 0x000000FFu : 0);
 }
 
+#ifdef TGL_WORLD_PROBE
+#include "../tools/tecra/q3/worldprobe.inc"
+#endif
+
 static void eval_regs(struct hwtri *h)
 {
     GLcontext *ctx = h->ctx;
@@ -957,6 +977,9 @@ static void eval_regs(struct hwtri *h)
         h->opt = 1;
     }
     h->regs[S2C00] = c00;
+#ifdef TGL_WORLD_PROBE
+    en = world_probe(h, en);
+#endif
     h->regs[S2C04] = en;
     h->regs[S2C2C] = 0x70000000u;
     h->regs[S2C30] = 0;
@@ -993,6 +1016,7 @@ static DWORD *emit_state(struct hwtri *h, DWORD *p)
 
     tgl_prof_mark();
 
+    h->run.next = NULL;             /* także gdy wracamy do tego samego adresu listy */
     for (i = 0; i < n; i++)
         if (full || h->sent[i] != h->regs[i]) {
             *p++ = REG(st_reg[i]);
@@ -1181,10 +1205,14 @@ static void zs_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const 
             GLfloat lx = MIN2(MIN2(v0[0], v1[0]), v2[0]), hx = MAX2(MAX2(v0[0], v1[0]), v2[0]);
             GLfloat ly = MIN2(MIN2(v0[1], v1[1]), v2[1]), hy = MAX2(MAX2(v0[1], v1[1]), v2[1]);
             zb_write_box(&zb, lx, ly, hx, hy, 0.0f, &r);
+        } else if (tgl_cfg.zskip >= 4) {
+            zb_band_write(&zb, v0, v1, v2, &r);
         } else
             zb_write_tri(&zb, v0, v1, v2, &r, 1);
         return;
     }
+    if (tgl_cfg.zskip >= 4)
+        return;                             /* dowód dopiero po zawężeniu nożyczek */
     if (!h->zcand) {
         zs_restore(h);
         return;
@@ -1220,6 +1248,8 @@ static void zs_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const 
 
 void hwtri_zskip_frame(void)
 {
+    if (tgl_cfg.zskip >= 4)
+        return;
     if (!zs_samples)
         zs_samples = calloc(FRAME_SAMPLES, sizeof *zs_samples);
     if (zs_samples && zs_count < FRAME_SAMPLES) {
@@ -1285,9 +1315,14 @@ void hwtri_zskip_check(GLcontext *ctx)
 void hwtri_zskip_log(void)
 {
     DWORD i;
-    if (tgl_cfg.zskip == 3)
+    if (tgl_cfg.zskip >= 4)
+        tgl_log("zband: candidates=%lu hit=%lu parts=%lu",
+                zq_test, zq_pass, zq_parts);
+    if (tgl_cfg.zskip == 3 || tgl_cfg.zskip == 5)
         tgl_log("zskip: sprawdzeń %lu, kafelków %lu, granic za wysokich %lu", zc_checks, zc_tiles,
                 zc_bad);
+    if (tgl_cfg.zskip >= 4)
+        return;
     tgl_log("zskip=%d: kandydatów %lu (pole %lu tys. px), udowodnionych %lu (pole %lu tys. px,"
             " bez płaszczyzny %lu tys. px), przełączeń testu %lu, pole przechodzących kafelków"
             " %lu tys. px, całych wierszy %lu tys. px", tgl_cfg.zskip,
@@ -2243,11 +2278,99 @@ static int sq_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const G
 
 static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2);
 
+/* Sortowanie i odroczone tło składają własne grupy w RAM. Kontynuacje
+ * stosujemy tylko w zwykłej liście, bez przechodzenia między VB. */
+static inline DWORD *tri_data(struct hwtri *h, DWORD *p, DWORD cmd,
+                              const GLfloat *v, unsigned words)
+{
+    if (tgl_cfg.cmdreuse && !h->front)
+        return tri_begin(&h->run, p, tgl_list.serial, cmd, ((const DWORD *)v)[0], words);
+    *p++ = cmd;
+    return p;
+}
+
 static void hw_tri(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
 {
     CPX_BEGIN(t0);
     hw_tri_in(ctx, e0, e1, e2);
     CPX_END(t0, CPX_TRI);
+}
+
+/* Tylko duże efekty bez zapisu Z. Nie rozcinamy geometrii ani nie zmieniamy
+ * kolejności warstw. Pasy rozdzielają oryginalne nożyczki wzdłuż osi Y. */
+static int zs_emit_bands(struct hwtri *h, const GLfloat *a, const GLfloat *b, const GLfloat *c)
+{
+    struct zb_band band[ZB_SIDE];
+    struct zb_rect s = zs_rect(h);
+    DWORD en = h->regs[S2C04], sy = h->regs[S2C80];
+    int i, n, top = s.t, vw = h->vw;
+    if (h->zfmt != 0 || !h->zcand || !(en & EN_BLEND) || h->front || h->sqclip ||
+        h->ctx->Light.ShadeModel == GL_FLAT || zb.zrb != h->zrb ||
+        zb.gen != tgl_surf_lost_gen || h->W != zb.w || h->H != zb.h)
+        return 0;
+    zq_test++;
+    n = zb_bands(&zb, a, b, c, s, h->ctx->Depth.Func == GL_LESS, band);
+    if (!n) return 0;
+    zq_pass++;
+    zq_parts += n;
+    h->sv_p = NULL;
+    for (i = 0; i < n; i++) {
+        DWORD *p;
+        h->regs[S2C80] = 0x8000u | (DWORD)band[i].end | (DWORD)top << 16;
+        h->regs[S2C04] = band[i].skip ? en & ~EN_ZTEST : en;
+        h->dirty = 1;
+        p = reserve(h, 1 + 3*vw);
+        p[0] = h->cmd;
+        put_vertex(p + 1, a, vw);
+        put_vertex(p + 1 + vw, b, vw);
+        put_vertex(p + 1 + 2*vw, c, vw);
+        tri_commit(h, p + 1 + 3*vw);
+        top = band[i].end;
+    }
+    h->regs[S2C80] = sy;
+    h->regs[S2C04] = en;
+    h->dirty = 1;
+    h->tris++;
+    return 1;
+}
+
+/* alphaclip=3: po asc_tri. Zostawiamy oryginalny stan Z i kolejność
+ * warstw. Bez dowodu pustego pasa obowiązuje wariant 2. */
+static int ab_emit(struct hwtri *h, const GLfloat *a, const GLfloat *b,
+                   const GLfloat *c, float cc)
+{
+    struct zb_rect boxes[AB_MAX];
+    DWORD sx = h->regs[S2C84], sy = h->regs[S2C80];
+    unsigned cut;
+    int i, n, vw = h->vw;
+    if (h->alpha->side != 64 || (h->alpha_mip && !alpha_base(a, b, c, cc, 64)) || h->front || tgl_cfg.zskip ||
+        a[3] != b[3] || a[3] != c[3] || h->unfilled)
+        return 0;
+    h->ab_test++;
+    n = ab_bands(hwtex_ab_mask(h->tobj[0]), a, b, c, cc, zs_rect(h), boxes, &cut);
+    if (n < 0) return 0;
+    h->ab_hit++;
+    h->ab_parts += n;
+    h->ab_cut += cut;
+    h->sv_p = NULL;
+    h->run.next = NULL;
+    for (i = 0; i < n; i++) {
+        DWORD *p;
+        h->regs[S2C80] = 0x8000u | (DWORD)boxes[i].t << 16 | boxes[i].b;
+        h->regs[S2C84] = 0x20000000u | (DWORD)boxes[i].l << 16 | boxes[i].r;
+        h->dirty = 1;
+        p = reserve(h, 1 + 3*vw);
+        p[0] = h->cmd;
+        put_vertex(p + 1, a, vw);
+        put_vertex(p + 1 + vw, b, vw);
+        put_vertex(p + 1 + 2*vw, c, vw);
+        tri_commit(h, p + 1 + 3*vw);
+    }
+    h->regs[S2C84] = sx;
+    h->regs[S2C80] = sy;
+    h->dirty = 1;
+    h->tris += n;
+    return 1;
 }
 
 static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
@@ -2273,6 +2396,10 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         unfilled(h, e, 3, cc);
         return;
     }
+#ifdef TGL_WORLD_SCAN
+    if (h->world_class)
+        world_scan(h, v0, v1, v2, FABSF(cc) * 0.5f);
+#endif
     if (tgl_cfg.zskip && h->zrb)
         zs_tri(h, v0, v1, v2, cc);
     if (tgl_cfg.coverage) {
@@ -2320,13 +2447,18 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
     if ((bgq.open || bgq.used) && bg_tri(h, e0, e1, e2, v0, v1, v2, cc))
         return;
     if (h->alpha && !h->spec && FABSF(cc) >= 8192) {
-        if (tgl_cfg.alphaclip == 2) {
+        if (tgl_cfg.alphaclip == 2 || tgl_cfg.alphaclip == 3) {
             if (asc_tri(h, v0, v1, v2, cc) < 0)
+                return;
+            if (tgl_cfg.alphaclip == 3 && FABSF(cc) >= 65536 && ab_emit(h, v0, v1, v2, cc))
                 return;
         } else if (sq_tri(h, v0, v1, v2, h->alpha, cc))
             return;
     }
     if (h->sqclip && sq_tri(h, v0, v1, v2, NULL, cc))
+        return;
+    if (tgl_cfg.zskip >= 4 && h->zcand && FABSF(cc) >= 32768 &&
+        zs_emit_bands(h, v0, v1, v2))
         return;
     vw = h->vw;
     p = h->front ? front_reserve(h, v0, v1, v2) : reserve(h, 1 + 3 * vw);
@@ -2345,9 +2477,10 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
             h->sv[0] = h->sv[1]; h->sv[1] = e1;
         }
         if (code) {
-            p[0] = (h->cmd & ~CMD_SLOTS) | code;
-            put_vertex(p + 1, vert(ctx, nv), vw);
-            h->sv_p = p + 1 + vw;
+            const GLfloat *v = vert(ctx, nv);
+            p = tri_data(h, p, (h->cmd & ~CMD_SLOTS) | code, v, vw);
+            put_vertex(p, v, vw);
+            h->sv_p = p + vw;
             tri_commit(h, h->sv_p);
             h->tris++;
             if (h->opaque)
@@ -2356,14 +2489,14 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
             return;
         }
     }
-    p[0] = h->cmd;
-    put_vertex(p + 1, v0, vw);
-    put_vertex(p + 1 + vw, v1, vw);
-    put_vertex(p + 1 + 2 * vw, v2, vw);
+    p = tri_data(h, p, h->cmd, v0, 3 * vw);
+    put_vertex(p, v0, vw);
+    put_vertex(p + vw, v1, vw);
+    put_vertex(p + 2 * vw, v2, vw);
     /* Lista leży w pamięci AGP z łączeniem zapisów: odczyt z niej kosztuje ok. 0,25 µs na
      * słowo, więc poprawki liczymy z wierzchołków źródłowych. */
     if (ctx->Light.ShadeModel == GL_FLAT)
-        p[5] = p[5 + vw] = ((const DWORD *)v2)[4];
+        p[4] = p[4 + vw] = ((const DWORD *)v2)[4];
     if (ctx->Polygon.OffsetFill) {
         const GLfloat *vs[3] = { v0, v1, v2 };
         GLfloat off = ctx->Polygon.OffsetUnits * h->mrd, z;
@@ -2376,10 +2509,10 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         for (i = 0; i < 3; i++) {
             z = vs[i][2] + off;
             z = z < 0 ? 0 : z > 1 ? 1 : z;
-            p[3 + vw * i] = *(const DWORD *)&z;
+            p[2 + vw * i] = *(const DWORD *)&z;
         }
     }
-    tri_commit(h, p + 1 + 3 * vw);
+    tri_commit(h, p + 3 * vw);
     h->tris++;
             if (h->opaque)
                 tgl_frame_oparea += FABSF(cc) * 0.5f;
@@ -2387,7 +2520,7 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
      * do ponownego użycia. */
     if (tgl_cfg.vreuse && ctx->Light.ShadeModel != GL_FLAT && !ctx->Polygon.OffsetFill) {
         h->sv[0] = e0; h->sv[1] = e1; h->sv[2] = e2;
-        h->sv_p = p + 1 + 3 * vw;
+        h->sv_p = p + 3 * vw;
         h->sv_serial = tgl_list.serial;
     } else {
         h->sv_p = NULL;
@@ -2464,6 +2597,10 @@ static void hw_install_attrs(struct hwtri *h)
     if (h->units == 2) {
         fmt |= FMT_TEX1;
         h->cmd |= CMD_TEX1;
+#ifdef TGL_WORLD_PROBE
+        if (!(en & EN_TEX1))
+            h->cmd &= ~CMD_TEX1;
+#endif
         h->vw += 2;
     }
     if (fmt != h->fmt)
@@ -2480,6 +2617,7 @@ static void hw_start(GLcontext *ctx)
     VB->AttribPtr[VERT_ATTRIB_POS] = VB->NdcPtr;
     hw_install_attrs(h);
     h->sv_p = NULL;                         /* nowy VB: indeksy znaczą co innego */
+    h->run.next = NULL;
     h->bsv_p = NULL;
     h->sv_limit = VB->Count;
     h->front_first = h->front = tgl_cfg.frontsort && front_ok(h, VB);
@@ -2632,6 +2770,9 @@ struct hwtri *hwtri_create(GLcontext *ctx)
     if (!h)
         return NULL;
     h->ctx = ctx;
+#ifdef TGL_WORLD_PROBE
+    h->world_mode = GetPrivateProfileIntA("gl", "worldprobe", 0, TGL_INI);
+#endif
     h->fbcur = -1;
     _swrast_GetDeviceDriverReference(ctx)->SpanRenderStart = span_start;
     return h;
@@ -2708,6 +2849,9 @@ void hwtri_destroy(struct hwtri *h)
 {
     if (!h)
         return;
+    if (tgl_cfg.zskip >= 4) {
+        zb_forget(&zb);
+    }
     tgl_list_take();
     if (bgq.owner == h) {
         hwtri_bg_flush(1);
@@ -2723,15 +2867,28 @@ void hwtri_destroy(struct hwtri *h)
     }
     if (tgl_list.owner == h)
         tgl_list.owner = NULL;
+#ifdef TGL_WORLD_PROBE
+#ifdef TGL_WORLD_SCAN
+    world_report(h);
+#endif
+    tgl_log("worldprobe=%lu states=%lu mod=%lu mip0=%lu mip1=%lu",
+            h->world_mode, h->world_states, h->world_mod, h->world_mip[0], h->world_mip[1]);
+#endif
+    if (tgl_cfg.cmdreuse)
+        tgl_log("hwtri: cmdreuse=1 full=%lu single=%lu saved_dw=%lu",
+                h->run.full, h->run.single, h->run.full + h->run.single);
     tgl_log("hwtri: trójkątów %lu, odrzuconych %lu, linii i punktów przez swrast %lu, przełączeń %lu,"
             " Clear przez układ %lu, przez swrast %lu, bloków tekstur %lu, z jednym nowym"
             " wierzchołkiem %lu", h->tris, h->culled,
             h->swprims, h->switches, h->clears, h->swclears, h->texblocks, h->reused);
     tgl_log("hwtri: linii %lu, punktów %lu (czworokąty w liście), Clear czworokątem %lu",
             h->lines, h->points, h->qclears);
-    if (tgl_cfg.alphaclip == 2)
-        tgl_log("hwtri: alphaclip=2: zawężonych nożyczek %lu, pominiętych %lu, pole poza nożyczkami"
-                " %lu tys. px", h->asc_tris, h->asc_dropped, (DWORD)(h->asc_saved / 1000));
+    if (tgl_cfg.alphaclip == 3)
+        tgl_log("alphaband: test=%lu hit=%lu parts=%lu cut_kpx=%lu",
+                h->ab_test, h->ab_hit, h->ab_parts, (DWORD)(h->ab_cut / 1000));
+    if (tgl_cfg.alphaclip == 2 || tgl_cfg.alphaclip == 3)
+        tgl_log("hwtri: alphaclip=%d: zawężonych nożyczek %lu, pominiętych %lu, pole poza nożyczkami"
+                " %lu tys. px", tgl_cfg.alphaclip, h->asc_tris, h->asc_dropped, (DWORD)(h->asc_saved / 1000));
     else if (tgl_cfg.alphaclip)
         tgl_log("hwtri: alphaclip: obciętych %lu, pominiętych %lu, dodatkowych %lu",
                 h->alpha_clipped, h->alpha_dropped, h->alpha_extra);

@@ -41,7 +41,19 @@ Python 3, GNU make. The scripts need bash (Linux, macOS, WSL on Windows).
   [16 bpp performance and Quake 3 profiling](docs/09-wydajnosc-opengl-16bpp.md).
 - Tab: `cd cfg && make` → `cfg/build/tridcfg.dll`.
 
-## Installing on Windows 98
+## Release packages
+
+Download the driver ZIP and its SHA-256 checksum from [Releases](https://github.com/bialasik/seler-cyberblade-xp/releases).
+Extract the ZIP, put Toshiba's `T820VID8.EXE` beside `SETUP.EXE` if the original driver is
+missing, and follow `README.TXT`. Keep the extracted folder until installation finishes.
+
+Pushing a version tag such as `v1.2.3` triggers GitHub Actions. It builds the HAL, ICD,
+settings tab and installer from that tag, checks the Win98 binaries, then publishes
+the ZIP and checksum. Tags such as `v1.2.3-rc.1` create prereleases.
+For a local package, build the three DLLs as above, run `make -C setup`, then
+`bash scripts/package.sh v1.2.3`. Output goes to `dist/`.
+
+## Manual installation on Windows 98
 
 1. In `C:\WINDOWS\SYSTEM`, rename the original `TRID9910.DLL` to `TRI9910O.DLL` and copy
    `TRID9910.DLL`, `TRIDGL.DLL` and `TRIDCFG.DLL` from this project there.

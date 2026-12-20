@@ -10,8 +10,11 @@
 
 #include <windows.h>
 
-#define TGL_INI "C:\\TRIDTEST\\TRIDGL.INI"
-#define TGL_LOG "C:\\TRIDTEST\\TRIDGL.LOG"
+#ifndef TGL_DIR
+#define TGL_DIR "C:\\TRIDTEST"
+#endif
+#define TGL_INI TGL_DIR "\\TRIDGL.INI"
+#define TGL_LOG TGL_DIR "\\TRIDGL.LOG"
 
 /* Opis formatu pikseli widziany przez opengl32 i przez nasz kontekst. */
 struct tgl_pf {
@@ -45,9 +48,10 @@ struct tgl_cfg {
     int lclear;     /* 1 = Clear silnikiem 2D w liście ICD (G5), 0 = przez Blt HAL-a */
     int lpresent;   /* 1 = SwapBuffers w oknie: kopia na ekran w liście ICD (G5), 0 = Blt HAL-a */
     int vreuse;     /* 1 = trójkąt dzielący krawędź z poprzednim wysyła jeden nowy wierzchołek (G5) */
+    int cmdreuse;   /* 1 = kontynuacja identycznej komendy w obrębie listy */
     int alphazero;  /* pomijanie całkowicie przezroczystych fragmentów przy mieszaniu */
     int alphaclip;  /* 1 = obcinanie dużych sprite’ów do otoczki niezerowej alfy, 2 = obrys jako
-                     * nożyczki układu bez nowych wierzchołków (domyślnie, W2.1) */
+                     * nożyczki układu bez nowych wierzchołków (domyślnie, W2.1), 3 = pasy alfy */
     int alphacut;   /* z alphazero: pomijanie też fragmentów z alfa <= alphacut/255 (zmienia
                      * obraz, domyślnie 0) */
     int lazy;       /* lista rośnie, dopóki układ pracuje (G5) */
@@ -65,7 +69,7 @@ struct tgl_cfg {
     int delayus;    /* diagnostyka: aktywne czekanie przy każdym SwapBuffers (µs), do wyrównania
                      * szybkości przebiegów przy porównaniu obrazu */
     int zskip;      /* W2.3: 1 = liczniki dowodów przejścia testu Z (granice w RAM),
-                     * 2 = także test Z zdjęty dla udowodnionych trójkątów bez zapisu */
+                     * 2 = cały trójkąt, 4 = pasy Z16, 3 i 5 dodatkowo kontrola VRAM */
     int frontsort;  /* grupy nieprzezroczyste z dwiema teksturami bliższe najpierw */
     int guard;      /* W4.1: trójkąty wychodzące za boki viewportu bez obcinania (pas ochronny,
                      * domyślnie 1, 0 wyłącza) */

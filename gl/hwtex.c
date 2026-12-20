@@ -36,6 +36,7 @@
 #include "main/macros.h"
 #include "surf.h"
 #include "hwtex.h"
+#include "alphaband.h"
 
 struct ttex {
     struct gl_texture_object base;  /* musi być pierwsze */
@@ -57,6 +58,7 @@ struct ttex {
     DWORD black;                    /* bity poziomów (od first) z czarnym brzegiem (RGB = 0) */
     struct corners corners;
     struct alpha_bounds alpha, light;
+    struct ab_mask *ab;
     struct hwtex_info layout;
     DWORD pal_hash;                 /* skrót palety obiektu (UpdateTexturePalette), 0: nieznany */
     DWORD pal_key;                  /* skrót palety, z której jest zawartość karty (0: brak) */
@@ -540,6 +542,10 @@ static void tex_load(struct ttex *t, int i, const struct tdst *to)
         if (img->TexFormat == MESA_FORMAT_ARGB4444 && img->_BaseFormat == GL_RGBA
             && img->Width == img->Height && img->Width >= 8 && img->Width <= 256)
             alpha_scan(&t->alpha, img->Width, img->RowStride, (const GLushort *)src);
+        if (tgl_cfg.alphaclip == 3 && t->alpha.side == 64) {
+            if (!t->ab) t->ab = malloc(sizeof *t->ab);
+            if (t->ab) ab_scan(t->ab, (const GLushort *)src, img->RowStride);
+        }
     }
     if (i == 0 && tgl_cfg.coverage == 2) {
         t->corners.side = 0;
@@ -881,6 +887,11 @@ const struct alpha_bounds *hwtex_light_bounds(struct gl_texture_object *obj)
     return a->side && (obj->MinFilter == GL_LINEAR || obj->MinFilter == GL_NEAREST) ? a : NULL;
 }
 
+const struct ab_mask *hwtex_ab_mask(struct gl_texture_object *obj)
+{
+    return T_(obj)->ab;
+}
+
 const struct alpha_bounds *hwtex_alpha_bounds(struct gl_texture_object *obj)
 {
     const struct alpha_bounds *a = &T_(obj)->alpha;
@@ -1018,6 +1029,7 @@ static void tex_delete(GLcontext *ctx, struct gl_texture_object *obj)
     if (obj == mirror_tex)
         mirror_tex = NULL;
     tex_unload(T_(obj));
+    free(T_(obj)->ab);
     _mesa_delete_texture_object(ctx, obj);
 }
 

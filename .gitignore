@@ -13,3 +13,5 @@ cfg/build/
 tools/tecra/agent/build/
 tools/tecra/bench/build/
 .DS_Store
+setup/build/
+/dist/

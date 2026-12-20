@@ -26,6 +26,7 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
 int hwtex_black_edges(struct gl_texture_object *obj);
 
 const struct alpha_bounds *hwtex_light_bounds(struct gl_texture_object *obj);
+const struct ab_mask *hwtex_ab_mask(struct gl_texture_object *obj);
 const struct alpha_bounds *hwtex_alpha_bounds(struct gl_texture_object *obj);
 
 /* Obrys przezroczystych narożników dla coverage=2 lub NULL. */

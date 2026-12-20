@@ -495,6 +495,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.lclear = GetPrivateProfileIntA("gl", "lclear", 1, TGL_INI);
         tgl_cfg.lpresent = GetPrivateProfileIntA("gl", "lpresent", 1, TGL_INI);
         tgl_cfg.vreuse = GetPrivateProfileIntA("gl", "vreuse", 1, TGL_INI);
+        tgl_cfg.cmdreuse = GetPrivateProfileIntA("gl", "cmdreuse", 0, TGL_INI) == 1;
         tgl_cfg.frametimes = tgl_cfg.log && GetPrivateProfileIntA("gl", "frametimes", 0, TGL_INI);
         tgl_cfg.earlyclear = GetPrivateProfileIntA("gl", "earlyclear", 1, TGL_INI);
         tgl_cfg.nokick = GetPrivateProfileIntA("gl", "nokick", 0, TGL_INI);
@@ -519,6 +520,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.flipbufs = GetPrivateProfileIntA("gl", "flipbufs", 3, TGL_INI);
         tgl_cfg.zalways = GetPrivateProfileIntA("gl", "zalways", 0, TGL_INI);
         tgl_cfg.zskip = GetPrivateProfileIntA("gl", "zskip", 0, TGL_INI);
+        if (tgl_cfg.zskip < 0 || tgl_cfg.zskip > 5)
+            tgl_cfg.zskip = 0;
         tgl_cfg.grid = GetPrivateProfileIntA("gl", "grid", 0, TGL_INI);
         tgl_cfg.cpuprof = tgl_cfg.log ? GetPrivateProfileIntA("gl", "cpuprof", 0, TGL_INI) : 0;
         tgl_cfg.delayus = GetPrivateProfileIntA("gl", "delayus", 0, TGL_INI);
@@ -537,6 +540,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             }
         }
         tgl_cfg.zmargin = GetPrivateProfileIntA("gl", "zmargin", 8, TGL_INI);
+        if (tgl_cfg.zskip >= 4 && (tgl_cfg.zmargin < 8 || tgl_cfg.zmargin > 65535))
+            tgl_cfg.zmargin = 8;
         if (!GetModuleFileNameA(NULL, exe, sizeof(exe)))
             exe[0] = 0;
         tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d vram=%d"

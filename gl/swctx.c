@@ -874,7 +874,7 @@ static int swap(HDC hdc)
         _mesa_notifySwapBuffers(ctx);   /* opróżnia wierzchołki, swrast i listę układu */
         internal_flush--;
         _swrast_flush(ctx);
-        if (tgl_cfg.zskip == 3)
+        if (tgl_cfg.zskip == 3 || tgl_cfg.zskip == 5)
             hwtri_zskip_check(ctx);
         if (tgl_cfg.grid && f->fb->Attachment[BUFFER_BACK_LEFT].Renderbuffer) {
             tgl_list_sync();
