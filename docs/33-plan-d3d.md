@@ -232,6 +232,7 @@ poprawnie albo nie ma wpływu na wydajność:
 | MISCC 0x72 | 0x0000 | bez ograniczania przepustowości pamięci (power throttle wyłączony) |
 | PCI retry karty (CR55 bity 6–7, CR62 bit 6) | włączone (CR55 0x9F, CR62 0x40) | **próba z wyłączonym (`WCTEST r`, 20.12.2026): zapis procesora do pamięci karty 116 → 191–198 MB/s (+65%), dane bez błędów, odczyt bez zmian (pewne).** To samo robi oryginalny `.drv` przy wartości `PCIRetryOff` = „1” w `tConfig` (G+0x62 bit 19, domyślnie 0; przy ustawianiu trybu CR55 &= 0x3F, przy powrocie z DOS-a CR62 &= 0xBF) |
 | zapis procesora do pamięci list AGP | 588 MB/s (docs/09) | write-combining działa |
+| okno prefetchable mostka AGP (PMBASE/PMLIMIT 0x24) | wyłączone (FFF0 / 0000); BAR0 karty FC000000 zgłoszony jako non-prefetchable | próba (`WCTEST w`, 20.12.2026, przy wyłączonym PCI retry): framebuffer FC000000–FDFFFFFF w oknie prefetchable, reszta F7F00000–FBFFFFFF w zwykłym; zapis 190–198 MB/s i odczyt 5–6 MB/s jak przed, dane bez błędów (pewne). 82815 nie łączy w tym oknie paczek 32 B w dłuższe serie; ok. 195 MB/s to granica paczek 32 B przy 266 MB/s zapisu PCI na AGP |
 | odczyt procesora z pamięci karty | 5 MB/s słowami 4 B, 6 MB/s MMX 8 B | ok. 800 ns na odczyt; sterownik i ICD i tak ich unikają |
 | odpytywanie stanu listy co 0, 1, 5, 20, 100 µs | 23,3 ns na słowo za każdym razem | odczyty MMIO procesora nie zabierają karcie magistrali (pewne); AMTT i LPTT nie mają tu czego poprawiać |
 

@@ -7,7 +7,8 @@
  *   = {CLSID}, HKCR\CLSID\{CLSID}\InProcServer32 = TRIDCFG.DLL, ThreadingModel = Apartment
  * (cfg/tridcfg.reg). Pola wyboru odpowiadają przełącznikom z docs/29-parametry-sterownika.md:
  * OpenGL w C:\TRIDTEST\TRIDGL.INI [gl] (ICD czyta przy starcie programu), DirectDraw/Direct3D
- * w C:\TRIDTEST\HAL.INI (HAL czyta przy DriverInit, czyli po restarcie Windows). Wartość równa
+ * w C:\TRIDTEST\HAL.INI (HAL czyta przy DriverInit, czyli po restarcie Windows), PCIRetryOff
+ * w tConfig klucza sterownika (czyta go oryginalny .drv przy starcie Windows). Wartość równa
  * domyślnej jest usuwana z INI, żeby plik zawierał tylko odstępstwa.
  *
  * Bez CRT (jak HAL), szablon okna budowany w pamięci; napisy jako UTF-16 w źródle, do funkcji
@@ -44,10 +45,10 @@ static int guid_eq(const GUID *a, const GUID *b)
 
 /* ------------------------------------------------------------- ustawienia */
 
-enum { F_GL, F_HAL };
+enum { F_GL, F_HAL, F_REG };
 
 struct opt {
-    int file;                           /* F_GL: TRIDGL.INI [gl], F_HAL: HAL.INI */
+    int file;                           /* F_GL: TRIDGL.INI [gl], F_HAL: HAL.INI, F_REG: tConfig */
     const char *sec, *key;
     int on, off, def;                   /* wartości INI dla zaznaczonego i pustego pola; domyślna */
     const WCHAR *label, *help;
@@ -118,6 +119,11 @@ static const struct opt k_opt[] = {
     { F_HAL, "new", "e1", 1, 0, 0, L"Windowed D3D (E1)",
       L"Experiment: windowed D3D without flushing the pipeline. Faster in a window; "
       L"switching to DOS not tested. Needs a Windows restart. (e1)" },
+    /* Wartość tekstowa w podkluczu tConfig klucza sterownika; czyta ją oryginalny .drv. */
+    { F_REG, NULL, "PCIRetryOff", 1, 0, 0, L"PCI retry off",
+      L"The card no longer makes the chipset retry CPU writes: writes to video memory 116 -> "
+      L"about 195 MB/s (desktop, texture loading, video). Original Trident option, off by "
+      L"default. Windows restart. (PCIRetryOff)" },
 };
 #define NOPT (int)(sizeof k_opt / sizeof k_opt[0])
 
@@ -125,8 +131,64 @@ static const struct opt k_opt[] = {
 #define ID_HELP     300
 #define ID_DEFAULTS 301
 
+/* Podklucz tConfig klucza sterownika (Display\NNNN, w którym DEFAULT\drv = trid9910.drv). */
+static int drv_key(char *path)
+{
+    int i;
+    for (i = 0; i < 16; i++) {
+        char k[96], drv[32];
+        DWORD sz = sizeof drv, type = 0;
+        HKEY h;
+        int ok;
+        wsprintfA(k, "System\\CurrentControlSet\\Services\\Class\\Display\\%04d\\DEFAULT", i);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, k, 0, KEY_READ, &h) != ERROR_SUCCESS)
+            continue;
+        ok = RegQueryValueExA(h, "drv", NULL, &type, (BYTE *)drv, &sz) == ERROR_SUCCESS
+             && type == REG_SZ && lstrcmpiA(drv, "trid9910.drv") == 0;
+        RegCloseKey(h);
+        if (ok) {
+            wsprintfA(path, "System\\CurrentControlSet\\Services\\Class\\Display\\%04d\\tConfig", i);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Wartość "1" = zaznaczone; brak wpisu albo inna wartość = domyślne ustawienie .drv. */
+static int reg_read(const char *name)
+{
+    char path[96], v[8];
+    DWORD sz = sizeof v, type = 0;
+    HKEY h;
+    int on = 0;
+    if (!drv_key(path) || RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &h) != ERROR_SUCCESS)
+        return 0;
+    if (RegQueryValueExA(h, name, NULL, &type, (BYTE *)v, &sz) == ERROR_SUCCESS && type == REG_SZ)
+        on = lstrcmpA(v, "1") == 0;
+    RegCloseKey(h);
+    return on;
+}
+
+static int reg_write(const char *name, int on)
+{
+    char path[96];
+    HKEY h;
+    int old = reg_read(name);
+    if (old == on || !drv_key(path)
+        || RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_WRITE, &h) != ERROR_SUCCESS)
+        return 0;
+    if (on)
+        RegSetValueExA(h, name, 0, REG_SZ, (const BYTE *)"1", 2);
+    else
+        RegDeleteValueA(h, name);
+    RegCloseKey(h);
+    return 1;
+}
+
 static int opt_read(const struct opt *o)
 {
+    if (o->file == F_REG)
+        return reg_read(o->key);
     if (o->file == F_HAL && o->key[0] == 'm') {         /* [hal] mode */
         char m[16];
         GetPrivateProfileStringA("hal", "mode", "orig", m, sizeof m, HAL_INI);
@@ -143,6 +205,8 @@ static int opt_write(const struct opt *o, int checked)
     int v = checked ? o->on : o->off, old;
     char buf[16];
 
+    if (o->file == F_REG)
+        return reg_write(o->key, checked);
     if (o->file == F_HAL && o->key[0] == 'm') {
         old = opt_read(o);
         WritePrivateProfileStringA("hal", "mode", checked ? "new" : "orig", file);
@@ -170,9 +234,12 @@ static void set_text(HWND w, const WCHAR *s)
 static void load_page(HWND dlg, int defaults)
 {
     int i;
+    char path[96];
     for (i = 0; i < NOPT; i++) {
         int on = defaults ? (k_opt[i].def == k_opt[i].on) : opt_read(&k_opt[i]);
         CheckDlgButton(dlg, ID_OPT0 + i, on ? BST_CHECKED : BST_UNCHECKED);
+        if (k_opt[i].file == F_REG && !drv_key(path))
+            EnableWindow(GetDlgItem(dlg, ID_OPT0 + i), FALSE);
     }
 }
 
@@ -203,7 +270,7 @@ static INT_PTR CALLBACK page_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             int i, hal = 0;
             for (i = 0; i < NOPT; i++)
                 if (opt_write(&k_opt[i], IsDlgButtonChecked(dlg, ID_OPT0 + i) == BST_CHECKED)
-                    && k_opt[i].file == F_HAL)
+                    && k_opt[i].file != F_GL)
                     hal = 1;
             if (hal) {
                 char t[160], c[64];
@@ -264,18 +331,18 @@ static LPCDLGTEMPLATE build_template(void)
     tstr(L"MS Sans Serif");
 
     titem(BS_GROUPBOX, 6, 4, 122, 170, 0xFFFF, 0x80, L"OpenGL (tridgl.dll)");
-    titem(BS_GROUPBOX, 132, 4, 114, 104, 0xFFFF, 0x80, L"DirectDraw / Direct3D");
+    titem(BS_GROUPBOX, 132, 4, 114, 115, 0xFFFF, 0x80, L"DirectDraw / Direct3D");
     for (i = 0; i < NOPT; i++) {
         int gl = k_opt[i].file == F_GL, row = gl ? ngl++ : nhal++;
         titem(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138, (short)(16 + row * 11),
-              gl ? 112 : 104, 10, (WORD)(ID_OPT0 + i), 0x80, k_opt[i].label);
+              gl ? 112 : 104, 10, (WORD)(ID_OPT0 + i), 0x80, k_opt[i].label);   /* F_REG: z HAL */
     }
-    titem(BS_GROUPBOX, 132, 112, 114, 62, 0xFFFF, 0x80, L"Description");
-    titem(SS_LEFT, 138, 123, 104, 48, ID_HELP, 0x82, L"");
-    titem(SS_LEFT, 6, 180, 176, 40, 0xFFFF, 0x82,
-          L"Settings are stored in C:\\TRIDTEST\\TRIDGL.INI and HAL.INI. Defaults: as "
-          L"listed in docs/29 (new HAL on).");
-    titem(BS_PUSHBUTTON | WS_TABSTOP, 186, 180, 60, 14, ID_DEFAULTS, 0x80, L"&Defaults");
+    titem(BS_GROUPBOX, 132, 123, 114, 62, 0xFFFF, 0x80, L"Description");
+    titem(SS_LEFT, 138, 134, 104, 48, ID_HELP, 0x82, L"");
+    titem(SS_LEFT, 6, 190, 176, 32, 0xFFFF, 0x82,
+          L"Settings: C:\\TRIDTEST\\TRIDGL.INI, HAL.INI and the display driver key (PCI "
+          L"retry). Defaults: as listed in docs/29 (new HAL on).");
+    titem(BS_PUSHBUTTON | WS_TABSTOP, 186, 190, 60, 14, ID_DEFAULTS, 0x80, L"&Defaults");
     return (LPCDLGTEMPLATE)g_tpl;
 }
 

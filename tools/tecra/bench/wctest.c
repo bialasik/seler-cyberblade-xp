@@ -1,5 +1,5 @@
 /*
- * WCTEST.EXE [plik_wyników] [b|r]
+ * WCTEST.EXE [plik_wyników] [b|r|w]
  *
  * Czy zapis procesora do pamięci karty idzie z łączeniem zapisów (write-combining, MTRR typu
  * WC)? Diagnoza do docs/33. Bez odczytu MTRR (wymaga ring 0): rozpoznanie po zachowaniu.
@@ -19,6 +19,11 @@
  * Wynik 20.12.2026: bit 1 to burst odczytu (odczyt MMX 6 -> 9 MB/s, zapis bez zmian).
  * Tryb r: na czas pomiarów CR55 &= 0x3F i CR62 &= 0xBF, czyli to, co oryginalny .drv robi
  * przy opcji PCIRetryOff (G+0x62 bit 19), potem przywrócenie.
+ * Tryb w: pomiar, potem framebuffer karty (FC000000-FDFFFFFF) przeniesiony z okna pamięci
+ * mostka AGP 00:01.0 (MBASE/MLIMIT 0x20) do okna prefetchable (PMBASE/PMLIMIT 0x24, na Tecrze
+ * wyłączone), pomiar i przywrócenie. Każda zmiana to jeden zapis dworda konfiguracji; przez
+ * chwilę oba okna pokrywają framebuffer (oba prowadzą na AGP), luki nie ma. Tylko przy
+ * wartościach wyjściowych 0x20 = FDF0F7F0 i 0x24 = 0000FFF0 (stan Tecry 20.12.2026).
  *
  * Ekranu nie dotyka. Wynik: C:\TRIDTEST\WCTEST.TXT. Kod wyjścia: 0 = OK.
  */
@@ -159,7 +164,42 @@ static void line(const char *name, BYTE *p, DWORD n)
 static volatile BYTE *M;
 static BYTE cr_rd(BYTE i) { BYTE x = M[0x3D4], v; M[0x3D4] = i; v = M[0x3D5]; M[0x3D4] = x; return v; }
 static void cr_wr(BYTE i, BYTE v) { BYTE x = M[0x3D4]; M[0x3D4] = i; M[0x3D5] = v; M[0x3D4] = x; }
-static int g_burst, g_retry;
+static int g_burst, g_retry, g_window;
+
+static DWORD cfg_rd(DWORD dev, DWORD reg)
+{
+    DWORD v;
+    __asm__ volatile("outl %0, %w1" : : "a"(0x80000000u | dev << 11 | (reg & 0xFC)), "Nd"(0xCF8));
+    __asm__ volatile("inl %w1, %0" : "=a"(v) : "Nd"(0xCFC));
+    return v;
+}
+
+static void cfg_wr(DWORD dev, DWORD reg, DWORD v)
+{
+    __asm__ volatile("outl %0, %w1" : : "a"(0x80000000u | dev << 11 | (reg & 0xFC)), "Nd"(0xCF8));
+    __asm__ volatile("outl %0, %w1" : : "a"(v), "Nd"(0xCFC));
+}
+
+static void measure(LPDIRECTDRAWSURFACE *s, int n, DWORD fb)
+{
+    DDSURFACEDESC d;
+    char name[64];
+    int i;
+    for (i = 0; i < n; i++) {
+        ZeroMemory(&d, sizeof d);
+        d.dwSize = sizeof d;
+        if (IDirectDrawSurface_Lock(s[i], NULL, &d, DDLOCK_WAIT | DDLOCK_WRITEONLY, NULL) != DD_OK)
+            continue;
+        {
+            BYTE *p = (BYTE *)(((DWORD)d.lpSurface + 31) & ~31u);
+            DWORD len = ((DWORD)d.lPitch * SH - 64) & ~31u;
+            wsprintfA(name, "karta +%07lx (pitch %ld)", fb ? (DWORD)d.lpSurface - fb : (DWORD)d.lpSurface,
+                      d.lPitch);
+            line(name, p, len);
+        }
+        IDirectDrawSurface_Unlock(s[i], NULL);
+    }
+}
 
 static int run(void)
 {
@@ -170,7 +210,6 @@ static int run(void)
     BYTE *ram;
     DWORD fb = ring ? ring->fb : 0;
     int i, n = 0;
-    char name[64];
 
     ram = (BYTE *)VirtualAlloc(NULL, BYTES + 64, MEM_COMMIT, PAGE_READWRITE);
     if (!ram)
@@ -209,19 +248,23 @@ static int run(void)
             cr_wr(0x39, (BYTE)(cr39 | 0x02));
             out("CR39 %02x -> %02x\r\n", cr39, cr_rd(0x39));
         }
-    for (i = 0; i < n; i++) {
-        ZeroMemory(&d, sizeof d);
-        d.dwSize = sizeof d;
-        if (IDirectDrawSurface_Lock(s[i], NULL, &d, DDLOCK_WAIT | DDLOCK_WRITEONLY, NULL) != DD_OK)
-            continue;
-        {
-            BYTE *p = (BYTE *)(((DWORD)d.lpSurface + 31) & ~31u);
-            DWORD len = ((DWORD)d.lPitch * SH - 64) & ~31u;
-            wsprintfA(name, "karta +%07lx (pitch %ld)", fb ? (DWORD)d.lpSurface - fb : (DWORD)d.lpSurface,
-                      d.lPitch);
-            line(name, p, len);
+    if (g_window) {
+        DWORD o20 = cfg_rd(1, 0x20), o24 = cfg_rd(1, 0x24);
+        out("przed (okno zwykle):\r\n");
+        measure(s, n, fb);
+        if (o20 != 0xFDF0F7F0u || o24 != 0x0000FFF0u) {
+            out("okna mostka inne niz oczekiwane: 0x20 %08lx, 0x24 %08lx; bez zmian\r\n", o20, o24);
+        } else {
+            cfg_wr(1, 0x24, 0xFDF0FC00u);   /* prefetchable FC000000-FDFFFFFF */
+            cfg_wr(1, 0x20, 0xFBF0F7F0u);   /* zwykle F7F00000-FBFFFFFF */
+            out("okna mostka: 0x20 %08lx, 0x24 %08lx\r\n", cfg_rd(1, 0x20), cfg_rd(1, 0x24));
+            measure(s, n, fb);
+            cfg_wr(1, 0x20, o20);
+            cfg_wr(1, 0x24, o24);
+            out("przywrocone: 0x20 %08lx, 0x24 %08lx\r\n", cfg_rd(1, 0x20), cfg_rd(1, 0x24));
         }
-        IDirectDrawSurface_Unlock(s[i], NULL);
+    } else {
+        measure(s, n, fb);
     }
         if (g_burst) {
             cr_wr(0x39, cr39);
@@ -249,6 +292,7 @@ void WinMainCRTStartup(void)
     if ((a = next_arg(&p))) {
         g_burst = *a == 'b';
         g_retry = *a == 'r';
+        g_window = *a == 'w';
     }
     if (bench_open(path) < 0)
         ExitProcess(255);

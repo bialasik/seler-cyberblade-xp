@@ -100,6 +100,12 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
   `dither`, `tex32`, `sqclip`, `alphazero`, `earlyclear`, `texstage`, `lazyfinish`, `flip`,
   `sgis`, `log`) i 8 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
   `status`, `queue`, `e1`). Pole „Description” pokazuje opis zaznaczonej opcji.
+- Pole „PCI retry off” (20.12.2026) w grupie DirectDraw/Direct3D: wartość tekstowa
+  `PCIRetryOff` = „1” w podkluczu `tConfig` klucza sterownika (`Display\NNNN`, w którym
+  `DEFAULT\drv` = `trid9910.drv`; na Tecrze `0001`); puste pole usuwa wpis. Czyta ją oryginalny
+  `.drv` przy starcie Windows i wyłącza PCI retry w karcie (CR55 bity 6–7, CR62 bit 6). Zapis
+  procesora do pamięci karty 116 → ok. 195 MB/s, gry bez zmian (docs/33). Domyślnie wyłączone,
+  jak u Tridenta; na Tecrze włączone od 20.12.2026.
 - „Zastosuj” zapisuje do INI tylko wartości inne niż domyślne (domyślną usuwa). Zmiany OpenGL
   działają od następnego startu programu, HAL-a po restarcie Windows (zakładka o tym informuje).
 - „Defaults” ustawia wartości domyślne z tego dokumentu, z nowym HAL-em włączonym (`mode=new`),

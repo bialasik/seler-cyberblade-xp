@@ -21,7 +21,7 @@ LDFLAGS := -shared -nostdlib -s \
            -Wl,--file-alignment,0x200,--section-alignment,0x1000 \
            -Wl,--disable-dynamicbase,--disable-nxcompat,--enable-reloc-section \
            -Wl,--kill-at
-LIBS    := -lcomctl32 -luser32 -lkernel32 -lgcc
+LIBS    := -lcomctl32 -luser32 -ladvapi32 -lkernel32 -lgcc
 DLL     := build/tridcfg.dll
 
 all: $(DLL) check
