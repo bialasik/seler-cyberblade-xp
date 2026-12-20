@@ -218,8 +218,15 @@ static void flip_commit(void)
 
     if (v) {
         unsigned long long t1 = tgl_tsc();
+        /* Sam zapis, bez czekania na przyjęcie zmiany (0x2120 bit 2): czeka na nie dopiero
+         * list_idle przed następną listą (tgl_flip_wait), zwykle już po fakcie. Czekanie
+         * tutaj, w wątku list o najwyższym priorytecie, zabierało grze ok. 0,4 ms na klatkę. */
         __atomic_store_n(&flip_busy, 1, __ATOMIC_SEQ_CST);
-        tgl_hw_set_start(v & ~1u);
+        if (hw.mmio && tgl_hw_enter() == TGL_HW_OK) {
+            tgl_hw_wr(0x216C, (v & 0x01FFFFFCu) | 0x06000000u);
+            tgl_hw_leave();
+            tgl_flip_wait = 1;
+        }
         __atomic_store_n(&flip_busy, 0, __ATOMIC_SEQ_CST);
         TP_ADD(TP_FLIPWAIT, t1);
     } else {

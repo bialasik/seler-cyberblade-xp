@@ -1192,14 +1192,20 @@ Przyczyny ustalone pomiarem (pewne):
    pokazywanego bufora. Po poprawce (Flip od razu oczekujący) 0 i 0, mrugania brak.
 5. **Wątek list czekał na Flip w pętli z `Sleep(0)`** przy najwyższym priorytecie; w Windows 98
    gra stała wtedy do końca klatki w układzie. `Sleep(1)`.
+6. **Zmiana ekranu bez czekania na jej przyjęcie.** `flip_commit` czekał aktywnie na 0x2120
+   bit 2 (przyjęcie nowego początku obrazu), w wątku list o najwyższym priorytecie: średnio
+   ok. 0,4 ms na klatkę zabrane grze (przerwa po SwapBuffers 5,97 → 6,50 ms). Teraz sam zapis
+   0x216C; na przyjęcie czeka `list_idle` przed pierwszą listą następnej klatki
+   (`tgl_flip_wait`), zwykle już po fakcie. Przerwa wróciła do 5,93 ms.
 
-| Pomiar (pełny ekran, domyślne ustawienia) | ICD z a7b9906 | po poprawkach |
-| --- | ---: | ---: |
-| Quake 3 `demo001` 640×480 | 60,2 fps | 58,6 fps |
-| Quake 3 `demo001` 1024×768 | 29,2 fps | 29,7 fps |
-| Serious Sam `ssrun.sh` 80 s | mruga | 48,1 fps, bez mrugania |
+| Pomiar (pełny ekran, domyślne ustawienia) | ICD z a7b9906 | 58b4099 (p. 1–5) | p. 1–6 |
+| --- | ---: | ---: | ---: |
+| Quake 3 `demo001` 640×480 | 60,2 fps | 58,6 fps | 59,8 fps |
+| Quake 3 `demo001` 1024×768 | 29,2 fps | 29,7 fps | 29,7 fps |
+| Serious Sam `ssrun.sh` 80 s | mruga | 48,1 fps | 48,7 fps, bez mrugania |
 
-Koszt w Quake 3 640×480 (ok. 2,5%) to poprawna kolejność: ekran zmienia się dopiero po całej
-klatce w układzie. Logi: `work/results/ss/` (`dg3`–`dg5`, `fx1`–`fx3`), `work/results/q3/hd-*`,
-`fx2-*`. Serious Sam: reklama `DEMO32.EXE` zostaje po wyjściu z gry i spowalnia następny przebieg
+Reszta różnicy w Quake 3 640×480 (ok. 0,7%) to poprawna kolejność: ekran zmienia się dopiero po
+całej klatce w układzie. `flipwait` w wątku gry 463 µs na klatkę (czekanie na przyjęcie zmiany
+przed następną listą). Logi: `work/results/ss/` (`dg3`–`dg5`, `fx1`–`fx3`), `work/results/q3/hd-*`,
+`fx2-*`, `nw-*`, `work/results/ss/nw1`. Serious Sam: reklama `DEMO32.EXE` zostaje po wyjściu z gry i spowalnia następny przebieg
 o połowę; `ssrun.sh` zamyka ją przed i po pomiarze (`PSLIST.EXE wynik DEMO32.EXE`).
