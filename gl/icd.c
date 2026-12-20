@@ -516,6 +516,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.agptex = GetPrivateProfileIntA("gl", "agptex", 1, TGL_INI);
         tgl_cfg.sgis = GetPrivateProfileIntA("gl", "sgis", 0, TGL_INI);
         tgl_cfg.flip = GetPrivateProfileIntA("gl", "flip", 1, TGL_INI);
+        tgl_cfg.flipbufs = GetPrivateProfileIntA("gl", "flipbufs", 3, TGL_INI);
         tgl_cfg.zalways = GetPrivateProfileIntA("gl", "zalways", 0, TGL_INI);
         tgl_cfg.zskip = GetPrivateProfileIntA("gl", "zskip", 0, TGL_INI);
         tgl_cfg.grid = GetPrivateProfileIntA("gl", "grid", 0, TGL_INI);

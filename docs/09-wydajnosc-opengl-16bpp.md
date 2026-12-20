@@ -1209,3 +1209,21 @@ całej klatce w układzie. `flipwait` w wątku gry 463 µs na klatkę (czekanie 
 przed następną listą). Logi: `work/results/ss/` (`dg3`–`dg5`, `fx1`–`fx3`), `work/results/q3/hd-*`,
 `fx2-*`, `nw-*`, `work/results/ss/nw1`. Serious Sam: reklama `DEMO32.EXE` zostaje po wyjściu z gry i spowalnia następny przebieg
 o połowę; `ssrun.sh` zamyka ją przed i po pomiarze (`PSLIST.EXE wynik DEMO32.EXE`).
+
+### Potrójny bufor (`flipbufs=3`, domyślnie)
+
+Bufory Flipu: B (programu), A i C, cel przechodzi po kolei przez wszystkie. Następna klatka
+rysuje do bufora zdjętego z ekranu klatkę wcześniej, więc jej lista nie czeka na przyjęcie
+ostatniej zmiany (`tgl_flip_wait` tylko przy dwóch buforach); zamiast tego `flip_commit`
+sprawdza przyjęcie poprzedniej zmiany przed zapisem kolejnej (`flip_acc`, zwykle od razu).
+Bez vsync gotowa klatka nie czeka w kolejce, a gra nadal wyprzedza układ najwyżej o klatkę
+(`lazyfinish`), więc opóźnienie sterowania się nie zwiększa. Brak pamięci na trzeci bufor:
+zostają dwa.
+
+| Pełny ekran | 2 bufory | 3 bufory |
+| --- | ---: | ---: |
+| Quake 3 `demo001` 640×480 | 59,7 fps | 61,6 fps |
+| Quake 3 `demo001` 1024×768 | 29,7 fps | 29,7 fps |
+| Serious Sam `ssrun.sh` 80 s | 48,7 fps | 49,6 fps, bez mrugania |
+
+Logi: `work/results/q3/tb2-*`, `tb3-*`, `work/results/ss/tb3`.

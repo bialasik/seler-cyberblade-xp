@@ -203,6 +203,11 @@ void tgl_hw_leave(void)
 struct tgl_list tgl_list;
 DWORD tgl_list_epoch, tgl_done_epoch;
 volatile int tgl_flip_wait;
+/* Buforów Flipu (surf.c). Przy trzech następna klatka rysuje do bufora zdjętego z ekranu klatkę
+ * wcześniej: zamiast czekać na przyjęcie zmiany przed następną listą (tgl_flip_wait) sprawdzamy
+ * przyjęcie poprzedniej zmiany przed zapisem kolejnej (flip_acc). */
+int tgl_flip_bufs = 2;
+static int flip_acc;
 struct tgl_prof tgl_prof;
 
 /* Flip przez CPU (surf.c present_flip): flip_next = adres | 1 dla listy, którą zamyka
@@ -222,10 +227,15 @@ static void flip_commit(void)
          * list_idle przed następną listą (tgl_flip_wait), zwykle już po fakcie. Czekanie
          * tutaj, w wątku list o najwyższym priorytecie, zabierało grze ok. 0,4 ms na klatkę. */
         __atomic_store_n(&flip_busy, 1, __ATOMIC_SEQ_CST);
+        if (tgl_flip_bufs >= 3 && flip_acc && hw.mmio)
+            hw_wait(TRIDICD_R_STATUS, 4u, 4u, 50);  /* zwykle przyjęta klatkę temu */
         if (hw.mmio && tgl_hw_enter() == TGL_HW_OK) {
             tgl_hw_wr(0x216C, (v & 0x01FFFFFCu) | 0x06000000u);
             tgl_hw_leave();
-            tgl_flip_wait = 1;
+            if (tgl_flip_bufs >= 3)
+                flip_acc = 1;
+            else
+                tgl_flip_wait = 1;
         }
         __atomic_store_n(&flip_busy, 0, __ATOMIC_SEQ_CST);
         TP_ADD(TP_FLIPWAIT, t1);
@@ -644,7 +654,7 @@ static int list_flush(void)
         if (ls.flip_in) {
             ls.flip_in = 0;
             if (flip_next) {
-                tgl_flip_wait = 1;
+                tgl_flip_wait = tgl_flip_bufs < 3;
                 __atomic_store_n(&flip_pend, flip_next, __ATOMIC_SEQ_CST);
                 flip_next = 0;
             }
@@ -712,7 +722,7 @@ static int list_flush(void)
     ls.kicks++;
     tgl_list_epoch++;
     if (ls.flip_in) {
-        tgl_flip_wait = 1;                  /* następna lista dopiero po przyjęciu zmiany */
+        tgl_flip_wait = tgl_flip_bufs < 3;  /* przy dwóch buforach następna lista po przyjęciu */
         ls.flip_in = 0;
         if (flip_next) {
             __atomic_store_n(&flip_pend, flip_next, __ATOMIC_SEQ_CST);

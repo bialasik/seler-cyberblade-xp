@@ -77,6 +77,7 @@ struct tgl_cfg {
     int bgdefer;    /* W3.1: tło Z=1 po pełnym Clear Z16 zbierane i wysyłane po zasłaniającym świecie
                      * (domyślnie 1, 0 wyłącza) */
     int flip;       /* 1 = SwapBuffers w pełnym ekranie przez zmianę początku obrazu (G5) */
+    int flipbufs;   /* 2 = dwa bufory Flipu, 3 = potrójny bufor (docs/09) */
     int sqclip;     /* 1 = obcinanie trójkątów do kwadratu tekstury z czarnym brzegiem przy
                      * mieszaniu, w którym czerń nic nie zmienia (światła dynamiczne, docs/09).
                      * 2 = dodatkowo obrys RGB dla dużych trójkątów bez mipmap */
@@ -128,6 +129,7 @@ DWORD tgl_hw_cmd2d_extra(void);             /* bity 16 i 17 słowa komendy 2D (z
 /* Flip w pełnym ekranie (G5, surf.c). tgl_flip_wait: zapis 0x216C z listy uruchomiony, przed
  * następną listą tgl_list_idle czeka na 0x2120 bit 2 (zmiana przyjęta). */
 extern volatile int tgl_flip_wait;
+extern int tgl_flip_bufs;          /* buforów Flipu: 2 albo 3 (surf.c) */
 extern int tgl_frame_cclear;
 extern float tgl_frame_oparea;   /* pole trójkątów nieprzezroczystych w klatce (px) */
 void tgl_list_flip_after(DWORD off);  /* Flip po klatce przez CPU (hw.c) */
