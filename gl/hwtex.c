@@ -68,6 +68,8 @@ static struct {
     DWORD frame;
     DWORD bytes, peak;
     DWORD loads, load_bytes, evicts, oom, fails, parts;
+    DWORD agp_bytes, agp_peak, agp_tex, agp_oom;    /* agptex: zapas w pamięci AGP */
+    DWORD loc_peak;                 /* szczyt w samej pamięci karty (bytes liczy też AGP) */
     int logged;
     DWORD shared_hash;              /* skrót palety wspólnej, 0: nieznany */
     DWORD pal_sets, pal_reloads;    /* zmiany palet; przeładowania tekstur z ich powodu */
@@ -311,6 +313,8 @@ static void tex_unload(struct ttex *t)
     hwtri_bg_flush(1);                      /* odroczone tło może używać tej tekstury */
     if (t->nlev && maybe_busy(t))
         engine_sync();
+    if (t->nlev && t->lev[0].agp)
+        tx.agp_bytes -= t->bytes;
     for (i = 0; i < t->nlev; i++)
         tgl_tsurf_free(&t->lev[i]);
     tx.bytes -= t->bytes;
@@ -344,32 +348,72 @@ static int evict_one(struct ttex *keep1, struct ttex *keep2, int *synced)
     return 0;
 }
 
-static int tex_alloc(struct ttex *t, struct ttex *keep)
+/* Wszystkie poziomy w jednym rodzaju pamięci (układ ma jedną flagę pamięci na jednostkę).
+ * 0: OK, 1: brak miejsca, -1: inny błąd; przy błędzie nic nie zostaje przydzielone. */
+static int tex_alloc_in(struct ttex *t, int agp)
 {
-    int i, synced = 0;
+    int i;
 
-    t->bytes = 0;
     for (i = 0; i < t->nlev; i++) {
-        for (;;) {
-            int r = tgl_tsurf_create(&t->lev[i], t->w[i], t->h[i], t->tf);
-            if (r == 0)
-                break;
-            if (r == 1) {
-                tx.oom++;
-                if (evict_one(t, keep, &synced))
-                    continue;
-            }
+        int r = agp ? tgl_tsurf_create_agp(&t->lev[i], t->w[i], t->h[i], t->tf)
+                    : tgl_tsurf_create(&t->lev[i], t->w[i], t->h[i], t->tf);
+        if (r) {
             while (i-- > 0)
                 tgl_tsurf_free(&t->lev[i]);
-            t->nlev = 0;
-            t->bytes = 0;
-            return 0;
+            return r;
         }
-        t->bytes += (DWORD)t->lev[i].pitch * t->h[i];
     }
+    return 0;
+}
+
+/* Najpierw pamięć karty. Gdy jej brak, przy agptex sterta AGP (bez usuwania innych tekstur,
+ * docs/09); dopiero gdy i tam brak miejsca, usuwamy najdawniej użytą teksturę i próbujemy
+ * od nowa. agptex=2 (diagnoza): najpierw AGP, potem karta. */
+static int tex_alloc(struct ttex *t, struct ttex *keep)
+{
+    int i, r, agp = 0, synced = 0;
+
+    t->bytes = 0;
+    for (;;) {
+        int k, n = 0, order[2];
+        order[n++] = tgl_cfg.agptex == 2;
+        if (tgl_cfg.agptex)
+            order[n++] = !order[0];
+        r = 1;
+        for (k = 0; k < n && r == 1; k++) {
+            agp = order[k];
+            r = tex_alloc_in(t, agp);
+            if (agp && r == 1)
+                tx.agp_oom++;
+            else if (agp && r < 0) {        /* brak sterty AGP albo adresu: jak bez agptex */
+                tgl_cfg.agptex = 0;
+                tgl_log("hwtex: tekstury w AGP niedostępne, agptex wyłączone");
+                r = 1;
+            }
+        }
+        if (r == 0)
+            break;
+        if (r == 1) {
+            tx.oom++;
+            if (evict_one(t, keep, &synced))
+                continue;
+        }
+        t->nlev = 0;
+        return 0;
+    }
+    for (i = 0; i < t->nlev; i++)
+        t->bytes += (DWORD)t->lev[i].pitch * t->h[i];
     tx.bytes += t->bytes;
     if (tx.bytes > tx.peak)
         tx.peak = tx.bytes;
+    if (agp) {
+        tx.agp_tex++;
+        tx.agp_bytes += t->bytes;
+        if (tx.agp_bytes > tx.agp_peak)
+            tx.agp_peak = tx.agp_bytes;
+    }
+    if (tx.bytes - tx.agp_bytes > tx.loc_peak)
+        tx.loc_peak = tx.bytes - tx.agp_bytes;
     return 1;
 }
 
@@ -609,9 +653,9 @@ static int stage_level(struct ttex *t, int i, const struct gl_color_table *pal)
     struct tdst to;
     int y0;
 
-    if (!(t->part & (1u << (t->first + i))) || !desk16() || (lv->off & 15) || (lv->pitch & 15)
-        || lv->pitch > 0x3FF0)
-        return 0;
+    if (!(t->part & (1u << (t->first + i))) || !desk16() || lv->agp || (lv->off & 15)
+        || (lv->pitch & 15) || lv->pitch > 0x3FF0)
+        return 0;                           /* kopia 2D tylko do pamięci karty */
     load_rect(t, i, img, &r);
     if (r.x1 <= r.x0 || r.y1 <= r.y0)
         return 1;
@@ -665,6 +709,7 @@ static void tex_layout(struct ttex *t)
 {
     int i;
     t->layout.code = t->code;
+    t->layout.mem = t->nlev && t->lev[0].agp ? 2 : 0;
     t->layout.nlev = t->nlev;
     for (i = 0; i < t->nlev; i++)
         tex_set_level(&t->layout, i, t->lev[i].off, t->lev[i].pitch, t->w[i], t->h[i]);
@@ -870,8 +915,12 @@ void hwtex_log_stats(void)
 {
     tgl_log("hwtex: w karcie %lu KB (szczyt %lu KB), załadowań poziomów %lu (%lu KB, w tym"
             " fragmentów %lu), usunięć %lu, braków pamięci %lu, tekstur poza kartą %lu",
-            tx.bytes >> 10, tx.peak >> 10, tx.loads, tx.load_bytes >> 10, tx.parts, tx.evicts,
-            tx.oom, tx.fails);
+            (tx.bytes - tx.agp_bytes) >> 10, tx.loc_peak >> 10, tx.loads, tx.load_bytes >> 10,
+            tx.parts, tx.evicts, tx.oom, tx.fails);
+    if (tx.agp_tex || tx.agp_oom)
+        tgl_log("hwtex: w AGP %lu KB (szczyt %lu KB, razem z kartą %lu KB), tekstur umieszczonych"
+                " w AGP %lu, braku miejsca w AGP %lu", tx.agp_bytes >> 10, tx.agp_peak >> 10,
+                tx.peak >> 10, tx.agp_tex, tx.agp_oom);
     if (tx.pal_sets)
         tgl_log("hwtex: zmian palet %lu, przeładowań tekstur z paletą po zmianie zawartości %lu",
                 tx.pal_sets, tx.pal_reloads);

@@ -481,6 +481,9 @@ który może go zamknąć.
   Windows. Sprawdzone na Tecrze 20.12.2026: po restarcie pierwszy `DriverInit` (z MTRRRD) dał
   `agpwc 1, MTRR1 base f0000001`, MTRRRD pokazuje MTRR1 WC, D3DBENCH `a` `upload` 24,1 → 9,7 ms,
   pozostałe 19 scen w granicach 3 % (`filltex` 20,8 → 20,1 ms); logi w `work/results/agptex/`.
+  3DMark 2000 z `agpwc=1` i `PCIRetryOff` (20.12.2026): 1668 pkt, tyle co przed obiema zmianami;
+  w logu HAL-a `agpwc 2` (MTRR1 już WC) przy kolejnych `DriverInit`. Wczytywanie tekstur nie
+  ogranicza wyniku 3DMark (`work/results/3dm/agpwc1.txt`).
 
 ### D8. CPU w `DrawPrimitives2` i badania (P3)
 

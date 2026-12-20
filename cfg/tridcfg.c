@@ -85,10 +85,13 @@ static const struct opt k_opt[] = {
     { F_GL, "gl", "texstage", 1, 0, 1, L"Staged texture updates",
       L"A texture still in use is updated by a copy in the command list, without waiting "
       L"for the chip. (texstage)" },
-    { F_GL, "gl", "lazyfinish", 1, 0, 0, L"Fast glFinish",
+    { F_GL, "gl", "agptex", 1, 0, 1, L"AGP texture overflow",
+      L"When video memory is full, new textures go to AGP memory instead of evicting others. "
+      L"Quake 3 with highest texture detail about +5%, image unchanged. (agptex)" },
+    { F_GL, "gl", "lazyfinish", 1, 0, 1, L"Fast glFinish",
       L"glFinish and the copy to screen do not wait for the chip. Much faster (Quake 3 "
       L"640x480 about +8 fps), but not OpenGL compliant. (lazyfinish)" },
-    { F_GL, "gl", "flip", 1, 0, 0, L"Full-screen page flip",
+    { F_GL, "gl", "flip", 1, 0, 1, L"Full-screen page flip",
       L"In full screen, the display start address changes instead of copying the frame. "
       L"Faster at high resolutions. (flip)" },
     { F_GL, "gl", "sgis", 1, 0, 0, L"GL_SGIS_multitexture",
@@ -339,7 +342,7 @@ static LPCDLGTEMPLATE build_template(void)
     for (i = 0; i < NOPT; i++) {
         int gl = k_opt[i].file == F_GL, row = gl ? ngl++ : nhal++;
         titem(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138,
-              (short)(16 + row * (gl ? 11 : 10)),             /* DD/D3D: 10 pól w ramce 115 */
+              (short)(16 + row * 10),       /* OpenGL 15 pól w ramce 170, DD/D3D 10 w ramce 115 */
               gl ? 112 : 104, 10, (WORD)(ID_OPT0 + i), 0x80, k_opt[i].label);   /* F_REG: z HAL */
     }
     titem(BS_GROUPBOX, 132, 123, 114, 62, 0xFFFF, 0x80, L"Description");

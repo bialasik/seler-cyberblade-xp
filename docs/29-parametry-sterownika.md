@@ -48,9 +48,10 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 | `vreuse` | 1 | włączone | Trójkąt dzielący krawędź z poprzednim wysyła jeden nowy wierzchołek | |
 | `alphazero` | 1 | włączone (tylko bez ditheringu) | Test alfa > 0 przy mieszaniu, w którym przezroczysty fragment nic nie zmienia | przy `dither=1` sam się wyłącza (inaczej zmieniałby obraz) |
 | `sqclip` | 1 | włączone | Światła dynamiczne obcięte do kwadratu tekstury z czarnym brzegiem | 1024×768 22,7 → 23,4 fps |
-| `lazyfinish` | 0 | wyłączone | `glFlush`, `glFinish` i kopia bez czekania na układ; **odstępstwo od specyfikacji** `glFinish` (profil E, docs/27) | 640×480 48,9 → 57,0 fps |
-| `flip` | 0 | wyłączone | W pełnym ekranie zmiana początku obrazu zamiast kopii | zysk głównie z `lazyfinish=1` (1024×768 23,6 → 27,3 fps) |
+| `lazyfinish` | 1 | **włączone** (od 20.12.2026, decyzja użytkownika) | `glFlush`, `glFinish` i kopia bez czekania na układ; **odstępstwo od specyfikacji** `glFinish` (profil E, docs/27): wraca przed końcem pracy układu (odczyt pikseli w ICD, GDI w `.drv` i HAL i tak czekają na listy). Wariant z czekającym `glFinish` nic nie daje w Quake 3, bo gra woła `glFinish` co klatkę (średnio 2,7 ms czekania) | z `flip=1` (20.12.2026): 640×480 pełny ekran 51,1 → 60,0 fps, 1024×768 24,8 → 29,2, okno 640×480 48,3 → 57,5 |
+| `flip` | 1 | **włączone** (od 20.12.2026) | W pełnym ekranie zmiana początku obrazu zamiast kopii | sam: 640×480 51,1 → 51,0 fps, 1024×768 24,8 → 25,3; zysk głównie razem z `lazyfinish=1` |
 | `texstage` | 1 | włączone | Zmiana tekstury w użyciu przez bufor pośredni i kopię 2D w liście, bez czekania na układ (pulpit 16 bpp) | Quake 2 z `sgis=1` 39,1 → 42,4 fps |
+| `agptex` | 1 | włączone (od 20.12.2026) | Gdy pamięć karty jest pełna, nowa tekstura trafia do pamięci AGP (sterta DirectDraw, adres AGP w rejestrach poziomów, flaga 2 w 0x2D0C/0x2D04) zamiast usuwania innych; dopiero przy pełnym AGP usuwanie. `agptex=2`: diagnoza, najpierw AGP. Obraz GLBENCH z teksturami w AGP identyczny ([docs/09](09-wydajnosc-opengl-16bpp.md)) | Quake 3 `r_picmip 0`: 640×480 44,3 → 46,6 fps, 1024×768 22,5 → 23,4, bez usunięć; `r_picmip 1` bez zmian. Wczytywanie do AGP szybkie przy `agpwc=1` |
 | `sgis` | 0 | wyłączone | `GL_SGIS_multitexture` w `GL_EXTENSIONS` | Quake 2 3.14 z nim 42,4 fps, bez 51,3 |
 | `zskip=1`/`2` | 0 | wyłączone | Granice Z w RAM; 2 zdejmuje test Z dla udowodnionych trójkątów | 1024×768 −0,33 ms, 640×480 +1,9 ms CPU |
 
@@ -85,9 +86,9 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 ## 5. Domyślna konfiguracja w skrócie
 
 Włączone i zmieniające obraz: `guard=1`, `bgdefer=1`, `alphaclip=2`, `lodfix=1` (w stronę
-OpenGL), oraz `dither=0` i `tex32=0` (wybory jakości 16 bpp). Profil zgodny z `glFinish`
-(`lazyfinish=0`), bez `flip`. Pomiary Quake 3 w docs/27 dodają do domyślnych `dither=0`,
-`flip=1`, `frametimes=1`.
+OpenGL), oraz `dither=0` i `tex32=0` (wybory jakości 16 bpp). Od 20.12.2026 profil szybki:
+`lazyfinish=1` (`glFinish` bez czekania na układ) i `flip=1`; wcześniej profil zgodny z `glFinish`
+(`lazyfinish=0`, bez `flip`). Tekstury po zapełnieniu karty w AGP (`agptex=1`).
 
 ## 6. Zakładka „3D Driver” we właściwościach ekranu
 
@@ -97,8 +98,8 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
 `Display\0001\shellex\PropertySheetHandlers\3D Driver` (`cfg/tridcfg.reg`, wyrejestrowanie
 `cfg/untridcfg.reg`). Napisy po angielsku (decyzja użytkownika, 19.12.2026).
 
-- Pola wyboru: 14 opcji OpenGL z `TRIDGL.INI` [gl] (`guard`, `bgdefer`, `alphaclip=2`, `lodfix`,
-  `dither`, `tex32`, `sqclip`, `alphazero`, `earlyclear`, `texstage`, `lazyfinish`, `flip`,
+- Pola wyboru: 15 opcji OpenGL z `TRIDGL.INI` [gl] (`guard`, `bgdefer`, `alphaclip=2`, `lodfix`,
+  `dither`, `tex32`, `sqclip`, `alphazero`, `earlyclear`, `texstage`, `agptex`, `lazyfinish`, `flip`,
   `sgis`, `log`) i 9 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
   `status`, `queue`, `e1`, `agpwc`). Pole „Description” pokazuje opis zaznaczonej opcji.
 - Pole „PCI retry off” (20.12.2026) w grupie DirectDraw/Direct3D: wartość tekstowa

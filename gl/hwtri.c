@@ -736,7 +736,9 @@ static void build_tex_block(struct hwtri *h, struct tunit *t)
     if (dual)
         r2dc8 |= t[1].ti->lw << 24 | t[1].ti->lh << 16;
     r2dd8 = dual ? t[1].ti->scale : t[0].ti->scale;
-    r2d0c = 0x30000000u | (dual ? t[1].ti->code << 2 : 0);
+    /* Pamięć tekstury (0 karta, 2 AGP): jednostka 0 w 0x2D0C bity 11-12, jednostka 1 w 0x2D04
+     * bity 14-15 (pola argumentów jednostki 0 kończą się na bicie 13; docs/09). */
+    r2d0c = 0x30000000u | (dual ? t[1].ti->code << 2 : 0) | t[0].ti->mem << 11;
     r2d10 = 0xC0000400u | (dual ? t[1].aop << 16 : 0)
           | ((t[0].bord & 1) ? 0x8000u : 0) | ((t[0].bord & 2) ? 0x4000u : 0);
 
@@ -755,7 +757,7 @@ static void build_tex_block(struct hwtri *h, struct tunit *t)
     tb_put(h, 0x2DD4, t[0].ti->scale);
     tb_put(h, 0x2DD8, r2dd8);
     tb_put(h, 0x2D30, (DWORD)last0 << 28 | t[0].mip << 24 | t[0].filt | t[0].bias);
-    tb_put(h, 0x2D04, t[0].cop << 16 | t[0].arg);
+    tb_put(h, 0x2D04, t[0].cop << 16 | t[0].arg | (dual ? t[1].ti->mem << 14 : 0));
     tb_put(h, 0x2D08, h->tfactor);
     tb_put(h, 0x2D0C, r2d0c);
     tb_put(h, 0x2D10, r2d10);

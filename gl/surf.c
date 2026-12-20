@@ -590,6 +590,41 @@ static int vid_offset(LPDIRECTDRAWSURFACE7 surf, BYTE *mem, DWORD *off, const ch
     return 1;
 }
 
+/* Tekstura w pamięci AGP: układ dostaje adres fizyczny AGP z opisu powierzchni (tak robi
+ * oryginalny HAL: rejestr adresu poziomu = fpPhysicalVidMem, flaga pamięci 2, docs/09). */
+static int agp_address(LPDIRECTDRAWSURFACE7 surf, BYTE *mem, DWORD *off)
+{
+    LPDDRAWI_DDRAWSURFACE_GBL gbl = ((LPDDRAWI_DDRAWSURFACE_INT)surf)->lpLcl->lpGbl;
+    LPDDRAWI_DDRAWSURFACE_GBL_MORE more = GET_LPDDRAWSURFACE_GBL_MORE(gbl);
+    DWORD vm = (DWORD)gbl->fpVidMem, pa, save, magic;
+    volatile DWORD *a = (volatile DWORD *)mem, *b = (volatile DWORD *)vm;
+    int same = 0;
+    static int logged;
+
+    if (!more || IsBadReadPtr(more, 8))
+        return 0;
+    pa = (DWORD)more->fpPhysicalVidMem;
+    /* Lock daje alias sterty (jak w pamięci karty); sprawdzamy, że to ta sama pamięć. */
+    if (pa && !(pa & 15) && vm && !IsBadReadPtr((void *)vm, 4)) {
+        magic = 0x3C5AA5C3u ^ pa;
+        save = *a;
+        *a = magic;
+        __asm__ __volatile__("lock; addl $0, (%%esp)" ::: "memory");
+        same = *b == magic;
+        *a = save;
+        __asm__ __volatile__("lock; addl $0, (%%esp)" ::: "memory");
+    }
+    if (!same || logged < 1) {
+        logged++;
+        tgl_log("surf: tekstura w AGP: fpVidMem %08lx, alias %08lx, adres AGP %08lx%s", vm,
+                (DWORD)mem, pa, same ? "" : ": alias nie pokrywa się, bez AGP");
+    }
+    if (!same)
+        return 0;
+    *off = pa;
+    return 1;
+}
+
 static void hw_locate(struct tgl_vrb *v)
 {
     char what[16];
@@ -1184,10 +1219,12 @@ static int tsurf_addr(struct tgl_tsurf *t)
     t->mem = d.lpSurface;
     t->pitch = d.lPitch;
     IDirectDrawSurface7_Unlock(TS(t), NULL);
+    if (t->agp)
+        return t->mem && agp_address(TS(t), t->mem, &t->off);
     return t->mem && vid_offset(TS(t), t->mem, &t->off, "tekstura");
 }
 
-int tgl_tsurf_create(struct tgl_tsurf *t, int w, int h, int fmt)
+static int tsurf_create(struct tgl_tsurf *t, int w, int h, int fmt, int agp)
 {
     DDSURFACEDESC2 d;
     HRESULT r;
@@ -1200,7 +1237,9 @@ int tgl_tsurf_create(struct tgl_tsurf *t, int w, int h, int fmt)
     d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
     d.dwWidth = w;
     d.dwHeight = h;
-    d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
+    d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY
+                     | (agp ? DDSCAPS_NONLOCALVIDMEM : DDSCAPS_LOCALVIDMEM);
+    t->agp = agp;
     tex_pf(&d.ddpfPixelFormat, fmt);
     r = IDirectDraw7_CreateSurface(g.dd, &d, (LPDIRECTDRAWSURFACE7 *)&t->s, NULL);
     if (r != DD_OK) {
@@ -1210,7 +1249,8 @@ int tgl_tsurf_create(struct tgl_tsurf *t, int w, int h, int fmt)
         {
             static int logged;
             if (logged++ < 8)
-                tgl_log("surf: tekstura %dx%d format %d = %08lx", w, h, fmt, (DWORD)r);
+                tgl_log("surf: tekstura%s %dx%d format %d = %08lx", agp ? " w AGP" : "", w, h,
+                        fmt, (DWORD)r);
         }
         return -1;
     }
@@ -1220,6 +1260,16 @@ int tgl_tsurf_create(struct tgl_tsurf *t, int w, int h, int fmt)
         return -1;
     }
     return 0;
+}
+
+int tgl_tsurf_create(struct tgl_tsurf *t, int w, int h, int fmt)
+{
+    return tsurf_create(t, w, h, fmt, 0);
+}
+
+int tgl_tsurf_create_agp(struct tgl_tsurf *t, int w, int h, int fmt)
+{
+    return tsurf_create(t, w, h, fmt, 1);
 }
 
 int tgl_tsurf_alive(const struct tgl_tsurf *t)

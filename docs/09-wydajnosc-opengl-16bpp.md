@@ -460,7 +460,8 @@ logi w `work/results/g5/agp/`): HAL zgłasza 20 MB AGP na tekstury.
 | 19 mip, to samo z mipmapami | 3,34 ms | 3,36 ms |
 
 AGP pomaga tylko przy pomniejszaniu bez mipmap (chybienia pamięci podręcznej).
-Quake 3 używa mipmap, więc tekstur w AGP w ICD nie robimy. Przepustowość
+Quake 3 używa mipmap, więc tekstur w AGP w ICD nie robimy (do 20.12.2026; od tego dnia AGP
+jest zapasem po zapełnieniu pamięci karty, `agptex`, niżej). Przepustowość
 teksturowania naszego ICD i oryginalnego D3D jest ta sama (GLBENCH lin1 19,87 ms,
 D3DBENCH filltex 20,08 ms na 8 warstw).
 
@@ -844,6 +845,47 @@ w xferwait. To zagnieżdżone czasy czekania na listę, w profilu całego proces
 łącznie z wczytywaniem. Samo kasowanie Z nie kosztuje na tej podstawie 19 ms.
 Szczyt tekstur 6580 KB, usunięć i braków pamięci 0, texload 45 µs.
 Nie widać powodu, by zwiększać stertę lub przenosić tekstury do AGP.
+
+**Uzupełnienie (20.12.2026): dotyczy tylko `r_picmip 1`.** Przy najwyższym detalu tekstur
+(`r_picmip 0`) tekstury Quake 3 nie mieszczą się w pamięci karty i ICD w trakcie gry usuwa
+i ponownie wczytuje tekstury (`demo001`, `log=1`, logi `work/results/q3/pm*`):
+
+| Ustawienie | fps | Szczyt tekstur | Wczytane poziomy | Usunięć | texload |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 640×480 okno, `r_picmip 1` | 48,5 | 6580 KB | 6556 KB | 0 | 121 µs/klatkę |
+| 640×480 okno, `r_picmip 0` | 44,3 | 13148 KB | 40279 KB | 509 | 515 µs/klatkę |
+| 1024×768 pełny ekran, `r_picmip 1` | 24,8 | 6580 KB | 6556 KB | 0 | 118 µs/klatkę |
+| 1024×768 pełny ekran, `r_picmip 0` | 22,5 | 11276 KB | 44242 KB | 623 | 572 µs/klatkę |
+
+W 1024×768 klatka jest dłuższa o 5,5 ms. Wczytywanie i czekanie na układ przed usunięciem
+(`sync` 235 µs/klatkę) to z tego ok. 0,7 ms. Resztę daje najpewniej samo próbkowanie
+większych tekstur. Szczyt jest granicą wolnej pamięci karty, nie potrzebą gry.
+
+**Tekstury w AGP jako zapas (`agptex=1`, domyślnie, 20.12.2026).** Gdy w pamięci karty
+brak miejsca, `hwtex.c` tworzy wszystkie poziomy tekstury jako powierzchnię DirectDraw
+w stercie AGP (`DDSCAPS_NONLOCALVIDMEM`); usuwa inne tekstury dopiero, gdy i tam brak miejsca.
+Układ dostaje to, co oryginalny HAL (z kodu, pewne): w rejestrach adresów poziomów adres
+fizyczny AGP powierzchni (`fpPhysicalVidMem`, na Tecrze od F0C00000), a w polu pamięci
+tekstury wartość 2: jednostka 0 w 0x2D0C bity 11–12, jednostka 1 w 0x2D04 bity 14–15
+(argumenty jednostki 0 w 0x2D04 kończą się na bicie 13). Lock zwraca alias sterty AGP
+(np. 88B5E000 przy `fpVidMem` D121E000), jak dla pamięci karty; zgodność aliasu sprawdza
+zapis i odczyt. Kopia 2D w liście (`texstage`) zostaje tylko dla tekstur w karcie.
+
+- GLBENCH `z` z `agptex=2` (diagnoza: najpierw AGP, obie tekstury w AGP): wszystkie
+  9 obrazów identyczne ze wzorcem (`work/results/glbz/agptex2b`).
+- Quake 3 `demo001`, `r_picmip 0` (logi `work/results/q3/pm0a*`, `pm0b*`):
+
+| Ustawienie | bez agptex | agptex=1 | Usunięć | W AGP (szczyt) | Wczytane poziomy |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 640×480 okno | 44,3 fps | 46,6 fps | 509 → 0 | 6310 KB, 178 tekstur | 40279 → 19435 KB |
+| 1024×768 pełny ekran | 22,5 fps | 23,4 fps (dwa przebiegi) | 623 → 0 | 8182 KB, 196 tekstur | 44242 → 19435 KB |
+
+- `r_picmip 1` bez zmian (AGP nieużywane): 640×480 okno 48,3 fps (wcześniej 48,5),
+  1024×768 24,8 fps (24,8).
+- Zysk +4–5 % jest większy od szacunku z kosztu wczytywania (ok. 0,7 ms na klatkę), bo
+  znika też czekanie na układ przed każdym usunięciem. Próbkowanie z AGP przy mipmapach
+  nie jest wolniejsze (pomiar D3D wyżej). Wczytywanie do AGP z `agpwc=1` (docs/33, D7)
+  ok. 540 MB/s; bez `agpwc` ok. 65 MB/s, ale tylko raz na teksturę.
 W NV4OGL 2.08 sprawdzono zapis domyślnych wartości CmdBufSizeWords i
 CmdBufMinWords (65536 i 2432 słowa) oraz obu flag prezentacji (0).
 Wartość rejestru nie dowodzi, jak często sterownik wysyła listy podczas gry.

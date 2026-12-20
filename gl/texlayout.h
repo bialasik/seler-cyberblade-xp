@@ -7,6 +7,7 @@
 
 struct hwtex_info {
     unsigned code, scale;
+    unsigned mem;                   /* pamięć poziomów: 0 karta, 2 AGP (0x2D0C b11-12, 0x2D04 b14-15) */
     int nlev;
     unsigned off[HWTEX_MAXLEV];
     unsigned short pitch[HWTEX_MAXLEV], wd[HWTEX_MAXLEV], ht[HWTEX_MAXLEV];

@@ -51,11 +51,15 @@ struct tgl_tsurf {
     void *s;                        /* LPDIRECTDRAWSURFACE7 */
     BYTE *mem;                      /* alias do zapisu procesorem */
     LONG pitch;
-    DWORD off;                      /* przesunięcie w pamięci karty dla układu */
+    DWORD off;                      /* przesunięcie w pamięci karty dla układu; w AGP adres
+                                     * fizyczny AGP (fpPhysicalVidMem) */
     DWORD gen;                      /* pokolenie obiektu DirectDraw */
+    int agp;                        /* 1: powierzchnia w pamięci AGP (sterta nielokalna) */
 };
 /* 0: OK, 1: brak pamięci karty, -1: inny błąd */
 int  tgl_tsurf_create(struct tgl_tsurf *t, int w, int h, int fmt);
+/* To samo w pamięci AGP (agptex, docs/09): 1 = brak miejsca w stercie AGP. */
+int  tgl_tsurf_create_agp(struct tgl_tsurf *t, int w, int h, int fmt);
 void tgl_tsurf_free(struct tgl_tsurf *t);
 /* 1: powierzchnia istnieje (obiekt DirectDraw, który ją utworzył, wciąż żyje) */
 int  tgl_tsurf_alive(const struct tgl_tsurf *t);
