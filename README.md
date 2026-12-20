@@ -25,7 +25,7 @@ in `docs/` is in Polish.
 - Toshiba Tecra 8200 (Trident CyberBlade XP, revision 0x63), Windows 98 SE.
 - The Toshiba display driver 6.50.6046 (`TRID22.INF`). The original
   [Toshiba package](vendor/t820vid8.exe) provides the `.drv`, VxDs and original HAL.
-  The installer ZIP omits this package.
+  Release ZIPs include this package starting with `v0.1.2-rc.2`.
 - A CPU with SSE (Pentium III) for Mesa's SSE paths.
 
 ## Building (macOS/Linux)
@@ -44,8 +44,8 @@ Python 3, GNU make. The scripts need bash (Linux, macOS, WSL on Windows).
 ## Release packages
 
 Download the driver ZIP and its SHA-256 checksum from [Releases](https://github.com/bialasik/seler-cyberblade-xp/releases).
-Extract the ZIP, put Toshiba's `T820VID8.EXE` beside `SETUP.EXE` if the original driver is
-missing, and follow `README.TXT`. Keep the extracted folder until installation finishes.
+Extract the entire ZIP and run `SETUP.EXE`. Keep `T820VID8.EXE` beside it so setup can
+install the original driver if needed. Keep the extracted folder until installation finishes.
 
 Pushing a version tag such as `v1.2.3` triggers GitHub Actions. It builds the HAL, ICD,
 settings tab and installer from that tag, checks the Win98 binaries, then publishes

@@ -1,8 +1,7 @@
 /*
  * SETUP.EXE: installer for Seler Driver for Trident CyberBlade XP (Windows 98).
  *
- * The package contains no Trident or Toshiba files. The user downloads the Toshiba display
- * driver package T820VID8.EXE and places it next to SETUP.EXE:
+ * The ZIP includes the original Toshiba package T820VID8.EXE beside SETUP.EXE.
  *
  * 1. Toshiba driver not installed (no display class key with drv=trid9910.drv, or no
  *    TRID9910.DLL in the system folder): SETUP.EXE runs T820VID8.EXE, the user finishes the
@@ -201,11 +200,8 @@ static int install_toshiba(void)
     if (!exists(pkg)) {
         msg(MB_ICONINFORMATION,
             "The Toshiba Trident display driver is not installed.\n\n"
-            "Download the Toshiba Tecra 8200 display driver package T820VID8.EXE "
-            "(Trident CyberBlade XP, version 6.50.6046) from Toshiba, put it in the same "
-            "folder as SETUP.EXE and run SETUP.EXE again.\n\n"
-            "This package does not contain Trident or Toshiba files: they are not ours to "
-            "distribute.");
+            "T820VID8.EXE is missing. Extract the entire release ZIP to one folder "
+            "and run SETUP.EXE from that folder again.");
         return 1;
     }
     f = CreateFileA(pkg, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
