@@ -1,0 +1,7 @@
+REGEDIT4
+
+; TRIDGL.DLL (gl/): OpenGL ICD for the Trident CyberBlade XP. Removing the value restores
+; Microsoft's software OpenGL (gl/untridgl.reg).
+
+[HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\OpenGLdrivers]
+"trid9910"="tridgl.dll"
