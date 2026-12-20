@@ -21,7 +21,8 @@ in [English](docs/) or [Polish](docs-pl/).
 
 ## Benchmark highlights
 
-Measured on a Toshiba Tecra 8200 with a CyberBlade XP under Windows 98 SE.
+Test system: Toshiba Tecra 8200 running Windows 98 SE with an **Intel Mobile Pentium III**
+(measured at **847 MHz**), an **Intel 815EM** chipset and a Trident CyberBlade XP (AGP 4×).
 The full-screen OpenGL tests used triple buffering (`flipbufs=3`) and `lazyfinish=1`.
 
 | Benchmark | Test conditions | Result |
