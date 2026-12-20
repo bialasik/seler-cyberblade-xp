@@ -69,6 +69,54 @@ For a local package, build the three DLLs as above, run `make -C setup`, then
 To go back to the original driver: restore `TRI9910O.DLL` as `TRID9910.DLL` and remove the
 ICD entry.
 
+## Driver settings
+
+Open **Display Properties → Settings → Advanced → 3D Driver**. The tables show the
+checkbox states and values selected by **Defaults**. Click **Apply** to save changes.
+Restart the game for OpenGL changes. Restart Windows for DirectDraw, Direct3D or PCI changes.
+
+### OpenGL
+
+These settings use the `[gl]` section of `C:\TRIDTEST\TRIDGL.INI`.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Guard band | On (`guard=1`) | Lets the GPU handle triangles that extend just beyond the screen. This saves CPU work and can slightly change interpolation near the edges. |
+| Sky after world | On (`bgdefer=1`) | Draws the sky after the scenery so the GPU can skip hidden areas. Some pixels may differ slightly in colour. |
+| Sprite scissor | On (`alphaclip=2`) | Limits drawing to a rectangle around the visible part of large sprites. This saves work on transparent borders and can slightly change colour rounding. |
+| Mipmap LOD fix | On (`lodfix=1`) | Corrects the thresholds the GPU uses to switch texture detail levels as objects recede. |
+| Hardware dithering | Off (`dither=0`) | Reduces colour banding in 16-bit display modes by adding a fine pattern. Disables some rendering optimizations. |
+| 32-bit textures | Off (`tex32=0`) | Uses 32-bit colour when the game leaves the texture format unspecified. Improves colour precision at the cost of video memory and speed. |
+| Dynamic light clipping | On (`sqclip=1`) | Clips dynamic lighting to the area covered by the light texture. |
+| Skip zero alpha | On (`alphazero=1`) | Skips fully transparent pixels when blending would leave the image unchanged. |
+| Early clear | On (`earlyclear=1`) | Sends buffer clears to the GPU immediately so it can start while the CPU prepares drawing commands. |
+| Staged texture updates | On (`texstage=1`) | Queues a copy when updating a texture the GPU is still using, reducing CPU waits. |
+| AGP texture overflow | On (`agptex=1`) | Stores additional textures in AGP memory when video memory fills up, keeping existing textures resident. |
+| Fast glFinish | On (`lazyfinish=1`) | Lets the CPU continue before the GPU finishes. Turn this off for games that require standard OpenGL `glFinish` synchronization. |
+| Full-screen page flip | On (`flip=1`) | Displays a completed frame by switching buffers, saving a full-screen copy. |
+| Triple buffering | On (`flipbufs=3`) | With page flipping, allows the next frame to start while a display switch is pending. Uses extra video memory. Off selects two buffers (`flipbufs=2`). |
+| GL_SGIS_multitexture | Off (`sgis=0`) | Advertises the older SGIS multitexture extension for games such as Quake II 3.14. Enabling it can reduce performance. |
+| Log to TRIDGL.LOG | On (`log=1`) | Writes OpenGL diagnostics to `C:\TRIDTEST\TRIDGL.LOG`. |
+
+### DirectDraw and Direct3D
+
+In `C:\TRIDTEST\HAL.INI`, **New HAL** uses `[hal]` and the other HAL options use
+`[new]`. Setup selects `mode=new` on a fresh install. If the mode entry is missing,
+the driver falls back to `mode=orig`. **PCI retry off** uses the Trident registry key.
+
+| Setting | Default | What it does |
+|---|---|---|
+| New HAL (mode new) | On (`mode=new`) | Enables Seler's DirectDraw functions and GPU access for OpenGL. Turning it off selects the original Trident HAL and software OpenGL. |
+| Disable vsync | Off (`novsync=0`) | Allows flips without waiting for the display refresh. Can raise frame rates and cause tearing. Requires **Own Flip**. |
+| Own Blt | On (`blt=1`) | Uses Seler's DirectDraw code for surface copies and fills. |
+| Own Lock | On (`lock=1`) | Reduces GPU waits when the CPU requests access to a surface. |
+| Own Flip | On (`flip=1`) | Uses Seler's buffer switching for DirectDraw surfaces without an active Direct3D context. |
+| Own status calls | On (`status=1`) | Uses Seler's checks for completion of copy and flip operations. |
+| Blt write queue | On (`queue=1`) | Queues the next copy or fill while the GPU works on the previous one. |
+| Windowed D3D (E1) | Off (`e1=0`) | Experimental. Reduces pipeline flushes in windowed Direct3D. Switching to DOS is untested. |
+| AGP textures WC | Off (`agpwc=0`) | Experimental. Enables write combining for faster CPU uploads to AGP texture memory. Requires `TRIDMSR.VXD`, which the release ZIP does not include. |
+| PCI retry off | Off (`PCIRetryOff` absent) | Disables PCI retries to speed up CPU writes to video memory. Enabling it sets `PCIRetryOff` to `1` under the display driver's `tConfig` key. |
+
 ## Test bench (Tecra on the local network)
 
 Agent: `cd tools/tecra/agent && make` → `build/tagent.exe`; test programs:
