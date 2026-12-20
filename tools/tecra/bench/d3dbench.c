@@ -40,6 +40,8 @@
  *  17 texfree  jak texlock, ale Lock drugiej tekstury, której klatka nie używa
  *  18 nolock   jak texlock bez Locka (punkt odniesienia dla 7 i 17)
  *  19 mip      jak tex1, tekstura z pełnym łańcuchem mipmap i filtrem liniowym między poziomami
+ *  20 upload   jak texfree, ale cała tekstura 256x256 (128 KB) zapisywana 8 razy na klatkę
+ *              (1 MB): koszt wczytywania tekstur procesorem; z opcją a tekstura w AGP
  *
  * Kod wyjścia: 0 = OK, inaczej numer kroku z błędem (test * 100 + krok). Bez CRT. Kod własny.
  */
@@ -736,6 +738,34 @@ static int tex_frame(DWORD f, int lock, int test)
     return draw_tris(g_tris, test);
 }
 
+/* Jak texfree, ale cała nieużywana tekstura zapisywana 8 razy na klatkę. */
+static int f_upload(DWORD f)
+{
+    DDSURFACEDESC2 d;
+    DWORD k, x, y;
+
+    if (set_tex(g_tex[0]) < 0)
+        return -1;
+    CHECK(2010, IDirect3DDevice7_DrawPrimitive(g_dev, D3DPT_TRIANGLELIST, FVF_TLV, g_quad, 6,
+              D3DDP_WAIT));
+    for (k = 0; k < 8; k++) {
+        DWORD v = (f * 8 + k) * 0x08210821u;
+        ZeroMemory(&d, sizeof d);
+        d.dwSize = sizeof d;
+        CHECK(2011, IDirectDrawSurface7_Lock(g_tex[1], NULL, &d, DDLOCK_WAIT | DDLOCK_WRITEONLY,
+                  NULL));
+        for (y = 0; y < TEXSZ; y++) {
+            DWORD *r = (DWORD *)((BYTE *)d.lpSurface + y * d.lPitch);
+            for (x = 0; x < TEXSZ / 2; x++)
+                r[x] = v;
+        }
+        IDirectDrawSurface7_Unlock(g_tex[1], NULL);
+    }
+    if (set_tex(NULL) < 0)
+        return -1;
+    return draw_tris(g_tris, 20);
+}
+
 static int f_texlock(DWORD f) { return tex_frame(f, 0, 7); }
 static int f_texfree(DWORD f) { return tex_frame(f, 1, 17); }
 static int f_nolock(DWORD f) { return tex_frame(f, -1, 18); }
@@ -883,6 +913,7 @@ static int run_all(DWORD mult)
         { "texfree", f_texfree, 0, 1, NTRI + 2, 0 },
         { "nolock", f_nolock, 0, 1, NTRI + 2, 0 },
         { "mip", f_mip, 0, 1, 1000, 0 },
+        { "upload", f_upload, 0, 1, NTRI + 2, 0 },
     };
     int i;
 

@@ -1,5 +1,5 @@
 /*
- * WCTEST.EXE [plik_wyników] [b|r|w]
+ * WCTEST.EXE [plik_wyników] [b|r|w|a]
  *
  * Czy zapis procesora do pamięci karty idzie z łączeniem zapisów (write-combining, MTRR typu
  * WC)? Diagnoza do docs/33. Bez odczytu MTRR (wymaga ring 0): rozpoznanie po zachowaniu.
@@ -25,10 +25,22 @@
  * chwilę oba okna pokrywają framebuffer (oba prowadzą na AGP), luki nie ma. Tylko przy
  * wartościach wyjściowych 0x20 = FDF0F7F0 i 0x24 = 0000FFF0 (stan Tecry 20.12.2026).
  *
+ * Na końcu (bez trybu) dwie tekstury 256x256 w pamięci AGP (DDSCAPS_TEXTURE |
+ * DDSCAPS_NONLOCALVIDMEM): te same pomiary, jeden Lock na teksturę.
+ *
+ * Tryb a: mapa sterty tekstur AGP. Sterty DirectDraw z DDRAWI_DIRECTDRAW_GBL (vmiData:
+ * flagi, początek, koniec; dla sterty z VMEMHEAP fpGARTLin i fpGARTDev), potem tekstury
+ * 256x256 w AGP aż do braku miejsca i dla każdej: adres liniowy, adres AGP
+ * (fpPhysicalVidMem z GBL_MORE), zapis 16 KB słowami 4 B i 64 K zapisów pod ten sam adres
+ * (WC: setki milionów na sekundę, UC: kilkanaście). Pokazuje, która część apertury ma
+ * łączenie zapisów (vgartd.vxd ustawia MTRR WC tylko na część apertury, docs/33).
+ *
  * Ekranu nie dotyka. Wynik: C:\TRIDTEST\WCTEST.TXT. Kod wyjścia: 0 = OK.
  */
 #include "bench.h"
 #include <ddraw.h>
+#include <ddrawi.h>
+#include <dmemmgr.h>
 #include "tridev.h"
 
 #define SW 512
@@ -161,10 +173,97 @@ static void line(const char *name, BYTE *p, DWORD n)
     out("  bledy %lu/%lu\r\n", bad, bad2);
 }
 
+/* Lżejsza wersja dla wielu tekstur: 64 K zapisów pod ten sam adres, 16 KB słowami 4 B. */
+static DWORD same_rate_small(BYTE *p)
+{
+    volatile DWORD *d = (volatile DWORD *)p;
+    double best = 1e30, t;
+    DWORD i;
+    int k;
+    for (k = 0; k < 2; k++) {
+        t = now_us();
+        for (i = 0; i < 65536; i++)
+            *d = i;
+        __asm__ volatile("sfence" ::: "memory");
+        t = now_us() - t;
+        if (t < best)
+            best = t;
+    }
+    return (DWORD)(65536.0 / best);
+}
+
+#define NAGP 200
+
+static void agp_map(LPDIRECTDRAW dd)
+{
+    static LPDIRECTDRAWSURFACE t[NAGP];
+    LPDDRAWI_DIRECTDRAW_GBL g = NULL;
+    DDSURFACEDESC d;
+    int nt = 0, k;
+    DWORD i;
+
+    for (k = 0; k < NAGP; k++) {
+        ZeroMemory(&d, sizeof d);
+        d.dwSize = sizeof d;
+        d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT;
+        d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY | DDSCAPS_NONLOCALVIDMEM;
+        d.dwWidth = d.dwHeight = 256;
+        if (IDirectDraw_CreateSurface(dd, &d, &t[nt], NULL) != DD_OK)
+            break;
+        nt++;
+    }
+    out("tekstur AGP 256x256: %d\r\n", nt);
+    if (nt) {
+        LPDDRAWI_DDRAWSURFACE_INT si = (LPDDRAWI_DDRAWSURFACE_INT)t[0];
+        if (!IsBadReadPtr(si, sizeof *si) && !IsBadReadPtr(si->lpLcl, sizeof *si->lpLcl)
+            && !IsBadReadPtr(si->lpLcl->lpGbl, sizeof *si->lpLcl->lpGbl))
+            g = si->lpLcl->lpGbl->lpDD;
+    }
+    if (g && !IsBadReadPtr(g, sizeof *g) && g->vmiData.dwNumHeaps < 16
+        && !IsBadReadPtr(g->vmiData.pvmList, g->vmiData.dwNumHeaps * sizeof(VIDMEM))) {
+        for (i = 0; i < g->vmiData.dwNumHeaps; i++) {
+            LPVIDMEM v = &g->vmiData.pvmList[i];
+            LPVMEMHEAP h = v->lpHeap;
+            out("sterta %lu: flagi %02lx, %08lx-%08lx, caps %08lx", i, v->dwFlags, v->fpStart,
+                v->fpEnd, v->ddsCaps.dwCaps);
+            if (h && !IsBadReadPtr(h, 8 * sizeof(DWORD)))
+                out(", GARTLin %08lx, GARTDev %08lx, rozmiar %lu KB, zatwierdzone %lu KB",
+                    h->fpGARTLin, h->fpGARTDev, h->dwTotalSize >> 10, h->dwCommitedSize >> 10);
+            out("\r\n");
+        }
+    } else
+        out("sterty: DDRAWI_DIRECTDRAW_GBL nieczytelny\r\n");
+    out("nr  liniowy   AGP       zapis 4 B  ten sam adres\r\n");
+    for (k = 0; k < nt; k++) {
+        LPDDRAWI_DDRAWSURFACE_INT si = (LPDDRAWI_DDRAWSURFACE_INT)t[k];
+        DWORD phys = 0;
+        ZeroMemory(&d, sizeof d);
+        d.dwSize = sizeof d;
+        if (IDirectDrawSurface_Lock(t[k], NULL, &d, DDLOCK_WAIT | DDLOCK_WRITEONLY, NULL) != DD_OK)
+            continue;
+        if (!IsBadReadPtr(si->lpLcl->lpGbl, sizeof *si->lpLcl->lpGbl)) {
+            LPDDRAWI_DDRAWSURFACE_GBL sg = si->lpLcl->lpGbl;
+            LPDDRAWI_DDRAWSURFACE_GBL_MORE m = NULL;
+            if (!IsBadReadPtr((BYTE *)sg - 4, 4))
+                m = GET_LPDDRAWSURFACE_GBL_MORE(sg);
+            if (m && !IsBadReadPtr(m, 8))
+                phys = m->fpPhysicalVidMem;
+        }
+        {
+            BYTE *p = (BYTE *)(((DWORD)d.lpSurface + 31) & ~31u);
+            out("%3d %08lx  %08lx  %5lu MB/s  %4lu M/s\r\n", k, (DWORD)d.lpSurface, phys,
+                rate(w4, p, 16384), same_rate_small(p));
+        }
+        IDirectDrawSurface_Unlock(t[k], NULL);
+    }
+    for (k = 0; k < nt; k++)
+        IDirectDrawSurface_Release(t[k]);
+}
+
 static volatile BYTE *M;
 static BYTE cr_rd(BYTE i) { BYTE x = M[0x3D4], v; M[0x3D4] = i; v = M[0x3D5]; M[0x3D4] = x; return v; }
 static void cr_wr(BYTE i, BYTE v) { BYTE x = M[0x3D4]; M[0x3D4] = i; M[0x3D5] = v; M[0x3D4] = x; }
-static int g_burst, g_retry, g_window;
+static int g_burst, g_retry, g_window, g_agpmap;
 
 static DWORD cfg_rd(DWORD dev, DWORD reg)
 {
@@ -221,6 +320,12 @@ static int run(void)
     if (DirectDrawCreate(NULL, &dd, NULL) != DD_OK)
         return 3;
     IDirectDraw_SetCooperativeLevel(dd, NULL, DDSCL_NORMAL);
+    if (g_agpmap) {
+        agp_map(dd);
+        IDirectDraw_Release(dd);
+        VirtualFree(ram, 0, MEM_RELEASE);
+        return 0;
+    }
     for (i = 0; i < NSURF; i++) {
         ZeroMemory(&d, sizeof d);
         d.dwSize = sizeof d;
@@ -265,6 +370,32 @@ static int run(void)
         }
     } else {
         measure(s, n, fb);
+        if (!g_burst && !g_retry) {
+            LPDIRECTDRAWSURFACE t[2];
+            int nt = 0, k;
+            for (k = 0; k < 2; k++) {
+                ZeroMemory(&d, sizeof d);
+                d.dwSize = sizeof d;
+                d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT;
+                d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY | DDSCAPS_NONLOCALVIDMEM;
+                d.dwWidth = d.dwHeight = 256;
+                if (IDirectDraw_CreateSurface(dd, &d, &t[nt], NULL) != DD_OK) {
+                    out("tekstura AGP %d: CreateSurface nie udal sie\r\n", k);
+                    break;
+                }
+                nt++;
+            }
+            for (k = 0; k < nt; k++) {
+                ZeroMemory(&d, sizeof d);
+                d.dwSize = sizeof d;
+                if (IDirectDrawSurface_GetSurfaceDesc(t[k], &d) == DD_OK)
+                    out("tekstura %d: caps %08lx (%s), pitch %ld\r\n", k, d.ddsCaps.dwCaps,
+                        (d.ddsCaps.dwCaps & DDSCAPS_NONLOCALVIDMEM) ? "AGP" : "nie AGP", d.lPitch);
+            }
+            measure(t, nt, fb);
+            for (k = 0; k < nt; k++)
+                IDirectDrawSurface_Release(t[k]);
+        }
     }
         if (g_burst) {
             cr_wr(0x39, cr39);
@@ -293,6 +424,7 @@ void WinMainCRTStartup(void)
         g_burst = *a == 'b';
         g_retry = *a == 'r';
         g_window = *a == 'w';
+        g_agpmap = *a == 'a';
     }
     if (bench_open(path) < 0)
         ExitProcess(255);

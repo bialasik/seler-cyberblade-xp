@@ -408,8 +408,42 @@ który może go zamknąć.
 
 ### D7. Tekstury w AGP (P3)
 
-- Oryginał zgłasza 15 MB lokalnie i 20 MB w AGP (`AGPTexSys=1`). Zmierzyć w „Texture rendering
-  speed”, ile kosztuje próbkowanie z AGP; ewentualnie lepszy wybór tekstur lokalnych.
+- Oryginał zgłasza 15 MB lokalnie i 20 MB w AGP (`AGPTexSys=1`). DirectDraw kładzie tekstury
+  najpierw w pamięci karty, do AGP trafiają po jej zapełnieniu albo na żądanie aplikacji
+  (`DDSCAPS_NONLOCALVIDMEM`).
+- **Pomiar 20.12.2026** (`D3DBENCH a`, pełny ekran 640×480, `PCIRetryOff` = „1”, logi w
+  `work/results/agptex/`; nowa scena 20 `upload`: jak `texfree`, ale procesor zapisuje 8 razy
+  całą teksturę 256×256, czyli 1 MB na klatkę):
+
+| Test | pamięć karty | AGP |
+| --- | ---: | ---: |
+| 20 upload, 1 MB zapisu procesora do tekstury na klatkę | 16,6 ms | 23,9–24,1 ms |
+| 12 tex1, pomniejszanie bez mipmap | 10,0 ms | 8,4 ms (w jednym z dwóch przebiegów 10,0 ms) |
+| 3 filltex, 8 ekranów, powiększanie | 20,0 ms | 20,8 ms (13.12: 20,0 ms) |
+| 19 mip | 3,34 ms | 3,34 ms |
+| 18 nolock, prostokąt z teksturą i 2000 trójkątów | 8,3 ms | 6,7 ms |
+
+  Próbkowanie z AGP nie jest wolniejsze, a przy pomniejszaniu bez mipmap bywa szybsze. Wolniejsze
+  jest wczytywanie tekstur procesorem.
+- **Sterta tekstur AGP jest niebuforowana** (pewne, WCTEST tryb `a`). DirectDraw ma stertę AGP
+  F0C00000–F1FFFFFF (liniowo D121E000–D261DFFF, flagi 0x19 z ISWC, 20 MB zatwierdzone). We
+  wszystkich 160 teksturach 256×256 zapis słowami 4 B idzie 65 MB/s (8–16 B: 132 MB/s), a pod ten
+  sam adres 16 mln zapisów na sekundę; przy łączeniu zapisów byłoby kilkaset milionów. Bufory list
+  HAL-a w tej samej aperturze (F2000000–F2BFFFFF) mają łączenie zapisów: 588 MB/s (docs/09).
+  Dla porównania zapis do pamięci karty to ok. 195 MB/s.
+- **Przyczyna (prawdopodobna, z kodu `vgartd.vxd`).** `vgartd` dzieli aperturę na pół. Rezerwacje
+  z flagą łączenia zapisów (tak DirectDraw rezerwuje stertę z ISWC) bierze z dolnej połowy,
+  pozostałe (bufory list mini-VDD) z górnej. Przy starcie ustawia rejestry MTRR tak, by dolna
+  połowa miała typ WC, a górna UC. Pomiar pokazuje odwrotnie: sterta w dolnej połowie jest UC,
+  listy w górnej WC. Dlaczego, rozstrzygnie dopiero odczyt MTRR, który wymaga ring 0. Możliwe, że
+  MTRR mają inny układ, niż zakłada `vgartd` (BIOS albo inny sterownik), albo `vgartd` dostał
+  inny adres apertury.
+- **Co dałaby poprawka:** wczytywanie tekstur do AGP 65 → ok. 590 MB/s, czyli szybciej niż do
+  pamięci karty. Dotyczy tylko gier, które trzymają tekstury w AGP (po zapełnieniu ok. 15 MB):
+  czas ładowania i doczytywanie tekstur w trakcie gry, a nie FPS w stałej scenie. Wymaga kodu
+  ring 0 (odczyt i zapis MTRR), czyli własnego VxD. To nie jest zmiana taktowania ani timingów,
+  ale błędny MTRR może zawiesić system. ICD trzyma tekstury w pamięci karty (docs/09), więc
+  OpenGL tego nie dotyczy.
 
 ### D8. CPU w `DrawPrimitives2` i badania (P3)
 
