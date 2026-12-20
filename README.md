@@ -6,9 +6,7 @@ Trident/Toshiba driver lacks, and speeds up DirectDraw/Direct3D. Read the docume
 in [English](docs/) or [Polish](docs-pl/).
 
 - **`gl/` – `TRIDGL.DLL`**: hardware OpenGL driver (ICD) built on the Mesa 7.8.2 core. The
-  original Toshiba package only has Microsoft's software OpenGL. Quake 3 Demo `demo001`,
-  16 bpp, full screen: 61.6 fps at 640×480 and 29.7 fps at 1024×768 (about Riva TNT2 M64
-  level, `docs/28`).
+  original Toshiba package only has Microsoft's software OpenGL.
 - **`hal/` – `TRID9910.DLL`**: DirectDraw/Direct3D HAL proxy. It loads the original HAL
   (`TRI9910O.DLL`) and, in `new` mode, takes over part of the callbacks (Blt, Lock, Flip,
   status; `docs/06`). It also gives the ICD access to the chip (`hal/tridicd.h`).
@@ -20,6 +18,23 @@ in [English](docs/) or [Polish](docs-pl/).
   plans. Start with the [project handover](docs/10-handover.md) or its
   [Polish original](docs-pl/10-przekazanie.md). Document numbers match across languages.
   [CLAUDE.md](CLAUDE.md) contains additional project notes in Polish.
+
+## Benchmark highlights
+
+Measured on a Toshiba Tecra 8200 with a CyberBlade XP under Windows 98 SE.
+The full-screen OpenGL tests used triple buffering (`flipbufs=3`) and `lazyfinish=1`.
+
+| Benchmark | Test conditions | Result |
+| --- | --- | ---: |
+| [Quake III Arena Demo](docs/09-opengl-performance-16bpp.md) | `demo001`, 640×480, 16 bpp, full screen | **61.6 fps** |
+| [Quake III Arena Demo](docs/09-opengl-performance-16bpp.md) | `demo001`, 1024×768, 16 bpp, full screen | **29.7 fps** |
+| [Serious Sam: The First Encounter Demo](docs/09-opengl-performance-16bpp.md) | 80-second intro and demo, 640×480, full screen | **49.6 fps** |
+| [Quake II Demo 3.14](docs/07-opengl.md) | `q2demo1.dm2`, 640×480, windowed, two passes | **51.3 fps** |
+| [3DMark 2000 Pro](docs/06-new-hal-mode.md) | Build 340, 1024×768, 16-bit color and Z, triple buffering, `new` HAL | **1,668 points** |
+
+In the [DirectDraw test](docs/06-new-hal-mode.md) with 1 ms of CPU work per frame,
+the new HAL cut frame time in half, from **3.33 ms** with the original driver to **1.66 ms**.
+A single Blt call took **1.1–1.2 µs**, down from **8–9 µs**.
 
 ## Requirements
 
