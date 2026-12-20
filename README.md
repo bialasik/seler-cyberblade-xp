@@ -1,4 +1,6 @@
-# Sterownik Windows 98 dla Trident CyberBlade XP (Toshiba Tecra 8200)
+# Seler Driver for Trident CyberBlade XP
+
+Sterownik Windows 98 dla Trident CyberBlade XP (Toshiba Tecra 8200).
 
 *Windows 98 OpenGL ICD and DirectDraw/Direct3D HAL extension for the Trident CyberBlade XP
 (PCI 1023:9910) in the Toshiba Tecra 8200, written from scratch. Documentation is in Polish.*

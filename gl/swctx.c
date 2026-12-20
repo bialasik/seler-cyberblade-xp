@@ -526,7 +526,7 @@ static const GLubyte *drv_get_string(GLcontext *ctx, GLenum name)
     case GL_EXTENSIONS:
         return (const GLubyte *)(c->ext ? c->ext : build_ext_string(c));
     case GL_VENDOR:
-        return (const GLubyte *)"tecra-xp-driver";
+        return (const GLubyte *)"Seler Driver";
     case GL_RENDERER:
         return (const GLubyte *)(tgl_cfg.null ? "CyberBlade XP (tridgl null)"
                                  : c->draw && c->draw->vram ? "CyberBlade XP (tridgl)"
