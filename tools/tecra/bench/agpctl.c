@@ -2,7 +2,11 @@
  * AGPCTL.EXE: pola 0x236C (AGP po stronie układu) a szybkość pobierania listy komend.
  * Diagnoza do docs/33, punkt D0.0. Kod własny.
  *
- *   AGPCTL [plik_wyników]
+ *   AGPCTL [plik_wyników] [p]
+ *
+ * Tryb p: bez zmian rejestrów, tylko przerwa między odczytami stanu listy (0x2370, 0x2800)
+ * w czasie jej trwania: 0, 1, 5, 20, 100 us. Sprawdza, czy odpytywanie karty przez procesor
+ * (odczyty MMIO idą tą samą magistralą AGP) spowalnia pobieranie listy.
  *
  * Znaczenie pól według karty katalogowej CyberBlade i1 (VIA VT8601A), rejestr 0x236C:
  * bit 23 High Priority Command Enable, bit 22 Long Read Command Enable, bity 21-19 priorytet
@@ -98,6 +102,22 @@ static void execute(const char *tests)
     int r = 0;
 
     logf("przed: 0x2364 %08lx  0x2368 %08lx  0x236C %08lx\r\n", o2364, o2368, orig);
+    if (tests && *tests == 'p') {
+        static const DWORD gaps[] = { 0, 1, 5, 20, 100, 0 };
+        char name[32];
+        for (i = 0; i < sizeof gaps / sizeof gaps[0]; i++) {
+            g_poll_gap_us = gaps[i];
+            wsprintfA(name, "przerwa %lu us", gaps[i]);
+            if (probe(name) < 0) {
+                g_poll_gap_us = 0;
+                cr3a_pulse();
+                logf("puls CR3A\r\n");
+                break;
+            }
+        }
+        g_poll_gap_us = 0;
+        return;
+    }
     for (i = 0; i < sizeof variants / sizeof variants[0]; i++) {
         W(0x236C, orig | variants[i].bits);
         r = probe(variants[i].name);
@@ -150,12 +170,16 @@ void WinMainCRTStartup(void)
     char *p = bench_args(), *a, *path = "C:\\TRIDTEST\\AGPCTL.TXT";
     int code;
 
+    char *mode = "";
+
     if ((a = next_arg(&p)))
         path = a;
+    if ((a = next_arg(&p)))
+        mode = a;
     if (bench_open(path) < 0)
         ExitProcess(255);
     out("AGPCTL\r\n");
-    code = run("");
+    code = run(mode);
     out("koniec, kod %d\r\n", code);
     bench_close();
     ExitProcess((UINT)code);

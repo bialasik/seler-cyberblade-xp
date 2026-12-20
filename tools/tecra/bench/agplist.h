@@ -30,6 +30,7 @@ static int g_stuck;
 static DWORD *g_buf;                        /* adres liniowy pożyczonego bufora */
 static DWORD g_agp, g_start_mode;
 static DWORD g_save[MAX_BYTES / 4];
+static DWORD g_poll_gap_us;                 /* przerwa między odczytami stanu, gdy lista trwa */
 
 static inline unsigned long long rdtsc(void)
 {
@@ -54,6 +55,12 @@ static int wait_done(void)
 
     while (ok < 5) {
         ok = list_idle() ? ok + 1 : 0;
+        if (!ok && g_poll_gap_us) {
+            /* Odczekanie bez dostępu do karty (sam licznik TSC). */
+            unsigned long long t1 = rdtsc();
+            while (rdtsc() - t1 < g_cyc_us * g_poll_gap_us)
+                ;
+        }
         if (rdtsc() - t0 > g_cyc_us * 200000) {
             g_stuck = 1;
             return -1;

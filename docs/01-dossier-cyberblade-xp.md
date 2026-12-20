@@ -311,7 +311,7 @@ Te odpowiedzi zmieniają plan, a większość da się zmierzyć na Twoim egzempl
 - [x] Czy XP ma kolejkę komend lub DMA (odpowiedniki I/O 0x2300–0x23B0 z i1)? Tak: listy komend przez bus master od 0x2300 jak w i1, a kolejka zapisów w pamięci karty z i1 (0x23B0/0x23B4) w XP siedzi pod 0x2F00–0x2F08 z bitem 22 rejestru 0x2C04 (`docs/03`, `docs/05`, 12.12.2026).
 - [ ] Znaczenie 0x2125 bit 6, 0x2126 oraz 0x2150/0x2154.
 - [ ] Gdzie jest port danych dla color-expand: 0x2160, 0x8580 czy 0x10000?
-- [ ] Porównać wersję VBIOS w RAM Tecry (C000:0000) z [obrazem z aktualizacji systemowej 1.60](17-tnl-sterownik-i-vbios.md). W pakiecie jest VBIOS 1.70 deklarujący VBE 2.0 przy zapytaniu VBE2.
+- [x] Porównać wersję VBIOS w RAM Tecry (C000:0000) z [obrazem z aktualizacji systemowej 1.60](17-tnl-sterownik-i-vbios.md). Tecra ma VBIOS 1.60; 1.70 różni się tylko biegunowością synchronizacji w jednym trybie CRT, bez wpływu na wydajność (20.12.2026).
 
 ## Źródła
 

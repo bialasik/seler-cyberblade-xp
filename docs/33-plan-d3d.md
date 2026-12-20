@@ -162,6 +162,103 @@ zamknięty: rejestrów arbitrażu nie zmieniamy. Uwaga: bloki SR50–SRBF i CR66
 uruchomieniami Windows także bez testów (`vgaregs-128boot.txt` wobec `vgaregs.txt`), więc ich
 zmiana po teście nie świadczy o uszkodzeniu.
 
+**VBIOS: CR1B–CR1D to najpewniej timingi pamięci, nie arbitraż (20.12.2026, `VIDEO.ROM`
+z C000 po starcie, `work/results/rom37/`).** VBIOS 1.60 ustawia CR1B, CR1C i CR1D w tej samej
+procedurze startowej, która programuje zegar pamięci (PLL w SR16/SR17). Obie wartości bierze
+z tablic indeksowanych tym samym numerem częstotliwości; dla Tecry numer jest stały (3).
+Częstotliwość policzona z PLL (14,318 MHz × (N+8) / ((M+2) · 2^K), N = SR16,
+M = SR17 bity 0–5, K = SR17 bity 6–7):
+
+| MCLK | SR16 SR17 | CR1B CR1C CR1D |
+| ---: | --- | --- |
+| 100 MHz | 30 80 | 65 9C 63 |
+| 125 MHz | 3E 42 | 65 9C 63 |
+| **133 MHz (Tecra)** | **D7 84** | **75 9D 63** |
+| 143 MHz | 3E 05 | 75 9D 63 |
+| 150 MHz | 22 40 | 75 9D 63 |
+| 165 MHz | 26 40 | 85 A6 64 |
+| 188 MHz | 54 05 | A5 A7 64 |
+| 202 MHz | 5B 05 | A5 A7 64 |
+
+Wartości odczytane na Tecrze (CR1B 75, CR1C 9D, CR1D 63, SR16/SR17 D7/84) zgadzają się
+z wierszem 133 MHz (pewne). Trzy bajty rosną razem z zegarem pamięci i nie zależą od trybu
+obrazu, a CR1A VBIOS zeruje osobno. Tak zachowują się parametry czasowe kontrolera SDRAM
+(liczby taktów), nie liczniki arbitra. Opis z karty i1 (liczniki „kill”) w XP najpewniej nie
+obowiązuje (prawdopodobne). To tłumaczy wynik CR1C = 00: pozorne wypełnienie ponad limit szyny
+i zepsute dane wyglądają jak za krótkie timingi. Zmiana CR1B–CR1D to zmiana timingów SDRAM,
+której zgodnie z zasadą projektu z 13.12.2026 nie robimy. Pierwszy przebieg ARBTEST zrobił to
+nieświadomie; dalszych prób nie będzie.
+
+**Nagłówki PCI karty i mostków (20.12.2026, `PCIHDR.EXE`, tylko odczyt,
+`work/results/d3d/pcihdr.txt`).**
+
+| Urządzenie | Rejestr | Wartość | Znaczenie |
+| --- | --- | --- | --- |
+| karta 01:00.0 | komenda / stan | 0007 / 0230 | I/O, pamięć i bus master włączone; 66 MHz, lista kapsuł |
+| karta | latency timer (0x0D) | **0x08** | 8 taktów; liczy się tylko w transakcjach PCI (FRAME#), gdy mostek zabierze GNT# |
+| karta | cache line size (0x0C) | **0x00** | nieustawiony: karta jako master PCI może używać tylko zwykłego Memory Read, nie Memory Read Line/Multiple |
+| karta | AGP stan / komenda | 20000207 / 1F000304 | 1/2/4×, SBA; włączone 4×, SBA, 32 żądania |
+| mostek AGP 00:01.0 | latency primary / secondary | 0x40 / 0x40 | |
+| mostek AGP | okno pamięci, sterowanie | F7F00000–FDFFFFFF, 0x08 | VGA włączone |
+| host 00:00.0 (82815) | AGP stan / komenda (kapsuła 0xA0) | 1F000207 / 00000304 | 4×, SBA |
+| host | APBASE (0x10), rozmiar (0xB4) | F0000000, 0x30 | apertura 64 MB (APSIZE bit 3 = 0, pewne z karty katalogowej 82815EM) |
+
+Jeśli układ pobiera listy potokowymi żądaniami AGP (SBA), latency timer i cache line size nie
+mają znaczenia. Jeśli pobiera je zwykłymi odczytami PCI przez magistralę AGP, cache line size 0
+ogranicza go do Memory Read, a 82815 może wtedy oddawać krótkie serie z pełnym opóźnieniem
+pamięci na każdą; 171 MB/s (poniżej szczytu nawet AGP 1×, 266 MB/s) pasuje do takiego obrazu.
+
+Pomiar (20.12.2026, `PCIW.EXE` + `AGPCTL.EXE`, `work/results/d3d/PCIA0..2.txt`, `pciw.txt`):
+zapis cache line size 8 do karty nie trzyma się (odczyt 0), więc karta tego rejestru nie ma
+i nie używa Memory Read Line/Multiple (pewne). Latency timer 0x40 przyjęty, a pobieranie listy
+bez zmian: 23,3 ns na słowo przed, w trakcie i po (171 MB/s). Po teście karta ma znowu 0x08
+(zrzut `pcihdr2.txt` zgodny z wyjściowym). Ustawienia magistrali po stronie PCI nie ograniczają
+więc list; najbardziej prawdopodobną granicą zostaje czytnik poleceń układu (ok. 3 takty na
+słowo).
+
+**Chipset 82815EM i strona procesora (20.12.2026, karta katalogowa Intel 82815EM GMCH2-M,
+`WCTEST.EXE`, `AGPCTL.EXE p`).** Wszystko, co dotyczy komunikacji karty z systemem, jest ustawione
+poprawnie albo nie ma wpływu na wydajność:
+
+| Rejestr / pomiar | Na Tecrze | Ocena |
+| --- | --- | --- |
+| AGP Fast Writes | brak | 82815EM ich nie obsługuje (karta katalogowa: „does not support the use of AGP Fast Writes”), karta też ma bit zgaszony; zapis procesora do karty idzie jako PCI (pewne) |
+| GMCHCFG 0x50, APCONT 0x51 | 0x40, 0x06 | stały priorytet arbitra (zalecany), apertura włączona i zablokowana po konfiguracji |
+| AGPCTRL 0xB0 | 0x80 | bufor przekładu adresów apertury (GTLB) włączony (zwykła praca) |
+| AMTT 0xBC, LPTT 0xBD | 0x00, 0x00 | domyślne Intela: minimalny czas posiadania magistrali dla mastera PCI i dla żądań AGP niskiego priorytetu wyłączony |
+| ATTBASE 0xB8 | 0x00000000 | dziwne przy działających listach z apertury (F2000000+); nie wyjaśnione, na działanie nie wpływa |
+| zapis procesora do pamięci karty | 116 MB/s przy zapisie po 4, 8, 16 B i `movntps` | write-combining działa (pewne: milion zapisów pod ten sam adres 422 mln/s, jak w RAM-ie); paczka 32 B trwa ok. 275 ns, czyli ok. 18 taktów AGP zamiast 10–11 przy pełnym burście; granicą jest karta albo ścieżka zapisu procesor→AGP w 82815 (bez ustawień) |
+| CR39 (interfejs magistrali karty) | 0x05 | oryginalny `.drv` gasi bit 1 (CR39 = CR39 & ~2 \| 5), Linux tridentfb ustawia \|= 6; próba 0x07 (`WCTEST b`): bit 1 to burst odczytu (odczyt MMX 6 → 9 MB/s), zapis bez zmian, dane bez błędów (pewne); bit 2 (burst zapisu) już włączony |
+| MISCC 0x72 | 0x0000 | bez ograniczania przepustowości pamięci (power throttle wyłączony) |
+| PCI retry karty (CR55 bity 6–7, CR62 bit 6) | włączone (CR55 0x9F, CR62 0x40) | **próba z wyłączonym (`WCTEST r`, 20.12.2026): zapis procesora do pamięci karty 116 → 191–198 MB/s (+65%), dane bez błędów, odczyt bez zmian (pewne).** To samo robi oryginalny `.drv` przy wartości `PCIRetryOff` = „1” w `tConfig` (G+0x62 bit 19, domyślnie 0; przy ustawianiu trybu CR55 &= 0x3F, przy powrocie z DOS-a CR62 &= 0xBF) |
+| zapis procesora do pamięci list AGP | 588 MB/s (docs/09) | write-combining działa |
+| odczyt procesora z pamięci karty | 5 MB/s słowami 4 B, 6 MB/s MMX 8 B | ok. 800 ns na odczyt; sterownik i ICD i tak ich unikają |
+| odpytywanie stanu listy co 0, 1, 5, 20, 100 µs | 23,3 ns na słowo za każdym razem | odczyty MMIO procesora nie zabierają karcie magistrali (pewne); AMTT i LPTT nie mają tu czego poprawiać |
+
+**`PCIRetryOff` = „1” na Tecrze (20.12.2026, `work/results/pciretry/`).** Po wpisie i restarcie
+`.drv` sam ustawia CR55 = 0x1F i CR62 = 0x00 (sprawdzone VGAREGS). Wyniki przed → po:
+
+| Test | Retry włączone | Retry wyłączone |
+| --- | --- | --- |
+| WCTEST, zapis procesora do pamięci karty | 116 MB/s | 191–197 MB/s, dane bez błędów |
+| D3DBENCH (19 scen, pełny ekran) | | bez zmian w granicach 1–2% (`texlock` 8706 → 8626 µs, `texfree` 8658 → 8498 µs) |
+| DDTEST | | bez zmian (wypełnianie 150 → 160 µs, jeden przebieg) |
+| Quake 3 `demo001` 640×480, pełny ekran / okno | 51,1 / 48,4 fps | 51,1 / 48,5 fps |
+| Quake 2 `q2demo1` 640×480 w oknie | 51,3–51,4 fps (wcześniejsze przebiegi) | 51,1–51,3 fps |
+| GDISTRES 127 s z D3DBENCH ×9 | | bez zawieszenia, 0 złych pikseli (432 sprawdzone, reszta zasłonięta) |
+| GDISTRES z Quake 3 w oknie | | bez zawieszenia, 0 złych pikseli ze 100 224; Quake 3 45,3 fps przy obciążeniu GDI |
+
+Wniosek: gry i testy ograniczone przez układ nie zyskują, bo w trakcie rysowania procesor prawie
+nie pisze do pamięci karty. Zysk dotyczy GDI (`.drv` rysuje programowo wprost do pamięci karty),
+wczytywania tekstur, wideo i rysowania programowego w ICD. W testach stabilności (ok. 3 minuty pod
+obciążeniem list i GDI) bez zawieszeń; dłuższe użytkowanie do sprawdzenia. Wyłączenie:
+`regedit /s C:\TRIDTEST\PCIRON.REG` i restart.
+
+Jedyne ustawienia, które mogłyby jeszcze coś zmienić, to AMTT i LPTT przy dużym ruchu procesora
+do karty w tym samym czasie co pobieranie listy. Lista potrzebuje jednak 171 MB/s z 1066 MB/s
+magistrali AGP 4×, a zapis procesora do karty to najwyżej ok. 195 MB/s, więc zapasu jest dużo;
+nie testuję ich. Rejestrów pamięci RAM (DRAMT, PAM, BUFF_SC = siła buforów) nie ruszam.
+
 Pola AGP są czystymi ustawieniami protokołu i kolejności żądań, nie zegarami ani timingami.
 Najgorszy skutek błędnego ustawienia to zawieszenie układu, z którego wychodzi się restartem.
 Pola arbitrażu pamięci przy złym ustawieniu mogą dać migotanie albo śmieci na ekranie (kolejka obrazu

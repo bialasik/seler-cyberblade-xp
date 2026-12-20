@@ -63,6 +63,27 @@ mogą umknąć tej metodzie. Sam VBIOS wystarcza do uruchomienia wyświetlania
 i może w ogóle nie inicjalizować silnika 3D. Dlatego jego wynik waży mniej
 od analizy HAL-a.
 
+### VBIOS 1.60 w Tecrze a VBIOS 1.70 z aktualizacji (20.12.2026)
+
+Tecra ma BIOS systemowy 1.50 i **VBIOS 1.60** z 14.02.2001 (zrzut z flash i z C0000,
+`work/results/rom-2026-12-20b/`, zgodny bajtowo z nocnym `work/results/rom37/`). Aktualizacja
+systemowa 1.60 niesie VBIOS 1.70 z 09.10.2001 (`tecra.rom` wyżej). Porównanie bajtowe z
+dopasowaniem przesunięć (pewne):
+
+- Jedyna zmiana w kodzie to dodatkowa instrukcja `xor ah, 40h` w 1.70 pod +44BF, w gałęzi
+  ustawiającej bity 6–7 rejestru Misc Output (3C2h, biegunowość synchronizacji poziomej
+  i pionowej). Odwraca biegunowość synchronizacji poziomej w tej gałęzi. Pasuje do wpisu
+  w historii BIOS-u 1.60: „some CRTs will not display when set to 1024x768 simultaneous
+  display mode”.
+- Reszta z ok. 540 różniących się miejsc to przesunięte o 2 bajty wskaźniki i skoki (wstawione
+  3 bajty, usunięty 1 bajt wypełnienia), napis wersji i daty oraz bajty sumy kontrolnej.
+- Tablice zegara pamięci (SR16/SR17) i CR1B–CR1D, numer częstotliwości (3, czyli 133 MHz),
+  tablice startowe SR i CRTC (+2818, +2840) oraz tablice trybów są identyczne.
+
+Wniosek: VBIOS 1.70 nie zmienia nic, co wpływa na wydajność 2D lub 3D. Historia zmian BIOS-u
+systemowego 1.60 też nie wymienia niczego związanego z grafiką poza tym jednym przypadkiem
+monitora CRT (zmianę rejestru AGP chipsetu wprowadził już BIOS 1.40, Tecra ma 1.50).
+
 ## 2. Czy desktopowy Blade XP otwiera dodatkową ścieżkę
 
 W [pakiecie 1047034](https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=20c59293-d24c-4408-9d6e-e863deed59b7)
