@@ -23,3 +23,35 @@ The first ICD profile showed an average of 632 ms per frame (149 frames, about 1
 The result on the Tecra for a 600×450 window at 16 bpp with the limit set to maximum is **21.67 FPS**, according to the counter in Options → Graphics → Advanced with OpenGL selected. In a profile of the whole menu transition, 228 frames took an average of 46.55 ms per frame. Of 69,633 rectangles, 223 identical-image replays were skipped. Startup took about 10 s. Logs and screenshot are local in `work/tibia/` (`closed.log`, `test5.log`, `d.bmp`). The result covers the menu, without logging in.
 
 `GLBENCH.EXE C:\TRIDTEST\GLPB.TXT w` passed on the Tecra (exit code 0). It checks pbuffer creation, channels and alpha test, clipping to buffer dimensions, texture change after copy, buffer clear, and reading the shared texture from a window context.
+
+## Tibia 7.6 on the desktop, DirectDraw (21 Dec 2026)
+
+The client in `TIBIA\Tibia76\tibia76` uses DirectDraw. On a 1024×768×16
+desktop with the frame limit at 201, the menu shrinks a 640×480 background
+to 600×450. The HAL trace showed about 221 ms between the second surface
+Lock and the first Unlock. Both locks disappeared at 640×480.
+
+| Window | Before | After | Final sample |
+| --- | ---: | ---: | ---: |
+| 600×450 | 4.33 FPS | 40.65 FPS | 244 / 6.003 s |
+| 640×480 | 66.50 FPS | 66.08 FPS | 397 / 6.008 s |
+
+Estimates use GetBltStatus counts (one per menu cycle with 476 SetColorKey
+calls). Both screenshots matched their respective baselines byte for byte.
+No login or gameplay test. Local samples in `work/t76` (base, s640, final, final640).
+
+In new mode with blt=1, `hal/newhal.c` wraps DirectDraw's emulated Blt
+(HEL) at CreateSurface. It routes unclipped SRCCOPY with WAIT between
+distinct local 16-bit surfaces to the HAL under Win16Mutex for a 16:15
+reduction on both axes up to 450,000 output pixels. Advertising BLTSTRETCH
+caused E_NOTIMPL for other ratios. Preserving the original caps and passing
+other operations to HEL restored 599×449.
+
+Sample x comes from x + floor((x + 7) / 15), likewise for y. This gives
+41 × 31 unscaled copies for the background. With a single windowed D3D
+context in the calling process, the driver batches copies via field +0x284
+as in E1, restoring it after each operation and using normal synchronization
+for the last copy. Trial builds reached 24.2 FPS without batching and
+49.7 FPS with global e1=1. E1 remains off by default (docs/06).
+DDTEST 12 and 13 checked pixels, margins and HEL with a source key.
+Both passed.

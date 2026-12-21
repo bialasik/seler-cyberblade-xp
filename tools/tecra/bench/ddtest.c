@@ -307,6 +307,39 @@ static int run(DWORD mult)
         }
     }
 
+    /* 12. Redukcja 16:15 jak w menu Tibii. Sprawdź również marginesy. */
+    for (i = 0; i < 2; i++) {
+        RECT src = { 7, 9, 247, 233 }, dst = { 11, 17, 236, 227 };
+        DWORD x, y, bad = 0;
+        /* Druga próba z kluczem trafia do emulacji DirectDraw. */
+        mark(12 + i);
+        fx.ddckSrcColorkey.dwColorSpaceLowValue = KEY;
+        fx.ddckSrcColorkey.dwColorSpaceHighValue = KEY;
+        CHECK(35, put_pattern(b, 2));
+        CHECK(36, IDirectDrawSurface_Blt(b, &dst, a, &src,
+                                        DDBLT_WAIT | (i ? DDBLT_KEYSRCOVERRIDE : 0), i ? &fx : NULL));
+        ZeroMemory(&d, sizeof d);
+        d.dwSize = sizeof d;
+        CHECK(37, IDirectDrawSurface_Lock(b, NULL, &d, DDLOCK_WAIT, NULL));
+        for (y = 0; y < SURF_H; y++)
+            for (x = 0; x < SURF_W; x++) {
+                WORD want = pat(x, y, 2);
+                if (x >= 11 && x < 236 && y >= 17 && y < 227) {
+                    WORD sv = pat(7 + ((2 * (x - 11) + 1) * 240 - 1) / 450,
+                                  9 + ((2 * (y - 17) + 1) * 224 - 1) / 420, 1);
+                    if (!i || sv != KEY)
+                        want = sv;
+                }
+                bad += ((WORD *)((BYTE *)d.lpSurface + y * d.lPitch))[x] != want;
+            }
+        IDirectDrawSurface_Unlock(b, NULL);
+        out("skalowanie 16:15%s: zle piksele %lu\r\n", i ? " z kluczem" : "", bad);
+        if (bad) {
+            step = 38;
+            goto fail;
+        }
+    }
+
     mark(0);
     IDirectDrawSurface_Release(b);
     IDirectDrawSurface_Release(a);

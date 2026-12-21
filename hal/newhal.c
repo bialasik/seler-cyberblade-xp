@@ -419,6 +419,12 @@ static int flip_done(void)
 
 /* ---------- konteksty D3D: kto jest właścicielem silnika ---------- */
 
+/* Krótkie grupowanie kopii w obrębie jednego Blt tylko przy jednym
+ * kontekście w bieżącym procesie. ContextCreate, Destroy i Blt trzymają
+ * Win16Mutex. Po drugim kontekście rezygnujemy do końca sesji D3D. */
+static DWORD *g_window_flag;
+static DWORD g_window_pid;
+
 /* Dopóki istnieje kontekst D3D oryginału, silnikiem rządzi oryginał, z listami komend.
  * Konteksty liczymy we własnych opakowaniach, nie ze zmiennej oryginału. */
 static DWORD impl_context_create(void *data, CB1 orig)
@@ -445,8 +451,15 @@ static DWORD impl_context_create(void *data, CB1 orig)
          * w dwhContext), gdy cel ma rozmiar ekranu; wtedy Clear, EndScene i Blt na ekran nie
          * opróżniają list. W oknie Blt na ekran trafia do tej samej listy co rysowanie, a Lock
          * i GDI i tak czekają na koniec list, więc kolejność zostaje (docs/06). */
-        if ((g_groups & NEW_E1) && d->dwhContext && !*(DWORD *)(d->dwhContext + CTX_FULLSCREEN))
-            *(DWORD *)(d->dwhContext + CTX_FULLSCREEN) = 1;
+        g_window_flag = NULL;
+        if (d->dwhContext && !*(DWORD *)(d->dwhContext + CTX_FULLSCREEN)) {
+            if (g_groups & NEW_E1)
+                *(DWORD *)(d->dwhContext + CTX_FULLSCREEN) = 1;
+            else if (g_contexts == 1) {
+                g_window_pid = GetCurrentProcessId();
+                g_window_flag = (DWORD *)(d->dwhContext + CTX_FULLSCREEN);
+            }
+        }
     } else if (!g_contexts)
         orig_mmio(1);
     return r;
@@ -457,8 +470,10 @@ static DWORD impl_context_create(void *data, CB1 orig)
 static DWORD impl_context_destroy(void *data, CB1 orig)
 {
     D3DHAL_CONTEXTDESTROYDATA *d = data;
-    DWORD r = orig(data);
+    DWORD r;
 
+    g_window_flag = NULL;
+    r = orig(data);
     if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK && g_contexts > 0
         && !__atomic_sub_fetch(&g_contexts, 1, __ATOMIC_RELAXED)) {
         orig_mmio(1);
@@ -541,7 +556,7 @@ static int flippable(LPDDRAWI_DDRAWSURFACE_LCL l)
 #define FL_FILL   0x4000u                   /* 0x2128: wypełnienie */
 #define FL_DKEY   0x10000u                  /* 0x2128: pisz tylko tam, gdzie cel równy kluczowi */
 
-static DWORD impl_blt(void *data, CB1 orig)
+static DWORD blt_native(void *data, CB1 orig)
 {
     DDHAL_BLTDATA *b = data;
     DWORD f = b->dwFlags, dst, src = 0, w, h, sw, sh, cost;
@@ -627,6 +642,113 @@ static DWORD impl_blt(void *data, CB1 orig)
         busy_add(vid(b->lpDDSrcSurface));
     g_q_cost += cost;
     g_pending = 1;
+    b->ddRVal = DD_OK;
+    return DDHAL_DRIVER_HANDLED;
+}
+
+/* DirectDraw emuluje zmianę rozmiaru przez Lock obu powierzchni. Odczyt
+ * VRAM na CPU jest bardzo wolny. Przy małej redukcji skali kopiujemy
+ * prostokąty między pomijanymi kolumnami i wierszami silnikiem 2D. */
+static LPDDHALSURFCB_BLT g_hel_blt;
+static W16LOCK g_blt_lock;
+
+static int shrink_16_15(DDHAL_BLTDATA *b)
+{
+    DWORD w, h, sw, sh, reg;
+
+    return !b->IsClipped && b->dwFlags == (DDBLT_ROP | DDBLT_WAIT)
+        && b->bltFX.dwROP == SRCCOPY_ROP
+        && rect_ok(&b->rSrc, &sw, &sh) && rect_ok(&b->rDest, &w, &h)
+        && sw * 15 == w * 16 && sh * 15 == h * 16 && w * h <= 450000
+        && surf_reg(b->lpDD, b->lpDDSrcSurface, &reg)
+        && surf_reg(b->lpDD, b->lpDDDestSurface, &reg)
+        && vid(b->lpDDSrcSurface) != vid(b->lpDDDestSurface);
+}
+
+/* HEL odpowiada za pozostałe skale i efekty. Ustawienie BLTSTRETCH
+ * globalnie zabiera mu te operacje (Win98 po NOTHANDLED zwraca aplikacji
+ * E_NOTIMPL). Do callbacku HAL przekazujemy jedynie sprawdzony przypadek. */
+static DWORD WINAPI hel_blt(DDHAL_BLTDATA *b)
+{
+    if (shrink_16_15(b)) {
+        DDHAL_BLTDATA copy = *b;
+        DWORD result = DDHAL_DRIVER_NOTHANDLED;
+        g_blt_lock.enter(g_blt_lock.lock);
+        LPDDHAL_CALLBACKS cb = b->lpDD->lpDDCBtmp;
+        if (cb && cb->HALDDSurface.Blt && cb->HELDDSurface.Blt == hel_blt) {
+            copy.Blt = cb->HALDDSurface.Blt;
+            result = copy.Blt(&copy);
+        }
+        g_blt_lock.leave(g_blt_lock.lock);
+        if (result == DDHAL_DRIVER_HANDLED) {
+            b->ddRVal = copy.ddRVal;
+            return result;
+        }
+    }
+    return g_hel_blt(b);
+}
+
+static DWORD impl_create_surface(void *data, CB1 orig)
+{
+    DDHAL_CREATESURFACEDATA *d = data;
+    LPDDHAL_CALLBACKS cb = d->lpDD ? d->lpDD->lpDDCBtmp : NULL;
+    if (cb && d->lpDD->vmiData.ddpfDisplay.dwRGBBitCount == 16
+        && cb->HELDDSurface.dwSize == sizeof cb->HELDDSurface
+        && cb->HELDDSurface.Blt && cb->HELDDSurface.Blt != hel_blt
+        && (!g_hel_blt || g_hel_blt == cb->HELDDSurface.Blt)
+        && (g_hel_blt || !w16_init(&g_blt_lock))) {
+        g_hel_blt = cb->HELDDSurface.Blt;
+        cb->HELDDSurface.Blt = hel_blt;
+    }
+    return call_orig(orig, data);
+}
+
+static DWORD impl_blt(void *data, CB1 orig)
+{
+    DDHAL_BLTDATA *b = data, part;
+    DWORD w, h, x, y;
+    if (!shrink_16_15(b))
+        return blt_native(data, orig);
+    w = b->rDest.right - b->rDest.left;
+    h = b->rDest.bottom - b->rDest.top;
+    DWORD *flag = g_window_flag && g_window_pid == GetCurrentProcessId()
+                  && !*g_window_flag ? g_window_flag : NULL;
+    part = *b;
+    /* DirectDraw wybiera środek próbki, na granicy wcześniejszy piksel.
+     * Przy 16:15 źródło to x + (x + 7) / 15. Pierwszy odcinek ma 8
+     * pikseli, następne po 15. Limit pola wyżej ogranicza koszt podziału. */
+    for (y = 0; y < h; ) {
+        DWORD dy = y ? 15 : 8;
+        if (dy > h - y)
+            dy = h - y;
+        part.rDest.top = b->rDest.top + y;
+        part.rDest.bottom = part.rDest.top + dy;
+        part.rSrc.top = b->rSrc.top + y + (y + 7) / 15;
+        part.rSrc.bottom = part.rSrc.top + dy;
+        for (x = 0; x < w; ) {
+            DWORD dx = x ? 15 : 8;
+            if (dx > w - x)
+                dx = w - x;
+            part.rDest.left = b->rDest.left + x;
+            part.rDest.right = part.rDest.left + dx;
+            part.rSrc.left = b->rSrc.left + x + (x + 7) / 15;
+            part.rSrc.right = part.rSrc.left + dx;
+            /* Ostatnia kopia kończy listę jak zwykły Blt w oknie. */
+            if (flag && (x + dx < w || y + dy < h))
+                *flag = 1;
+            DWORD result = blt_native(&part, orig);
+            if (flag)
+                *flag = 0;
+            if (result != DDHAL_DRIVER_HANDLED)
+                return DDHAL_DRIVER_NOTHANDLED;
+            if (part.ddRVal != DD_OK) {
+                b->ddRVal = part.ddRVal;
+                return DDHAL_DRIVER_HANDLED;
+            }
+            x += dx;
+        }
+        y += dy;
+    }
     b->ddRVal = DD_OK;
     return DDHAL_DRIVER_HANDLED;
 }
@@ -967,6 +1089,7 @@ static const struct {
     DWORD group;                            /* 0: zawsze w trybie new */
     IMPL impl;
 } k_impl[] = {
+    { TRIDEV_ID(TRIDEV_TAB_DD, FIELD(DDHAL_DDCALLBACKS, CreateSurface)), NEW_BLT, impl_create_surface },
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextCreate)), 0, impl_context_create },
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextDestroy)), 0, impl_context_destroy },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Blt)), NEW_BLT, impl_blt },
@@ -1114,6 +1237,7 @@ void new_pre_init(HMODULE original)
         g_hooked = hook_dioc(original);
     if (!g_G)
         return;
+    g_window_flag = NULL;
     /* Ponowny DriverInit (nowy obiekt sterownika albo zmiana trybu). */
     if (w16_init(&w) == 0) {
         w.enter(w.lock);
