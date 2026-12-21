@@ -11,8 +11,9 @@ pixel. Fetching lightmaps does not matter: moving them to AGP does not change th
 and neither does nearest sampling ([35](35-multitexturing.md), variant 3). No way to lower
 the per-pixel cost without changing the image was found (sections 1–3). The only lever left
 is drawing fewer world pixels, i.e. overdraw (`frontsort`, `bgdefer`,
-[09](09-opengl-performance-16bpp.md)). A side finding: a mipmapped texture on unit 1 is
-sometimes sampled one level too low (section 4).
+[09](09-opengl-performance-16bpp.md)). A side finding was an ICD bug: a mipmapped texture on
+unit 1 was sampled as many levels too low as unit 0 has slots. The cause was the meaning of
+bits 0–9 of 0x2D34; fixed (section 4).
 
 ## 1. Constant lightmap (host)
 
@@ -62,9 +63,10 @@ unit 1 under Z traffic. Unit 0 pays 24–30 ns (estimate, model not verified). T
 is cheaper even than constant UV in RGB565. The reason is unknown. Quake 3 lightmaps are
 coloured, so this has no use.
 
-`lmsw` and `q3sw` (units swapped) do not measure what they were meant to: unit 1 samples a
-lower mipmap level there (section 4). Swapping units remains undecided, but after section 3
-there is no reason to pursue it.
+`lmsw` and `q3sw` (units swapped) in these runs do not measure what they were meant to: unit 1
+sampled a lower mipmap level there (ICD bug, section 4). After the fix the image is right,
+but swapping units is ruled out anyway: in perspective unit 1 picks different levels than unit
+0 (section 4), so the world image would change.
 
 ## 3. Lightmaps in AGP (`agptex=3`)
 
@@ -98,21 +100,67 @@ so little lightmap data is fetched (consistent with `q3m10` and variant 3 in 35)
 
 ## 4. Register 0x2D34 and a mipmapped texture on unit 1
 
-**Test.** In `lmsw` (unit 0: 128×128 lightmap, one slot; unit 1: 256×256 mipmapped texture
+**Symptom.** In `lmsw` (unit 0: 128×128 lightmap, one slot; unit 1: 256×256 mipmapped texture
 in slots 1–9; 1:1 scale) the checkerboard edges have a two-pixel transition with 25% and 75%
-weights. That is level 1 magnified twice (certain from the image). `lmsame` does not show it,
-but there the unit-1 chain is truncated to one slot. The hypothesis that bits 0–9 of 0x2D34
-are a unit-1 LOD bias (as in 0x2D30) rather than a slot number turned out false. An ICD
-writing the LOD bias there drew slot 0 on unit 1: in `lm` and in scene 8 of `GLBENCH z` the
-base texture instead of the lightmap (307,200 pixels differ from the reference). **Bits 5–8
-of 0x2D34 select the first slot of unit 1** (certain, as in [08](08-3d-registers.md)). The
-change was reverted; the system ICD on the Tecra was not touched.
+weights. That is level 1 magnified twice (certain from the image).
 
-**Open.** Why a mipmapped texture on unit 1 takes a level too low. Check with differently
-coloured levels (as in `GLBENCH m`) on unit 1, with unit 0 using 1, 2 and 3 slots. Rare in
-Quake 3, because lightmaps have no mipmaps (the "mipmap chain truncated … 8 + 8" log entry
-appears once per frame). It affects other programs with mipmapped textures on the second unit
-(detail textures).
+**Cause (certain).** The meaning of bits 0–9 of 0x2D34 depends on the unit-1 mipmap filter.
+The original driver (the function that sets up the stage-1 texture) writes the slot number
+into bits 5–9 only when stage 1 has no mipmap filter. With a mipmap filter it leaves the
+stage-1 LOD bias there, as 0x2D30 does for unit 0, and the first slot then comes from 0x2D38
+(bits 24–27). The ICD always wrote `first1 << 5`. Without mipmaps that correctly selects the
+slot, which is why Quake 3 lightmaps were drawn correctly. With mipmaps the chip reads it as a
+LOD bias of +first1 levels, i.e. the number of unit-0 slots. The earlier attempt that wrote a
+LOD bias into these bits for every texture broke lightmaps (without mipmaps the field selects
+the slot, and zero gave slot 0: the base texture instead of the lightmap in `lm` and in scene 8
+of `GLBENCH z`).
+
+**Fix** (`gl/hwtri.c`, `build_tex_block` and `eval_unit`): with a mipmap filter, bits 0–9 of
+0x2D34 = unit-1 LOD bias (including `lodfix`, as for unit 0); without mipmaps, bits 5–9 = slot
+number. The LOD bias field of both units is sent only with a mipmap filter, as in the original.
+
+**Check on the Tecra** (`GLBENCH m y`: the `m` test with differently coloured levels on unit
+1, with a white 1×1, 2×2 and 8×8 texture on unit 0, i.e. 1, 2 and 4 slots; ICD = HEAD with
+and without the fix, private DLLs in `C:\TRIDTEST\MT38` and `MT38H`):
+
+| | 1 slot | 2 slots | 4 slots |
+| --- | ---: | ---: | ---: |
+| without fix: rectangles different from GL (of 25) | 21 | 25 | 25 |
+| without fix: level shift | +1 | +2 | +4 (up to the truncated chain) |
+| with fix: rectangles different from GL | 0 | 0 | 0 |
+
+Both filters (`NEAREST_MIPMAP_NEAREST` and `LINEAR_MIPMAP_NEAREST`) give the same result. With
+the fix, `m` (unit 0) is unchanged (0 differences, same rows in perspective), the 9 `GLBENCH
+z` images are identical to the `g4b/vr1` reference, and `lm` and `lmsame` are identical to
+before the fix. `lmsw` and `q3sw` differ from `lm` and `q3` only by rounding of the product
+(3.6% of pixels, by 1 LSB of a 5-bit channel); before the fix `lmsw` differed in 34% of pixels.
+
+**Level selection in perspective (probable, a chip limitation).** On the plane of the `m` test
+unit 1 picks more detailed levels than GL and unit 0:
+
+| | Rows where the level changes (column 320, from the bottom) |
+| --- | --- |
+| unit 0 (`m`, as GL) | 0:1 69:2 119:3 155:4 180:5 197:6 210:7 219:8 |
+| unit 1 (`m y`, with fix) | 0:0 58:1 149:2 194:3 217:4 229:5 234:6 237:7 |
+
+For this plane, in the middle column ∂u/∂x ≈ 0.4·w texels per pixel and ∂v/∂y ≈ 0.2·w². Unit
+1 changes level exactly where log2(0.4·w) crosses x.5 (rows 58, 149, 194, 217). That matches
+a v derivative computed as w·∂(v/w)/∂y, without the 1/w gradient term (0.2·w for this plane,
+so u decides). Unit 0 uses the full formula. Bits 13/29 of the pitch registers have no
+influence: a variant as in the original (cleared only in the register shared by the last
+unit-0 slot and the first unit-1 slot) and a variant with the bits set everywhere give the
+same rows (`C:\TRIDTEST\MT38P1`, `MT38P2`). Rectangles without perspective show no
+difference. Effect: a mipmapped texture on unit 1 on surfaces seen at a grazing angle is
+sharper than in GL (possible shimmering). Quake 3 is not affected (lightmaps have no mipmaps).
+A workaround would need a per-triangle LOD bias, i.e. a 0x2D34 change for every inclined
+triangle; we do not do that.
+
+**Also found in the original** (to be checked on hardware): the original uses 12 slots (0–11;
+addresses up to 0x2D7C, pitch 0x2D94, widths up to 0x2DAC, heights up to 0x2DC4) and splits
+them 6 + 6 on overflow, while the ICD assumes 10. The original also sets pitch bits 13/29 in
+unit-1 slots and clears them only in the register shared by the last unit-0 slot and the
+first unit-1 slot (the earlier description in [08](08-3d-registers.md), "cleared in the
+unit-1 slot", came from the case of a single unit-1 slot with an odd number).
 
 ## 5. What is left for multitexturing
 
@@ -125,6 +173,7 @@ appears once per frame). It affects other programs with mipmapped textures on th
 | CPU: lightmap changes, `eval_tex` | about 0.1 ms ([27](27-performance-plan.md), W4) |
 | Two more UV words per vertex | with a shared edge (9–10 words) below the 15-word threshold from `TRICOST`, so no cost ([33](33-d3d-plan.md)). At most about 0.1 ms for triangles with three new vertices |
 | LOD +1 on the base texture | −1.44 ms, changes the image (`lodfix` keeps the OpenGL rule) |
+| Swapped units (lightmap on 0, texture on 1) | changes the image in perspective (section 4) |
 
 Only drawing fewer world pixels will reduce the multitexturing cost in Quake 3. After
 `frontsort` about 227k world overwrites per frame remain. Ordering individual triangles removes
@@ -139,6 +188,11 @@ make -C tools/tecra/bench build/glbench.exe
 make -C gl -j8 B=../work/results/mt38/agp                  # agptex=3 in the INI
 make -C gl -j8 WORLD=probe B=../work/results/mt38/q3probe  # ICD for MT35
 ```
+
+Mipmapped unit 1 (section 4): `GLBENCH m y` with a private ICD with the fix
+(`C:\TRIDTEST\MT38`) and without it (`MT38H`), pitch-bit variants in `MT38P1` and `MT38P2`;
+results in `work/results/mt38/u1` (`head-my`, `fix-my`, `fix-m`, `p1-my`, `p2-my`, `fix-z`,
+`fix-pkr`, images in `img/` and `work/results/glbz/mt38u1`).
 
 GLBENCH in `C:\TRIDTEST\MT38` together with a private `TRIDGL.DLL` (the library in the
 program directory takes precedence over the system one). INI and log are shared

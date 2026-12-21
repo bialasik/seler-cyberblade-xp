@@ -2,7 +2,7 @@
 
 Document for the next agent. Legal and safety rules are in `CLAUDE.md`; this document covers what is not visible in code: workstation state, workflow, results, dead ends, and open topics.
 
-**Update 21 Dec 2026 (multitexturing).** [Second texture unit](38-second-texture-unit.md): in Quake 3 the second unit costs an essentially fixed time per world pixel. A constant lightmap (0.0% of q3dm7 area), a palette, and lightmaps in AGP (`agptex=3`, demo unchanged) are all ruled out. Only world overdraw is left. Open: a mipmapped texture on unit 1 is sometimes sampled one level too low. New `GLBENCH p` tests P18–P27, `tools/tecra/q3/lmconst.py`.
+**Update 21 Dec 2026 (multitexturing).** [Second texture unit](38-second-texture-unit.md): in Quake 3 the second unit costs an essentially fixed time per world pixel. A constant lightmap (0.0% of q3dm7 area), a palette, and lightmaps in AGP (`agptex=3`, demo unchanged) are all ruled out. Only world overdraw is left. Fixed ICD bug: a mipmapped texture on unit 1 was sampled as many levels too low as unit 0 has slots. With mipmaps, bits 0–9 of 0x2D34 are a LOD bias, not a slot; checked with `GLBENCH m y`. In perspective unit 1 still picks more detailed levels than GL (probably a chip limitation). The original uses 12 slots, the ICD 10 (to be checked). New tests `GLBENCH p` P18–P27 and `m y`, `tools/tecra/q3/lmconst.py`.
 
 **Performance work plan, 19 Dec 2026:** [docs/27](27-performance-plan.md) (W0–W5 stages based on the list in docs/15, with verification and corrections). Note: `git stash` currently has two entries (`{0}` DXT1, `{1}` cacheattrs/kickdraw), not three as listed below.
 

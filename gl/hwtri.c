@@ -690,7 +690,9 @@ static GLuint eval_unit(struct hwtri *h, int u, struct tunit *t)
     if (tgl_cfg.lodfix && t->mip)
         bias += t->mip == 1 ? 3.0f / 32 : 2.0f / 32;
     bias = bias < -16.0f ? -16.0f : bias > 15.9f ? 15.9f : bias;
-    t->bias = (DWORD)IROUND(bias * 32.0f) & 0x3FFu;
+    /* Bez filtra mipmap pole przesunięcia wybiera gniazdo (jednostka 1, docs/38), więc jak
+     * oryginał wysyłamy je tylko z mipmapami. */
+    t->bias = t->mip ? (DWORD)IROUND(bias * 32.0f) & 0x3FFu : 0;
     h->tobj[u] = obj;
     return 0;
 }
@@ -794,7 +796,11 @@ static void build_tex_block(struct hwtri *h, struct tunit *t)
     }
     tb_put(h, 0x2DC8, r2dc8);
     tb_put(h, 0x2DD8, r2dd8);
-    tb_put(h, 0x2D34, (DWORD)last1 << 28 | t[1].mip << 24 | t[1].filt | (DWORD)first1 << 5);
+    /* Bity 0-9 jak w oryginale: z filtrem mipmap przesunięcie LOD jednostki 1 (jak 0x2D30;
+     * pierwsze gniazdo daje wtedy 0x2D38 bity 24-27), bez mipmap numer gniazda w bitach 5-9.
+     * first1 << 5 przy mipmapach działało jak przesunięcie LOD o first1 poziomów (docs/38). */
+    tb_put(h, 0x2D34, (DWORD)last1 << 28 | t[1].mip << 24 | t[1].filt
+                      | (t[1].mip ? t[1].bias : (DWORD)first1 << 5));
     tb_put(h, 0x2D00, r2d00);
     tb_put(h, 0x2D10, r2d10);
     tb_put(h, 0x2D14, t[1].cop << 16 | t[1].arg);

@@ -213,12 +213,14 @@ te dwa pola w G4.
 ## Tekstury
 
 **Gniazda poziomów.** Układ ma wspólną pulę co najmniej 10 gniazd (0–9) na poziomy mipmap obu
-jednostek. Każde gniazdo ma adres, pitch, szerokość i wysokość:
+jednostek. Oryginał używa 12 (0–11: adresy do 0x2D7C, pitch 0x2D94, szerokości do 0x2DAC,
+wysokości do 0x2DC4; przy przepełnieniu dzieli je 6 + 6), ICD na razie 10 (12 do sprawdzenia
+na sprzęcie, [38](38-druga-jednostka-tekstur.md)). Każde gniazdo ma adres, pitch, szerokość i wysokość:
 
 | Rejestry | Zawartość gniazd | Pewność |
 | --- | --- | --- |
 | 0x2D50 + 4·n | adres poziomu w gnieździe n (bajty) | pewne |
-| 0x2D80–0x2D94 | pitch: dwa gniazda na rejestr, bity 16–28 gniazdo parzyste, 0–12 nieparzyste; bity 29 i 13 zapalone we wszystkich gniazdach, gdy działa tylko jednostka 0, a zgaszone w ostatnim gnieździe jednostki 0 i w gnieździe jednostki 1, gdy działają obie (znaczenie do sprawdzenia) | pewne (pitch) |
+| 0x2D80–0x2D94 | pitch: dwa gniazda na rejestr, bity 16–28 gniazdo parzyste, 0–12 nieparzyste; bity 29 i 13: oryginał zapala je we wszystkich gniazdach obu jednostek poza wspólnym rejestrem ostatniego gniazda jednostki 0 i pierwszego jednostki 1 (gdy pierwsze gniazdo jednostki 1 jest nieparzyste, obie połówki bez bitu). Na wybór poziomu nie wpływają ([38](38-druga-jednostka-tekstur.md)), znaczenie nieznane | pewne (pitch) |
 | 0x2D98–0x2DA8 | szerokość: dwa gniazda na rejestr, w każdej połówce bity 12–15 = log2, bity 0–11 = szerokość w tekselach | pewne |
 | 0x2DB0–0x2DC0 | wysokość, kodowanie jak szerokość | pewne |
 
@@ -233,7 +235,7 @@ jednostki 0.
 | --- | --- | --- |
 | 0x2D38 | bity 28–31 = pierwsze gniazdo jednostki 0, bity 24–27 = pierwsze gniazdo jednostki 1; bity 15/14 = ramka U/V jednostki 1 | pewne |
 | 0x2D30 | jednostka 0: bity 28–31 = ostatnie gniazdo (8 przy 9 poziomach, 0 bez mipmap), 24–25 = filtr mipmap (0 brak, 1 najbliższy, 2 liniowy), bit 27 = filtr anizotropowy, bity 16 i 19 = filtr pomniejszania liniowy, bity 10 i 13 = filtr powiększania liniowy, bity 0–9 = przesunięcie LOD (ułamek stałoprzecinkowy z 5 bitami po przecinku: +1.0 = 0x020, −1.0 = 0x3E0) | pewne (kodowanie), prawdopodobne (znaczenie bitów 28–31 i 0–9) |
-| 0x2D34 | jednostka 1, układ jak 0x2D30 (0x90092520 dla jednej tekstury 128×128 w gnieździe 9); bity 5–8 = pierwsze gniazdo jednostki 1 (to samo co bity 24–27 rejestru 0x2D38; zero w tych bitach daje gniazdo 0, [38](38-druga-jednostka-tekstur.md)); w G4 Quake 3 z mapami światła na jednostce 1 rysuje się poprawnie; tekstura z mipmapami na jednostce 1 bywa próbkowana o poziom za nisko (38, otwarte) | pewne |
+| 0x2D34 | jednostka 1, układ jak 0x2D30 (0x90092520 dla jednej tekstury 128×128 w gnieździe 9); bity 0–9 zależą od filtra mipmap jednostki 1: bez mipmap bity 5–9 = gniazdo jednostki 1 (zero daje gniazdo 0), z mipmapami przesunięcie LOD jednostki 1 jak w 0x2D30, a pierwsze gniazdo daje 0x2D38 bity 24–27 ([38](38-druga-jednostka-tekstur.md); `first1 << 5` przy mipmapach przesuwało poziom o first1). W perspektywie jednostka 1 wybiera dokładniejsze poziomy niż jednostka 0 (pochodna bez członu z gradientem 1/w, prawdopodobne, 38) | pewne (bity 0–9), prawdopodobne (perspektywa) |
 | 0x2DC8 | log2: bity 28–31 szerokość jednostki 0, 24–27 szerokość jednostki 1, 20–23 wysokość jednostki 0, 16–19 wysokość jednostki 1; młodszy bajt 0xFF | pewne |
 | 0x2DD4, 0x2DD8 | skala współrzędnych jednostki 0 i 1: bity 16–31 = 4096/szerokość, 0–15 = 4096/wysokość (wyjątek: rozmiar 1 daje 0x400 i 0x4) | pewne (2–2048), do sprawdzenia dla 1 |
 | 0x2D28 | kolor ramki (ARGB) | pewne |

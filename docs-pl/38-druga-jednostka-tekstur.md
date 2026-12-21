@@ -11,8 +11,9 @@ część tego kosztu da się usunąć bez zmiany obrazu.
 dema, a najbliższa próbka też go nie zmienia ([35](35-multitexturing.md), wariant 3).
 Nie znaleźliśmy sposobu na zmniejszenie kosztu na pikselu bez zmiany obrazu (sekcje 1–3).
 Zostaje tylko rysowanie mniejszej liczby pikseli świata, czyli nadpisania (`frontsort`,
-`bgdefer`, [09](09-wydajnosc-opengl-16bpp.md)). Przy okazji wyszła nieprawidłowość:
-tekstura z mipmapami w jednostce 1 bywa próbkowana o poziom za nisko (sekcja 4).
+`bgdefer`, [09](09-wydajnosc-opengl-16bpp.md)). Przy okazji wyszedł błąd ICD: tekstura
+z mipmapami w jednostce 1 była próbkowana o tyle poziomów za nisko, ile gniazd zajmuje
+jednostka 0. Przyczyna to znaczenie bitów 0–9 rejestru 0x2D34; poprawione (sekcja 4).
 
 ## 1. Stała mapa światła (na hoście)
 
@@ -62,9 +63,10 @@ wychodzi ok. 70–90 ns na linię 32 B dla jednostki 1 przy ruchu Z. Jednostka 0
 24–30 ns (szacunek, model niesprawdzony). Mapa L8 jest tańsza nawet od stałych UV
 w RGB565. Przyczyna nieznana. Mapy Quake 3 są kolorowe, więc nie ma z tego zastosowania.
 
-`lmsw` i `q3sw` (zamienione jednostki) nie mierzą tego, co miały: jednostka 1 próbkuje
-tam niższy poziom mipmapy (sekcja 4). Zamiana jednostek pozostaje nierozstrzygnięta, ale
-po sekcji 3 nie ma już powodu jej badać.
+`lmsw` i `q3sw` (zamienione jednostki) z tych przebiegów nie mierzą tego, co miały:
+jednostka 1 próbkowała tam niższy poziom mipmapy (błąd ICD, sekcja 4). Po poprawce obraz
+jest dobry, ale zamiana jednostek i tak odpada: w perspektywie jednostka 1 wybiera inne
+poziomy niż jednostka 0 (sekcja 4), więc obraz świata by się zmienił.
 
 ## 3. Mapy światła w AGP (`agptex=3`)
 
@@ -98,22 +100,70 @@ w GLBENCH, więc jej pobieranie jest małe (zgodne z `q3m10` i z wariantem 3 w 3
 
 ## 4. Rejestr 0x2D34 i jednostka 1 z mipmapami
 
-**Próba.** W `lmsw` (jednostka 0: mapa 128×128, jedno gniazdo; jednostka 1: tekstura
+**Objaw.** W `lmsw` (jednostka 0: mapa 128×128, jedno gniazdo; jednostka 1: tekstura
 256×256 z mipmapami w gniazdach 1–9; skala 1:1) krawędzie szachownicy mają dwa piksele
 przejścia o wagach 25% i 75%. To poziom 1 powiększony dwukrotnie (pewne z obrazu).
-W `lmsame` tego nie ma, ale tam łańcuch jednostki 1 jest obcięty do jednego gniazda.
-Hipoteza, że bity 0–9 rejestru 0x2D34 to przesunięcie LOD jednostki 1 (jak w 0x2D30),
-a nie numer gniazda, okazała się fałszywa. ICD z przesunięciem LOD w tych bitach rysował
-w jednostce 1 gniazdo 0: w `lm` i w scenie 8 `GLBENCH z` teksturę bazową zamiast mapy
-(307 200 różnych pikseli wobec wzorca). **Bity 5–8 rejestru 0x2D34 wybierają pierwsze
-gniazdo jednostki 1** (pewne, tak jak w [08](08-rejestry-3d.md)). Zmianę wycofano,
-systemowy ICD na Tecrze nie był zmieniany.
 
-**Otwarte.** Dlaczego jednostka 1 z mipmapami bierze poziom niżej. Sprawdzić testem
-z różnymi kolorami poziomów (jak `GLBENCH m`) na jednostce 1 przy jednostce 0 z 1, 2 i 3
-gniazdami. W Quake 3 to rzadkie, bo mapy światła nie mają mipmap (wpis „łańcuch mipmap
-obcięty … 8 + 8” raz na klatkę). Dotyczy innych programów z teksturami z mipmapami
-w drugiej jednostce (tekstury detali).
+**Przyczyna (pewne).** Znaczenie bitów 0–9 rejestru 0x2D34 zależy od filtra mipmap
+jednostki 1. Oryginał (funkcja ustawiająca teksturę etapu 1) wpisuje numer gniazda
+w bity 5–9 tylko wtedy, gdy etap 1 nie ma filtra mipmap. Z filtrem mipmap zostawia tam
+przesunięcie LOD etapu 1, tak jak w 0x2D30 dla jednostki 0, a pierwsze gniazdo daje wtedy
+0x2D38 (bity 24–27). ICD zawsze wpisywał `first1 << 5`. Bez mipmap to dobrze wybiera
+gniazdo, dlatego mapy światła Quake 3 rysowały się poprawnie. Z mipmapami układ czyta to
+jako przesunięcie LOD o +first1 poziomów, czyli o liczbę gniazd jednostki 0. Wcześniejsza
+próba z przesunięciem LOD w tych bitach dla wszystkich tekstur zepsuła mapy światła (bez
+mipmap pole wybiera gniazdo, a zero dało gniazdo 0: w `lm` i w scenie 8 `GLBENCH z`
+tekstura bazowa zamiast mapy).
+
+**Poprawka** (`gl/hwtri.c`, `build_tex_block` i `eval_unit`): z filtrem mipmap bity 0–9
+rejestru 0x2D34 = przesunięcie LOD jednostki 1 (razem z `lodfix`, jak dla jednostki 0),
+bez mipmap bity 5–9 = numer gniazda. Pole przesunięcia LOD obu jednostek idzie tylko
+z filtrem mipmap, jak w oryginale.
+
+**Sprawdzenie na Tecrze** (`GLBENCH m y`: test `m` z poziomami w różnych kolorach na
+jednostce 1, na jednostce 0 biała tekstura 1×1, 2×2 i 8×8, czyli 1, 2 i 4 gniazda; ICD
+= HEAD z poprawką i bez niej, prywatne DLL w `C:\TRIDTEST\MT38` i `MT38H`):
+
+| | 1 gniazdo | 2 gniazda | 4 gniazda |
+| --- | ---: | ---: | ---: |
+| bez poprawki: prostokąty różne od GL (z 25) | 21 | 25 | 25 |
+| bez poprawki: przesunięcie poziomu | +1 | +2 | +4 (do obcięcia łańcucha) |
+| z poprawką: prostokąty różne od GL | 0 | 0 | 0 |
+
+Oba filtry (`NEAREST_MIPMAP_NEAREST` i `LINEAR_MIPMAP_NEAREST`) dają to samo. Z poprawką
+`m` (jednostka 0) bez zmian (0 różnic, te same wiersze w perspektywie), 9 obrazów
+`GLBENCH z` identycznych ze wzorcem `g4b/vr1`, `lm` i `lmsame` identyczne jak przed
+poprawką. `lmsw` i `q3sw` różnią się od `lm` i `q3` tylko zaokrągleniem iloczynu
+(3,6% pikseli, o 1 LSB kanału 5-bitowego); przed poprawką `lmsw` różnił się w 34% pikseli.
+
+**Wybór poziomu w perspektywie (prawdopodobne, ograniczenie układu).** Na płaszczyźnie
+z testu `m` jednostka 1 bierze dokładniejsze poziomy niż GL i jednostka 0:
+
+| | Wiersze zmiany poziomu (kolumna 320, od dołu) |
+| --- | --- |
+| jednostka 0 (`m`, jak GL) | 0:1 69:2 119:3 155:4 180:5 197:6 210:7 219:8 |
+| jednostka 1 (`m y`, z poprawką) | 0:0 58:1 149:2 194:3 217:4 229:5 234:6 237:7 |
+
+Dla tej płaszczyzny w środkowej kolumnie ∂u/∂x ≈ 0,4·w teksela na piksel,
+a ∂v/∂y ≈ 0,2·w². Jednostka 1 zmienia poziom dokładnie tam, gdzie log2(0,4·w) przechodzi
+przez x,5 (wiersze 58, 149, 194, 217). Zgadza się to z pochodną v liczoną jako
+w·∂(v/w)/∂y, bez członu z gradientem 1/w (dla tej płaszczyzny 0,2·w, więc decyduje u).
+Jednostka 0 liczy pełny wzór. Bity 13/29 rejestrów pitch nie mają na to wpływu: wariant
+jak w oryginale (zgaszone tylko we wspólnym rejestrze ostatniego gniazda jednostki 0
+i pierwszego jednostki 1) i wariant z bitami zapalonymi wszędzie dają te same wiersze
+(`C:\TRIDTEST\MT38P1`, `MT38P2`). Na prostokątach bez perspektywy różnicy nie ma.
+Skutek: tekstura z mipmapami na jednostce 1 na powierzchniach widzianych pod ostrym kątem
+jest ostrzejsza niż w GL (możliwe migotanie). Quake 3 tego nie dotyczy (mapy światła bez
+mipmap). Obejście kosztowałoby przesunięcie LOD liczone na trójkąt, czyli zmianę
+rejestru 0x2D34 przy każdym pochyłym trójkącie; nie robimy tego.
+
+**Przy okazji z oryginału** (do sprawdzenia na sprzęcie): oryginał używa 12 gniazd
+(0–11; adresy do 0x2D7C, pitch 0x2D94, szerokości do 0x2DAC, wysokości do 0x2DC4) i przy
+przepełnieniu dzieli je 6 + 6, a ICD zakłada 10. Bity 13/29 pitch oryginał zapala także
+w gniazdach jednostki 1, a gasi tylko we wspólnym rejestrze ostatniego gniazda jednostki 0
+i pierwszego jednostki 1 (wcześniejszy opis w [08](08-rejestry-3d.md), „zgaszone
+w gnieździe jednostki 1”, wynikał z przypadku jednego gniazda jednostki 1 o numerze
+nieparzystym).
 
 ## 5. Co zostaje dla multitekstury
 
@@ -126,6 +176,7 @@ w drugiej jednostce (tekstury detali).
 | CPU: zmiany map, `eval_tex` | ok. 0,1 ms ([27](27-plan-wydajnosci.md), W4) |
 | Dwa słowa UV więcej na wierzchołek | przy wspólnej krawędzi (9–10 słów) poniżej progu 15 słów z `TRICOST`, więc bez kosztu ([33](33-plan-d3d.md)). Najwyżej ok. 0,1 ms dla trójkątów z trzema nowymi wierzchołkami |
 | LOD +1 tekstury bazowej | −1,44 ms, zmienia obraz (`lodfix` trzyma regułę OpenGL) |
+| Zamiana jednostek (mapa w 0, tekstura w 1) | zmienia obraz w perspektywie (sekcja 4) |
 
 Koszt multitekstury w Quake 3 zmniejszy tylko rysowanie mniejszej liczby pikseli świata.
 Po `frontsort` zostaje ok. 227 tys. nadpisań świata na klatkę. Kolejność pojedynczych
@@ -141,6 +192,11 @@ make -C tools/tecra/bench build/glbench.exe
 make -C gl -j8 B=../work/results/mt38/agp                  # agptex=3 w INI
 make -C gl -j8 WORLD=probe B=../work/results/mt38/q3probe  # ICD dla MT35
 ```
+
+Jednostka 1 z mipmapami (sekcja 4): `GLBENCH m y` z prywatnym ICD z poprawką
+(`C:\TRIDTEST\MT38`) i bez niej (`MT38H`), warianty bitów pitch w `MT38P1` i `MT38P2`;
+wyniki w `work/results/mt38/u1` (`head-my`, `fix-my`, `fix-m`, `p1-my`, `p2-my`,
+`fix-z`, `fix-pkr`, obrazy w `img/` i `work/results/glbz/mt38u1`).
 
 GLBENCH w katalogu `C:\TRIDTEST\MT38` razem z prywatnym `TRIDGL.DLL` (biblioteka
 z katalogu programu ma pierwszeństwo przed systemową). INI i log wspólne

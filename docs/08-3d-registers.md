@@ -162,12 +162,12 @@ With exponential mode the table rises from 1 to 255, so it stores fog amount (0 
 
 ## Textures
 
-**Mip-level slots.** Chip has a shared pool of at least 10 slots (0–9) for mip levels of both units. Each slot has an address, pitch, width, and height:
+**Mip-level slots.** Chip has a shared pool of at least 10 slots (0–9) for mip levels of both units. The original driver uses 12 (0–11: addresses up to 0x2D7C, pitch 0x2D94, widths up to 0x2DAC, heights up to 0x2DC4; on overflow it splits them 6 + 6); the ICD uses 10 for now (12 to be checked on hardware, [38](38-second-texture-unit.md)). Each slot has an address, pitch, width, and height:
 
 | Registers | Slot contents | Confidence |
 | --- | --- | --- |
 | 0x2D50 + 4·n | level address in slot n (bytes) | certain |
-| 0x2D80–0x2D94 | pitch: two slots per register, bits 16–28 even slot, 0–12 odd slot; bits 29 and 13 are set for every slot when only unit 0 is active, and cleared in unit 0's final slot and unit 1 slot when both are active (meaning to be checked) | certain (pitch) |
+| 0x2D80–0x2D94 | pitch: two slots per register, bits 16–28 even slot, 0–12 odd slot; bits 29 and 13: the original sets them in every slot of both units except the register shared by unit 0's final slot and unit 1's first slot (when unit 1's first slot is odd, both halves go without the bit). They do not affect level selection ([38](38-second-texture-unit.md)); meaning unknown | certain (pitch) |
 | 0x2D98–0x2DA8 | width: two slots per register, in each half bits 12–15 = log2, bits 0–11 = width in texels | certain |
 | 0x2DB0–0x2DC0 | height, same encoding as width | certain |
 
@@ -179,7 +179,7 @@ Unit 0 uses slots starting at 0 (256×256 with mipmaps: 0–8). Unit 1 starts at
 | --- | --- | --- |
 | 0x2D38 | bits 28–31 = first slot of unit 0, bits 24–27 = first slot of unit 1; bits 15/14 = U/V border for unit 1 | certain |
 | 0x2D30 | unit 0: bits 28–31 = last slot (8 with 9 levels, 0 without mipmaps), 24–25 = mip filter (0 none, 1 nearest, 2 linear), bit 27 = anisotropic filter, bits 16 and 19 = linear minification filter, bits 10 and 13 = linear magnification filter, bits 0–9 = LOD bias (fixed point with 5 fractional bits: +1.0 = 0x020, −1.0 = 0x3E0) | certain (encoding), likely (meaning of bits 28–31 and 0–9) |
-| 0x2D34 | unit 1, same layout as 0x2D30 (0x90092520 for one 128×128 texture in slot 9); bits 5–8 = first slot for unit 1 (same as bits 24–27 in 0x2D38; zero in these bits selects slot 0, [38](38-second-texture-unit.md)); in G4 Quake 3 renders correctly with lightmaps on unit 1; a mipmapped texture on unit 1 is sometimes sampled one level too low (38, open) | certain |
+| 0x2D34 | unit 1, same layout as 0x2D30 (0x90092520 for one 128×128 texture in slot 9); bits 0–9 depend on the unit-1 mipmap filter: without mipmaps bits 5–9 = unit-1 slot (zero selects slot 0); with mipmaps a unit-1 LOD bias as in 0x2D30, and the first slot comes from bits 24–27 of 0x2D38 ([38](38-second-texture-unit.md); `first1 << 5` with mipmaps shifted the level by first1). In perspective unit 1 picks more detailed levels than unit 0 (derivative without the 1/w gradient term, probable, 38) | certain (bits 0–9), probable (perspective) |
 | 0x2DC8 | log2: bits 28–31 unit 0 width, 24–27 unit 1 width, 20–23 unit 0 height, 16–19 unit 1 height; low byte 0xFF | certain |
 | 0x2DD4, 0x2DD8 | coordinate scale for units 0 and 1: bits 16–31 = 4096/width, bits 0–15 = 4096/height (exception: size 1 gives 0x400 and 0x4) | certain (2–2048), check size 1 |
 | 0x2D28 | border color (ARGB) | certain |

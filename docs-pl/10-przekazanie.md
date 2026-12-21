@@ -6,8 +6,12 @@ czego nie widać w kodzie: stan stanowiska, sposób pracy, wyniki, ślepe uliczk
 **Aktualizacja 21.12.2026 (multitekstura).** [Druga jednostka tekstur](38-druga-jednostka-tekstur.md):
 w Quake 3 druga jednostka kosztuje praktycznie stały czas na piksel świata. Stała mapa
 światła (0,0% pola q3dm7), paleta, mapy w AGP (`agptex=3`, demo bez zmian) odpadają.
-Zostają tylko nadpisania świata. Otwarte: tekstura z mipmapami na jednostce 1 bywa
-próbkowana o poziom za nisko. Nowe testy `GLBENCH p` P18–P27, `tools/tecra/q3/lmconst.py`.
+Zostają tylko nadpisania świata. Naprawiony błąd ICD: tekstura z mipmapami na jednostce 1
+była próbkowana o tyle poziomów za nisko, ile gniazd zajmuje jednostka 0. Bity 0–9 rejestru
+0x2D34 to przy mipmapach przesunięcie LOD, a nie gniazdo; sprawdzone `GLBENCH m y`. W
+perspektywie jednostka 1 i tak wybiera dokładniejsze poziomy niż GL (prawdopodobnie
+ograniczenie układu). Oryginał używa 12 gniazd, ICD 10 (do sprawdzenia). Nowe testy
+`GLBENCH p` P18–P27 i `m y`, `tools/tecra/q3/lmconst.py`.
 
 **Plan prac wydajnościowych 19.12.2026:** [docs/27](27-plan-wydajnosci.md) (etapy W0–W5
 na podstawie listy z docs/15, z weryfikacją i korektami). Uwaga: w `git stash` są dziś

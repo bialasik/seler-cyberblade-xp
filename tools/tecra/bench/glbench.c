@@ -19,6 +19,8 @@
  *       i w pionie) i płaszczyzna w perspektywie; odczyt koloru glReadPixels i numer poziomu
  *       razem z poziomem według reguły OpenGL (round(log2(rho)), rho = max skal)
  *   b   z m: przesunięcie LOD +3/32 (GL_EXT_texture_lod_bias) dla porównania progów
+ *   y   z m: tekstura poziomów na jednostce 1 (MODULATE), na jednostce 0 biała tekstura
+ *       z mipmapami 1×1, 2×2 i 8×8 (1, 2 i 4 gniazda przed jednostką 1; docs/38)
  *   w   zamiast testów: pbuffer RGBA8 i współdzielone tekstury (docs/11)
  *   l   zamiast testów: światło dynamiczne (sqclip, docs/09): podłoga z teksturą i 5 świateł
  *       16x16 GL_CLAMP z czarnym brzegiem, mieszanie DST_COLOR/ONE, ONE/ONE, SRC_ALPHA/ONE;
@@ -151,6 +153,7 @@ static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
 static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill, g_mip, g_mipbias;
+static int g_mipunit1;                /* opcja y: m na jednostce 1 */
 static int g_dlight, g_feat, g_comb, g_gate, g_zacc, g_spr, g_sky, g_degen, g_guard;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
@@ -1060,13 +1063,21 @@ static void mip_texture(void)
     }
 }
 
+/* Ta sama współrzędna dla obu jednostek (opcja y: poziomy na jednostce 1). */
+static void mip_tc(float s, float t)
+{
+    glTexCoord2f(s, t);
+    if (g_mipunit1)
+        p_mtc(GL_TEXTURE1_ARB, s, t);
+}
+
 static void mip_quad(float x, float y, float w, float h)
 {
     glBegin(GL_QUADS);
-    glTexCoord2f(0, 0); glVertex2f(x, y);
-    glTexCoord2f(1, 0); glVertex2f(x + w, y);
-    glTexCoord2f(1, 1); glVertex2f(x + w, y + h);
-    glTexCoord2f(0, 1); glVertex2f(x, y + h);
+    mip_tc(0, 0); glVertex2f(x, y);
+    mip_tc(1, 0); glVertex2f(x + w, y);
+    mip_tc(1, 1); glVertex2f(x + w, y + h);
+    mip_tc(0, 1); glVertex2f(x, y + h);
     glEnd();
 }
 
@@ -2019,78 +2030,116 @@ static int run_mip(void)
     };
     static const GLenum minf[2] = { GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_NEAREST };
     static const GLenum magf[2] = { GL_NEAREST, GL_LINEAR };
+    /* Opcja y: biała tekstura na jednostce 0 zajmuje 1, 2 albo 4 gniazda przed jednostką 1. */
+    static const int wsz[3] = { 1, 2, 8 };
     BYTE c[3];
-    int f, i;
+    GLuint white = 0;
+    int f, i, pass, npass = g_mipunit1 ? 3 : 1;
 
+    if (g_mipunit1 && (!p_active || !p_mtc)) {
+        out("mip: brak GL_ARB_multitexture\r\n");
+        return -1;
+    }
     mip_texture();
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    if (g_mipbias) {
-        glTexEnvf(0x8500 /* GL_TEXTURE_FILTER_CONTROL_EXT */, 0x8501 /* GL_TEXTURE_LOD_BIAS_EXT */,
-                  3.0f / 32);
-        out("mip: przesuniecie LOD +3/32\r\n");
-    }
-    glEnable(GL_TEXTURE_2D);
-    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
     glDisable(GL_DEPTH_TEST);
     glClearColor(0, 0, 0, 1);
-    for (f = 0; f < 2; f++) {
-        int bad = 0;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minf[f]);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magf[f]);
-        out("mip: filtr %s\r\n", f ? "LINEAR_MIPMAP_NEAREST/LINEAR" : "NEAREST_MIPMAP_NEAREST/NEAREST");
-        set_2d();
-        for (i = 0; i < (int)(sizeof sz / sizeof sz[0]); i++) {
-            DWORD rx = 256000u / sz[i][0], ry = 256000u / sz[i][1], rho = rx > ry ? rx : ry;
-            int got, want = mip_expect(rho);
-            glClear(GL_COLOR_BUFFER_BIT);
-            mip_quad(100, 100, sz[i][0], sz[i][1]);
-            glFinish();
-            glReadPixels(100 + sz[i][0] / 2, (GLint)g_h - 100 - sz[i][1] / 2, 1, 1, GL_RGB,
-                         GL_UNSIGNED_BYTE, c);
-            got = mip_level_of(c);
-            if (got != want)
-                bad++;
-            out("mip:   %3ux%-3u rho %lu.%03lu poziom %d, GL %d%s (kolor %u %u %u)\r\n",
-                sz[i][0], sz[i][1], rho / 1000, rho % 1000, got, want, got != want ? " ROZNE" : "",
-                c[0], c[1], c[2]);
-            SwapBuffers(g_dc);
-            pump();
-        }
-        out("mip:   rozne od GL: %d\r\n", bad);
-        /* Płaszczyzna w perspektywie: poziom w kolumnie środkowej, wiersze zmiany poziomu. */
-        {
-            static BYTE col[480 * 3];
-            int y, last = -2;
-            glMatrixMode(GL_PROJECTION);
-            glLoadIdentity();
-            glFrustum(-1, 1, -0.75, 0.75, 1, 1000);
-            glMatrixMode(GL_MODELVIEW);
-            glLoadIdentity();
-            glClear(GL_COLOR_BUFFER_BIT);
-            glBegin(GL_QUADS);
-            glTexCoord2f(-20, 0);  glVertex3f(-40, -2, -1);
-            glTexCoord2f(20, 0);   glVertex3f(40, -2, -1);
-            glTexCoord2f(20, 200); glVertex3f(40, -2, -400);
-            glTexCoord2f(-20, 200); glVertex3f(-40, -2, -400);
-            glEnd();
-            glFinish();
-            glReadPixels((GLint)g_w / 2, 0, 1, (GLsizei)g_h, GL_RGB, GL_UNSIGNED_BYTE, col);
-            out("mip:   perspektywa, kolumna %lu, wiersze od dołu: ", g_w / 2);
-            for (y = 0; y < (int)g_h; y++) {
-                int l = mip_level_of(&col[y * 3]);
-                if (l != last) {
-                    out(" %d:%d", y, l);
-                    last = l;
-                }
+    for (pass = 0; pass < npass; pass++) {
+        if (g_mipunit1) {
+            int size, lev = 0;
+            if (white)
+                glDeleteTextures(1, &white);
+            glGenTextures(1, &white);
+            glBindTexture(GL_TEXTURE_2D, white);
+            for (size = wsz[pass]; size >= 1; size /= 2, lev++) {
+                for (i = 0; i < size * size * 3; i++)
+                    g_texels[i] = 255;
+                glTexImage2D(GL_TEXTURE_2D, lev, GL_RGB, size, size, 0, GL_RGB, GL_UNSIGNED_BYTE,
+                             g_texels);
             }
-            out("\r\n");
-            if (g_shots)
-                shot(200 + f);
-            SwapBuffers(g_dc);
-            pump();
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glEnable(GL_TEXTURE_2D);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+            p_active(GL_TEXTURE1_ARB);          /* dalej filtry i przesunięcie: jednostka 1 */
+            glBindTexture(GL_TEXTURE_2D, g_tex);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+            out("mip: jednostka 1, na jednostce 0 biala %dx%d (%d poziomy)\r\n",
+                wsz[pass], wsz[pass], lev);
+        } else
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+        if (g_mipbias) {
+            glTexEnvf(0x8500 /* GL_TEXTURE_FILTER_CONTROL_EXT */,
+                      0x8501 /* GL_TEXTURE_LOD_BIAS_EXT */, 3.0f / 32);
+            out("mip: przesuniecie LOD +3/32\r\n");
+        }
+        glEnable(GL_TEXTURE_2D);
+        for (f = 0; f < 2; f++) {
+            int bad = 0;
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minf[f]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magf[f]);
+            out("mip: filtr %s\r\n",
+                f ? "LINEAR_MIPMAP_NEAREST/LINEAR" : "NEAREST_MIPMAP_NEAREST/NEAREST");
+            set_2d();
+            for (i = 0; i < (int)(sizeof sz / sizeof sz[0]); i++) {
+                DWORD rx = 256000u / sz[i][0], ry = 256000u / sz[i][1], rho = rx > ry ? rx : ry;
+                int got, want = mip_expect(rho);
+                glClear(GL_COLOR_BUFFER_BIT);
+                mip_quad(100, 100, sz[i][0], sz[i][1]);
+                glFinish();
+                glReadPixels(100 + sz[i][0] / 2, (GLint)g_h - 100 - sz[i][1] / 2, 1, 1, GL_RGB,
+                             GL_UNSIGNED_BYTE, c);
+                got = mip_level_of(c);
+                if (got != want)
+                    bad++;
+                out("mip:   %3ux%-3u rho %lu.%03lu poziom %d, GL %d%s (kolor %u %u %u)\r\n",
+                    sz[i][0], sz[i][1], rho / 1000, rho % 1000, got, want,
+                    got != want ? " ROZNE" : "", c[0], c[1], c[2]);
+                SwapBuffers(g_dc);
+                pump();
+            }
+            out("mip:   rozne od GL: %d\r\n", bad);
+            /* Płaszczyzna w perspektywie: poziom w kolumnie środkowej, wiersze zmiany poziomu. */
+            {
+                static BYTE col[480 * 3];
+                int y, last = -2;
+                glMatrixMode(GL_PROJECTION);
+                glLoadIdentity();
+                glFrustum(-1, 1, -0.75, 0.75, 1, 1000);
+                glMatrixMode(GL_MODELVIEW);
+                glLoadIdentity();
+                glClear(GL_COLOR_BUFFER_BIT);
+                glBegin(GL_QUADS);
+                mip_tc(-20, 0);  glVertex3f(-40, -2, -1);
+                mip_tc(20, 0);   glVertex3f(40, -2, -1);
+                mip_tc(20, 200); glVertex3f(40, -2, -400);
+                mip_tc(-20, 200); glVertex3f(-40, -2, -400);
+                glEnd();
+                glFinish();
+                glReadPixels((GLint)g_w / 2, 0, 1, (GLsizei)g_h, GL_RGB, GL_UNSIGNED_BYTE, col);
+                out("mip:   perspektywa, kolumna %lu, wiersze od dołu: ", g_w / 2);
+                for (y = 0; y < (int)g_h; y++) {
+                    int l = mip_level_of(&col[y * 3]);
+                    if (l != last) {
+                        out(" %d:%d", y, l);
+                        last = l;
+                    }
+                }
+                out("\r\n");
+                if (g_shots)
+                    shot(200 + f + (g_mipunit1 ? 2 + 2 * pass : 0));
+                SwapBuffers(g_dc);
+                pump();
+            }
+        }
+        glDisable(GL_TEXTURE_2D);
+        if (g_mipunit1) {
+            p_active(GL_TEXTURE0_ARB);
+            glDisable(GL_TEXTURE_2D);
         }
     }
-    glDisable(GL_TEXTURE_2D);
+    if (white)
+        glDeleteTextures(1, &white);
     return 0;
 }
 
@@ -3372,6 +3421,8 @@ void WinMainCRTStartup(void)
                 g_mip = 1;
             else if (*a == 'b')
                 g_mipbias = 1;
+            else if (*a == 'y')
+                g_mipunit1 = 1;
             else if (*a == 'l')
                 g_dlight = 1;
             else if (*a == 'x')
