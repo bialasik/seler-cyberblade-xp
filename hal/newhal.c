@@ -392,6 +392,8 @@ void new_yield_icd(void)
 
 static DWORD call_orig(CB1 orig, void *data)
 {
+    if (!orig)                              /* prywatny bufor scale_keyed */
+        return DDHAL_DRIVER_NOTHANDLED;
     new_quiesce();
     return orig(data);
 }
@@ -486,27 +488,40 @@ static DWORD impl_context_destroy(void *data, CB1 orig)
 
 /* ---------- powierzchnie ---------- */
 
-/* Wartość rejestru powierzchni (offset / 16, pitch / 16 << 22), jeśli powierzchnię umiemy
- * obsłużyć: 16 bpp RGB w lokalnej pamięci karty, bez tekstur, Z, nakładek i FourCC. */
+/* Kod 0x2124[15:8] odczytany po Blt oryginału (DDACCEL). Tylko
+ * powierzchnie w formacie ekranu. Nie konwertujemy palet ani masek. */
+static int display_format(const DDPIXELFORMAT *pf)
+{
+    if (pf->dwFlags & (DDPF_FOURCC | DDPF_ZBUFFER | DDPF_ALPHAPIXELS | DDPF_YUV))
+        return -1;
+    if (pf->dwRGBBitCount == 8 && (pf->dwFlags & DDPF_PALETTEINDEXED8))
+        return 0;
+    if (!(pf->dwFlags & DDPF_RGB))
+        return -1;
+    return pf->dwRGBBitCount == 16 ? 1 : pf->dwRGBBitCount == 32 ? 2 : -1;
+}
+
 static int surf_reg(LPDDRAWI_DIRECTDRAW_GBL dd, LPDDRAWI_DDRAWSURFACE_LCL l, DWORD *reg)
 {
     LPDDRAWI_DDRAWSURFACE_GBL g;
     DWORD caps, off;
     LONG pitch;
 
-    if (!l || !(g = l->lpGbl))
+    if (!dd || !l || !(g = l->lpGbl))
         return 0;
     caps = l->ddsCaps.dwCaps;
     if (caps & (DDSCAPS_SYSTEMMEMORY | DDSCAPS_NONLOCALVIDMEM | DDSCAPS_TEXTURE
                 | DDSCAPS_ZBUFFER | DDSCAPS_OVERLAY | DDSCAPS_EXECUTEBUFFER))
         return 0;
+    const DDPIXELFORMAT *screen = &dd->vmiData.ddpfDisplay;
+    int fmt = display_format(screen);
+    if (fmt < 0)
+        return 0;
     if (l->dwFlags & DDRAWISURF_HASPIXELFORMAT) {
         const DDPIXELFORMAT *pf = &g->ddpfSurface;
-        if ((pf->dwFlags & (DDPF_RGB | DDPF_FOURCC | DDPF_ZBUFFER | DDPF_PALETTEINDEXED8))
-            != DDPF_RGB || pf->dwRGBBitCount != 16)
+        if (display_format(pf) != fmt || (fmt && (pf->dwRBitMask != screen->dwRBitMask
+            || pf->dwGBitMask != screen->dwGBitMask || pf->dwBBitMask != screen->dwBBitMask)))
             return 0;
-    } else if (!dd || dd->vmiData.ddpfDisplay.dwRGBBitCount != 16) {
-        return 0;
     }
     off = (DWORD)g->fpVidMem - g_fb;
     pitch = g->lPitch;
@@ -556,7 +571,32 @@ static int flippable(LPDDRAWI_DDRAWSURFACE_LCL l)
 #define FL_FILL   0x4000u                   /* 0x2128: wypełnienie */
 #define FL_DKEY   0x10000u                  /* 0x2128: pisz tylko tam, gdzie cel równy kluczowi */
 
-static DWORD blt_native(void *data, CB1 orig)
+/* ROP3 bez pędzla. Na wejściu pełna wartość Win32, do układu
+ * trafia bajt z bitów 16–23. */
+static const DWORD extra_rops[] = {
+    SRCAND, SRCPAINT, SRCINVERT, NOTSRCCOPY, MERGEPAINT, SRCERASE, NOTSRCERASE
+};
+
+static int copy_rop(DWORD rop)
+{
+    if (rop == SRCCOPY_ROP)
+        return 1;
+    for (unsigned i = 0; i < sizeof extra_rops / sizeof extra_rops[0]; i++)
+        if (rop == extra_rops[i])
+            return 1;
+    return 0;
+}
+
+static DWORD key_reg(DWORD key, DWORD fmt)
+{
+    if (!fmt)
+        return (key & 255) * 0x01010101u;
+    if (fmt == 1)
+        return (key & 65535) * 0x10001u;
+    return key;
+}
+
+static DWORD blt_native(void *data, CB1 orig, DWORD *repeat)
 {
     DDHAL_BLTDATA *b = data;
     DWORD f = b->dwFlags, dst, src = 0, w, h, sw, sh, cost;
@@ -572,7 +612,7 @@ static DWORD blt_native(void *data, CB1 orig)
         return call_orig(orig, data);
     if ((f & DDBLT_COLORFILL) && !(f & ~BLT_FILL_FLAGS)) {
         fill = 1;
-    } else if ((f & DDBLT_ROP) && !(f & ~BLT_COPY_FLAGS) && b->bltFX.dwROP == SRCCOPY_ROP
+    } else if ((f & DDBLT_ROP) && !(f & ~BLT_COPY_FLAGS) && copy_rop(b->bltFX.dwROP)
                && surf_reg(b->lpDD, b->lpDDSrcSurface, &src) && rect_ok(&b->rSrc, &sw, &sh)
                && sw == w && sh == h) {
         fill = 0;
@@ -593,7 +633,9 @@ static DWORD blt_native(void *data, CB1 orig)
     }
     /* Z kolejką zapisujemy od razu (do Q_MAX_COST pracy); bez niej najpierw bezczynność
      * i przy okazji próba włączenia kolejki na następne operacje. */
-    cost = w * h * (fill ? 1 : 3) + Q_OP_COST;
+    DWORD fmt = display_format(&b->lpDD->vmiData.ddpfDisplay);
+    DWORD mask = 0xffffffffu >> (32 - (8u << fmt));
+    cost = w * h * (fill ? 1 : 3) * (fmt == 2 ? 2 : 1) + Q_OP_COST;
     if (g_pending && g_q_cost + cost <= Q_MAX_COST && q_on()) {
         ;
     } else {
@@ -610,31 +652,33 @@ static DWORD blt_native(void *data, CB1 orig)
             q_enable(b->lpDD);
     }
     eng_enter();
+    DWORD cmd = cmd_extra() | fmt << 8;
     wr(R_DST, dst);
     wr(R_DSTXY, (DWORD)b->rDest.left << 16 | (DWORD)b->rDest.top);
     wr(R_SIZE, w << 16 | h);
     if (fill) {
-        wr(R_FG, b->bltFX.dwFillColor & 0xFFFF);
-        wr(R_BG, 0xFFFF);
+        wr(R_FG, b->bltFX.dwFillColor & mask);
+        wr(R_BG, mask);
         wr(R_FLAGS, FL_FILL);
-        wr(R_CMD, 0xF0000000u | cmd_extra() | 1u << 8 | 2u);    /* ROP 0xF0, 16 bpp, wypełnienie */
+        wr(R_CMD, 0xF0000000u | cmd | 2u);
     } else {
-        DWORD fl = FL_COPY, k;
+        DWORD fl = FL_COPY;
         wr(R_SRC, src);
         wr(R_SRCXY, (DWORD)b->rSrc.left << 16 | (DWORD)b->rSrc.top);
         /* Klucze: liczy się dolna granica zakresu, jak w oryginale (górnej układ nie bierze). */
         if (f & DDBLT_KEYSRCOVERRIDE) {
-            k = b->bltFX.ddckSrcColorkey.dwColorSpaceLowValue & 0xFFFF;
-            wr(R_SKEY, k << 16 | k);
+            wr(R_SKEY, key_reg(b->bltFX.ddckSrcColorkey.dwColorSpaceLowValue, fmt));
             fl |= FL_SKEY;
         }
         if (f & DDBLT_KEYDESTOVERRIDE) {
-            k = b->bltFX.ddckDestColorkey.dwColorSpaceLowValue & 0xFFFF;
-            wr(R_DKEY, k << 16 | k);
+            wr(R_DKEY, key_reg(b->bltFX.ddckDestColorkey.dwColorSpaceLowValue, fmt));
             fl |= FL_DKEY;
         }
         wr(R_FLAGS, fl);
-        wr(R_CMD, 0xCC000000u | cmd_extra() | 1u << 8 | 1u);    /* ROP 0xCC, 16 bpp, kopia */
+        cmd |= ((b->bltFX.dwROP & 0xff0000u) << 8) | 1u;
+        wr(R_CMD, cmd);
+        if (repeat && q_on())
+            *repeat = cmd;
     }
     eng_leave();
     busy_add(vid(b->lpDDDestSurface));
@@ -656,13 +700,24 @@ static int can_scale(DDHAL_BLTDATA *b)
 {
     DWORD w, h, sw, sh, reg;
 
-    return !b->IsClipped && b->dwFlags == (DDBLT_ROP | DDBLT_WAIT)
+    DWORD keys = b->dwFlags & (DDBLT_KEYSRCOVERRIDE | DDBLT_KEYDESTOVERRIDE);
+    if (keys) {
+        const DDCOLORKEY *key = keys == DDBLT_KEYSRCOVERRIDE ?
+            &b->bltFX.ddckSrcColorkey : &b->bltFX.ddckDestColorkey;
+        if (keys == (DDBLT_KEYSRCOVERRIDE | DDBLT_KEYDESTOVERRIDE)
+            || key->dwColorSpaceLowValue != key->dwColorSpaceHighValue)
+            return 0;
+    }
+    return !b->IsClipped && (b->dwFlags & ~keys) == (DDBLT_ROP | DDBLT_WAIT)
         && b->bltFX.dwROP == SRCCOPY_ROP
         && rect_ok(&b->rSrc, &sw, &sh) && rect_ok(&b->rDest, &w, &h)
         && (sw != w || sh != h)
         && surf_reg(b->lpDD, b->lpDDSrcSurface, &reg)
         && surf_reg(b->lpDD, b->lpDDDestSurface, &reg)
-        && vid(b->lpDDSrcSurface) != vid(b->lpDDDestSurface);
+        && (vid(b->lpDDSrcSurface) != vid(b->lpDDDestSurface)
+            || (b->lpDDSrcSurface->lpGbl == b->lpDDDestSurface->lpGbl
+                && (b->rSrc.right <= b->rDest.left || b->rDest.right <= b->rSrc.left
+                    || b->rSrc.bottom <= b->rDest.top || b->rDest.bottom <= b->rSrc.top)));
 }
 
 /* HEL odpowiada za pozostałe formaty i efekty. Ustawienie BLTSTRETCH
@@ -688,12 +743,39 @@ static DWORD WINAPI hel_blt(DDHAL_BLTDATA *b)
     return g_hel_blt(b);
 }
 
+/* SetColorKey zmienia metadane. Dla zwykłego Blt klucz jest częścią
+ * każdej już zakolejkowanej komendy (0x2130/34). Oryginał nadal sprawdza
+ * żądanie. Nakładki, specjalne powierzchnie i D3D zachowują synchronizację. */
+typedef struct BltKeyData {
+    LPDDRAWI_DIRECTDRAW_GBL dd;
+    LPDDRAWI_DDRAWSURFACE_LCL surf;
+    DWORD flags;
+} BltKeyData;
+
+static DWORD impl_set_key(void *data, CB1 orig)
+{
+    BltKeyData *k = data;
+    DWORD reg;
+
+    if (!g_contexts && (k->flags == DDCKEY_SRCBLT || k->flags == DDCKEY_DESTBLT)
+        && surf_reg(k->dd, k->surf, &reg))
+        return orig(data);
+    return call_orig(orig, data);
+}
+
 static DWORD impl_create_surface(void *data, CB1 orig)
 {
     DDHAL_CREATESURFACEDATA *d = data;
     LPDDHAL_CALLBACKS cb = d->lpDD ? d->lpDD->lpDDCBtmp : NULL;
-    if (cb && d->lpDD->vmiData.ddpfDisplay.dwRGBBitCount == 16
-        && cb->HELDDSurface.dwSize == sizeof cb->HELDDSurface
+    if (!cb || display_format(&d->lpDD->vmiData.ddpfDisplay) < 0)
+        return call_orig(orig, data);
+    /* .drv kończy budowę DDHALINFO po DriverInit. Dopisujemy bity
+     * wyłącznie w tabeli lokalnych kopii wideo -> wideo. */
+    for (unsigned i = 0; i < sizeof extra_rops / sizeof extra_rops[0]; i++) {
+        DWORD rop = (extra_rops[i] >> 16) & 255;
+        d->lpDD->ddCaps.dwRops[rop / 32] |= 1u << (rop % 32);
+    }
+    if (cb->HELDDSurface.dwSize == sizeof cb->HELDDSurface
         && cb->HELDDSurface.Blt && cb->HELDDSurface.Blt != hel_blt
         && (!g_hel_blt || g_hel_blt == cb->HELDDSurface.Blt)
         && (g_hel_blt || !w16_init(&g_blt_lock))) {
@@ -741,6 +823,8 @@ typedef struct ScaleCopy {
     CB1 orig;
     DWORD *flag;
     DWORD result;
+    DWORD repeat;               /* komenda już ustawiona w kolejce, tylko w tym Blt */
+    DWORD pixel_cost;
 } ScaleCopy;
 
 static int copy_rect(ScaleCopy *c, DDHAL_BLTDATA *b, int within, DWORD x, DWORD y,
@@ -748,7 +832,24 @@ static int copy_rect(ScaleCopy *c, DDHAL_BLTDATA *b, int within, DWORD x, DWORD 
 {
     DDHAL_BLTDATA *p = &c->part;
     RECTL *src = within ? &b->rDest : &b->rSrc;
-    p->lpDDSrcSurface = within ? b->lpDDDestSurface : b->lpDDSrcSurface;
+    LPDDRAWI_DDRAWSURFACE_LCL surface = within ? b->lpDDDestSurface : b->lpDDSrcSurface;
+    DWORD cost = w * h * c->pixel_cost + Q_OP_COST;
+
+    /* W obrębie jednego Blt trzymamy Win16Mutex. Po pierwszej kopii
+     * w kolejce adresy, format, ROP i klucz są gotowe. Zmiana źródła
+     * lub pełna kolejka wymaga ponownego przejścia przez blt_native. */
+    if (c->repeat && p->lpDDSrcSurface == surface && g_q_cost + cost <= Q_MAX_COST) {
+        eng_enter();
+        wr(R_DSTXY, (b->rDest.left + x) << 16 | (b->rDest.top + y));
+        wr(R_SRCXY, (src->left + sx) << 16 | (src->top + sy));
+        wr(R_SIZE, w << 16 | h);
+        wr(R_CMD, c->repeat);
+        eng_leave();
+        g_q_cost += cost;
+        return 1;
+    }
+    c->repeat = 0;
+    p->lpDDSrcSurface = surface;
     p->rSrc.left = src->left + sx;
     p->rSrc.top = src->top + sy;
     p->rSrc.right = p->rSrc.left + w;
@@ -760,7 +861,7 @@ static int copy_rect(ScaleCopy *c, DDHAL_BLTDATA *b, int within, DWORD x, DWORD 
     /* Ostatnia kopia kończy listę jak zwykły Blt w oknie. */
     if (c->flag && !last)
         *c->flag = 1;
-    c->result = blt_native(p, c->orig);
+    c->result = blt_native(p, c->orig, &c->repeat);
     if (c->flag && !last)
         *c->flag = 0;
     b->ddRVal = p->ddRVal;
@@ -779,12 +880,98 @@ static int scale_columns(ScaleCopy *c, DDHAL_BLTDATA *b, ScaleAxis ax,
     return 1;
 }
 
+/* Skalowanie z kluczem bez naruszania tła. DDHAL32 zwraca przydział
+ * ze sterty DirectDraw pod Win16Mutex. Opis tymczasowej powierzchni
+ * istnieje tylko w tym wywołaniu i nigdy nie trafia do oryginału.
+ * Wynik 0 oznacza, że nie rozpoczęto rysowania do celu. */
+static int scale_keyed(DDHAL_BLTDATA *b, ScaleAxis ax, ScaleAxis ay)
+{
+    LPDDRAWI_DIRECTDRAW_GBL dd = b->lpDD;
+    VIDMEMINFO *vi = &dd->vmiData;
+    DWORD pitch = (ax.dst * (vi->ddpfDisplay.dwRGBBitCount / 8) + 15) & ~15u;
+    DWORD size = pitch * ay.src;
+    DWORD heap, reg;
+    FLATPTR mem = 0;
+    HMODULE mod;
+    LPDDHAL_VIDMEMALLOC alloc;
+    LPDDHAL_VIDMEMFREE release;
+
+    if (g_contexts || !(g_groups & NEW_QUEUE) || !vi->pvmList || pitch > 0x3ff0
+        || size > FB_SIZE || (g56() & (F56_BACKGROUND | F56_VGA_DOS | F56_PCI_LIST_OFF)))
+        return 0;
+    mod = GetModuleHandleA("DDRAW.DLL");
+    if (!mod)
+        return 0;
+    alloc = (LPDDHAL_VIDMEMALLOC)(void *)GetProcAddress(mod, "DDHAL32_VidMemAlloc");
+    release = (LPDDHAL_VIDMEMFREE)(void *)GetProcAddress(mod, "DDHAL32_VidMemFree");
+    if (!alloc || !release)
+        return 0;
+    for (heap = 0; heap < vi->dwNumHeaps; heap++) {
+        VIDMEM *v = vi->pvmList + heap;
+        if ((v->dwFlags & (VIDMEM_ISLINEAR | VIDMEM_ISNONLOCAL | VIDMEM_HEAPDISABLED))
+            != VIDMEM_ISLINEAR || !v->lpHeap || v->fpStart - g_fb >= FB_SIZE
+            || v->fpEnd - g_fb >= FB_SIZE)
+            continue;
+        mem = alloc(dd, heap, size, 1);
+        if (mem)
+            break;
+    }
+    if (!mem)
+        return 0;
+    DDRAWI_DDRAWSURFACE_GBL g = {0};
+    DDRAWI_DDRAWSURFACE_LCL tmp = {0};
+    tmp.lpGbl = &g;
+    tmp.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_VIDEOMEMORY;
+    g.fpVidMem = mem;
+    g.lPitch = pitch;
+    g.wWidth = ax.dst;
+    g.wHeight = ay.src;
+    if (mem - g_fb > FB_SIZE - size || !surf_reg(dd, &tmp, &reg)) {
+        release(dd, heap, mem);
+        return 0;
+    }
+
+    /* Oś X bez klucza. Oś Y nakłada klucz tylko przy zapisie na tło. */
+    DDHAL_BLTDATA job = *b;
+    ScaleCopy c = {0};
+    c.pixel_cost = vi->ddpfDisplay.dwRGBBitCount == 32 ? 6 : 3;
+    job.dwFlags = DDBLT_WAIT | DDBLT_ROP;
+    job.lpDDDestSurface = &tmp;
+    job.rDest = (RECTL){0, 0, ax.dst, ay.src};
+    c.part = job;
+    int ok = scale_columns(&c, &job, ax, 0, 0, ay.src, 1);
+    if (ok) {
+        job = *b;
+        job.lpDDSrcSurface = &tmp;
+        job.rSrc = (RECTL){0, 0, ax.dst, ay.src};
+        c.part = job;
+        c.repeat = 0;
+        for (DWORD y = 0; y < ay.dst; ) {
+            DWORD dy = run_length(ay, y);
+            if (!copy_rect(&c, &job, 0, 0, y, 0, sample_at(ay, y), ax.dst, dy, 1)) {
+                ok = 0;
+                break;
+            }
+            y += dy;
+        }
+    }
+    /* Po błędzie silnika nie oddajemy bloku, do którego nadal może
+     * trwać zapis. Pozostaje zarezerwowany do odtworzenia sterty. */
+    if (new_quiesce()) {
+        b->ddRVal = DDERR_WASSTILLDRAWING;
+        return 1;
+    }
+    release(dd, heap, mem);
+    b->ddRVal = ok ? DD_OK : DDERR_GENERIC;
+    return 1;
+}
+
 static DWORD impl_blt(void *data, CB1 orig)
 {
     DDHAL_BLTDATA *b = data;
     ScaleCopy c;
     if (!can_scale(b))
-        return blt_native(data, orig);
+        return blt_native(data, orig, NULL);
     ScaleAxis ax = scale_axis(b->rSrc.right - b->rSrc.left, b->rDest.right - b->rDest.left, 0);
     ScaleAxis ay = scale_axis(b->rSrc.bottom - b->rSrc.top, b->rDest.bottom - b->rDest.top, 1);
     c.flag = g_window_flag && g_window_pid == GetCurrentProcessId()
@@ -792,11 +979,33 @@ static DWORD impl_blt(void *data, CB1 orig)
     c.part = *b;
     c.orig = orig;
     c.result = DDHAL_DRIVER_NOTHANDLED;
+    c.repeat = 0;
+    c.pixel_cost = b->lpDD->vmiData.ddpfDisplay.dwRGBBitCount == 32 ? 6 : 3;
 
     /* Mało odcinków: prosto do końcowego położenia. */
     DWORD nx = (ax.src > ax.dst ? ax.src - ax.dst : ax.dst - ax.src) + 1;
     DWORD ny = (ay.src > ay.dst ? ay.src - ay.dst : ay.dst - ay.src) + 1;
-    if (nx * ny <= 400 || nx == 1 || ny == 1) {
+    /* Klucz wymaga oryginalnego tła w każdym pikselu. Do ok. 2 tys.
+     * kopii koszt przydziału i synchronizacji bufora przeważa (docs/39).
+     * Bez bufora ograniczamy pracę, gdy powielenie próbek jest droższe
+     * od HEL lub silnik należy do D3D. */
+    int keyed = (b->dwFlags & (DDBLT_KEYSRCOVERRIDE | DDBLT_KEYDESTOVERRIDE)) != 0;
+    if (keyed) {
+        /* DDTEST: ~0,4 us na małą kopię w kolejce, HEL ~0,85 us
+         * na różny piksel źródła. Bez kolejki koszt komendy jest
+         * większy. Przy silnym powiększeniu HEL czyta próbkę raz. */
+        DWORD ops = (nx < ax.dst ? nx : ax.dst) * (ny < ay.dst ? ny : ay.dst);
+        DWORD samples = (ax.src < ax.dst ? ax.src : ax.dst) * (ay.src < ay.dst ? ay.src : ay.dst);
+        if (ops > 2048 && nx > 1 && ny > 1 && scale_keyed(b, ax, ay))
+            return DDHAL_DRIVER_HANDLED;
+        if (nx > 1 && ny > 1) {
+            DWORD budget = !g_contexts && (g_groups & NEW_QUEUE) && !(g56() & F56_PCI_LIST_OFF)
+                         ? samples + samples / 2 : samples / 4;
+            if (ops > budget)
+                return DDHAL_DRIVER_NOTHANDLED;
+        }
+    }
+    if (keyed || nx * ny <= 400 || nx == 1 || ny == 1) {
         for (DWORD y = 0; y < ay.dst; ) {
             DWORD dy = run_length(ay, y);
             if (!scale_columns(&c, b, ax, y, sample_at(ay, y), dy, y + dy == ay.dst))
@@ -1190,6 +1399,7 @@ static const struct {
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextCreate)), 0, impl_context_create },
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextDestroy)), 0, impl_context_destroy },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Blt)), NEW_BLT, impl_blt },
+    { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, SetColorKey)), NEW_BLT, impl_set_key },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Lock)), NEW_LOCK, impl_lock },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Unlock)), NEW_LOCK, impl_unlock },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, GetBltStatus)), NEW_STATUS,

@@ -26,7 +26,7 @@ LDFLAGS := -nostdlib -s \
            -Wl,--disable-dynamicbase,--disable-nxcompat
 LIBS    := -lddraw -ldxguid -lopengl32 -lgdi32 -luser32 -lkernel32 -lgcc
 
-EXES    := build/ddtest.exe build/d3dbench.exe build/engtest.exe build/fliptest.exe \
+EXES    := build/ddtest.exe build/ddaccel.exe build/d3dbench.exe build/engtest.exe build/fliptest.exe \
            build/gdistres.exe build/capdump.exe build/listtest.exe build/glbench.exe \
            build/stateswp.exe build/w16test.exe build/mmioscan.exe build/vgaregs.exe build/bus128.exe build/agp128.exe build/agpctl.exe build/listfb.exe build/arbtest.exe build/tricost.exe build/marktick.exe build/tnlcaps.exe build/tlprobe.exe build/geoprobe.exe build/vbtrace.exe \
            build/logwait.exe build/mklink.exe build/fpart.exe build/pslist.exe build/agpinfo.exe build/pcihdr.exe build/pciw.exe build/wctest.exe build/mtrrrd.exe

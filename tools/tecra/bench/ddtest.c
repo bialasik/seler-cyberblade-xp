@@ -311,7 +311,7 @@ static int run(DWORD mult)
     for (i = 0; i < 2; i++) {
         RECT src = { 7, 9, 247, 233 }, dst = { 11, 17, 236, 227 };
         DWORD x, y, bad = 0;
-        /* Druga próba z kluczem trafia do emulacji DirectDraw. */
+        /* Klucz zachowuje tło pod przezroczystymi pikselami. */
         mark(12 + i);
         fx.ddckSrcColorkey.dwColorSpaceLowValue = KEY;
         fx.ddckSrcColorkey.dwColorSpaceHighValue = KEY;
@@ -340,8 +340,7 @@ static int run(DWORD mult)
         }
     }
 
-    /* Dla innych proporcji porównaj z HEL piksel po pikselu. Klucz
-     * 0xffff nie występuje we wzorze, ale wymusza emulację DirectDraw. */
+    /* Bez DDBLT_WAIT skalowanie pozostaje w HEL. Pamięć lokalna w obu próbach. */
     {
         static const WORD sizes[][4] = {
             { 128, 123, 236, 221 }, { 239, 218, 123, 121 },
@@ -349,24 +348,31 @@ static int run(DWORD mult)
             { 181, 175, 181, 175 }, { 175, 111, 175, 220 },
             { 239, 189, 113, 189 }, { 240, 224, 120, 112 },
             { 57, 8, 225, 89 }, { 137, 183, 41, 13 },
-            { 1, 1, 220, 202 }, { 240, 224, 1, 1 }
+            { 1, 1, 220, 202 }, { 240, 224, 1, 1 },
+            { 32, 32, 48, 48 }, { 64, 64, 128, 128 },
+            { 96, 96, 192, 192 }, { 160, 160, 192, 192 },
+            { 160, 160, 240, 238 }, { 200, 200, 100, 100 },
+            { 32, 32, 128, 128 }
         };
         static WORD ref[SURF_H][SURF_W];
         DWORD errors = 0;
-        fx.ddckSrcColorkey.dwColorSpaceLowValue = 0xffff;
-        fx.ddckSrcColorkey.dwColorSpaceHighValue = 0xffff;
         for (i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
             const WORD *s = sizes[i];
             RECT src = { 7, 9, 7 + s[0], 9 + s[1] }, dst = { 11, 17, 11 + s[2], 17 + s[3] };
             DWORD pass, bad = 0;
+            DWORD flags = i >= 12 ? DDBLT_KEYSRCOVERRIDE : 0;
+            DWORD count = flags ? 5 : 1, elapsed[2];
             mark(14 + i);
             for (pass = 0; pass < 2; pass++) {
                 CHECK(39, put_pattern(b, 2));
-                CHECK(40, IDirectDrawSurface_Blt(b, &dst, a, &src,
-                                    DDBLT_WAIT | (pass ? 0 : DDBLT_KEYSRCOVERRIDE), pass ? NULL : &fx));
+                t0 = now();
+                for (DWORD j = 0; j < count; j++)
+                    CHECK(40, IDirectDrawSurface_Blt(b, &dst, a, &src,
+                                    flags | (pass ? DDBLT_WAIT : 0), flags ? &fx : NULL));
                 ZeroMemory(&d, sizeof d);
                 d.dwSize = sizeof d;
                 CHECK(41, IDirectDrawSurface_Lock(b, NULL, &d, DDLOCK_WAIT, NULL));
+                elapsed[pass] = us(now() - t0) / count;
                 for (DWORD y = 0; y < SURF_H; y++) {
                     WORD *row = (WORD *)((BYTE *)d.lpSurface + y * d.lPitch);
                     for (DWORD x = 0; x < SURF_W; x++)
@@ -377,11 +383,63 @@ static int run(DWORD mult)
                 }
                 IDirectDrawSurface_Unlock(b, NULL);
             }
-            out("Blt %dx%d -> %dx%d: zle piksele %lu\r\n", s[0], s[1], s[2], s[3], bad);
+            out("Blt %dx%d -> %dx%d%s: zle piksele %lu, bez/z WAIT %lu/%lu us\r\n",
+                s[0], s[1], s[2], s[3], flags ? " klucz" : "", bad, elapsed[0], elapsed[1]);
             errors += bad;
         }
         if (errors) {
             step = 42;
+            goto fail;
+        }
+    }
+
+    /* Rozłączne prostokąty w jednej powierzchni. Sprawdź również,
+     * czy zapis nie naruszył źródła i otoczenia obu prostokątów. */
+    {
+        RECT src = { 7, 9, 87, 73 }, dst = { 101, 81, 221, 177 };
+        DWORD bad = 0;
+        mark(33);
+        CHECK(43, put_pattern(b, 2));
+        CHECK(44, IDirectDrawSurface_Blt(b, &dst, b, &src, DDBLT_WAIT, NULL));
+        ZeroMemory(&d, sizeof d);
+        d.dwSize = sizeof d;
+        CHECK(45, IDirectDrawSurface_Lock(b, NULL, &d, DDLOCK_WAIT, NULL));
+        for (DWORD y = 0; y < SURF_H; y++) {
+            WORD *row = (WORD *)((BYTE *)d.lpSurface + y * d.lPitch);
+            for (DWORD x = 0; x < SURF_W; x++) {
+                WORD want = pat(x, y, 2);
+                if (x >= 101 && x < 221 && y >= 81 && y < 177)
+                    want = pat(7 + 2 * (x - 101) / 3,
+                               9 + (2 * (y - 81) + 1) / 3, 2);
+                bad += row[x] != want;
+            }
+        }
+        IDirectDrawSurface_Unlock(b, NULL);
+        out("Blt 80x64 -> 120x96, jedna powierzchnia: zle piksele %lu\r\n", bad);
+        if (bad) {
+            step = 46;
+            goto fail;
+        }
+    }
+
+    /* Powtarzany przydział bufora roboczego nie może zużywać sterty. */
+    {
+        RECT src = { 0, 0, 32, 32 }, dst = { 0, 0, 128, 128 };
+        DDCAPS caps;
+        ZeroMemory(&caps, sizeof caps);
+        caps.dwSize = sizeof caps;
+        mark(34);
+        CHECK(47, IDirectDraw_GetCaps(dd, &caps, NULL));
+        DWORD before = caps.dwVidMemFree;
+        for (i = 0; i < 256; i++)
+            CHECK(48, IDirectDrawSurface_Blt(b, &dst, a, &src,
+                                              DDBLT_KEYSRCOVERRIDE | DDBLT_WAIT, &fx));
+        CHECK(49, sync(b));
+        CHECK(50, IDirectDraw_GetCaps(dd, &caps, NULL));
+        out("VRAM przed i po 256 kopiach z kluczem: %lu / %lu B\r\n",
+            before, caps.dwVidMemFree);
+        if (caps.dwVidMemFree < before) {
+            step = 51;
             goto fail;
         }
     }
