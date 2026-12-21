@@ -151,9 +151,29 @@ influence: a variant as in the original (cleared only in the register shared by 
 unit-0 slot and the first unit-1 slot) and a variant with the bits set everywhere give the
 same rows (`C:\TRIDTEST\MT38P1`, `MT38P2`). Rectangles without perspective show no
 difference. Effect: a mipmapped texture on unit 1 on surfaces seen at a grazing angle is
-sharper than in GL (possible shimmering). Quake 3 is not affected (lightmaps have no mipmaps).
-A workaround would need a per-triangle LOD bias, i.e. a 0x2D34 change for every inclined
-triangle; we do not do that.
+sharper than in GL (possible shimmering). In Quake 3 lightmaps have no mipmaps; only the sky
+uses a mipmapped texture on unit 1 (below). A workaround would need a per-triangle LOD bias,
+i.e. a 0x2D34 change for every inclined triangle; we do not do that.
+
+**Quake 3 with the fix** (`demo001`, 1024×768, full screen, profile as in section 3; private
+ICDs before (A) and after the fix (B) in `C:\TRIDTEST\MT35`, built with `TGL_DIR` =
+`C:\TRIDTEST\MT35`). The game collapses the two sky cloud layers (8 levels each) into
+multitexturing, and the ICD truncates the chain to 8 + 2 slots (log entry "mipmap chain
+truncated … 8 + 8"). Before the fix unit 1 got a LOD bias of +8 and always took the last slot,
+i.e. level 1: the second cloud layer was blurred. After the fix it takes level 0 where the
+sky is magnified, as GL does.
+
+| Measurement | A (before) | B (after) |
+| --- | --- | --- |
+| sum of 1345 intervals, `frametimes=1` [s] | 52.59 / 52.58 | 52.56 / 52.52 |
+| game fps | 25.6 / 25.6 | 25.6 / 25.6 |
+| `grid=1` sample grid: differences between runs of the same ICD | 34 | 51 |
+| systematic A↔B differences outside the message area (of 1,378,304 samples) | 9,613 | 9,614 |
+
+A↔B differences are in 729 of 1346 frames, almost all up to 16/255 (largest 99), in the
+upper part of the screen. Full captures of frames 54, 501 and 819 (`fullshot`): only the sky
+differs (64–96 thousand pixels, largest channel difference 17–41); in B the second cloud
+layer shows more detail. The rest of the image is identical, timing unchanged.
 
 **Also found in the original** (to be checked on hardware): the original uses 12 slots (0–11;
 addresses up to 0x2D7C, pitch 0x2D94, widths up to 0x2DAC, heights up to 0x2DC4) and splits

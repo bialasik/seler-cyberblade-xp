@@ -10,7 +10,8 @@ Zostają tylko nadpisania świata. Naprawiony błąd ICD: tekstura z mipmapami n
 była próbkowana o tyle poziomów za nisko, ile gniazd zajmuje jednostka 0. Bity 0–9 rejestru
 0x2D34 to przy mipmapach przesunięcie LOD, a nie gniazdo; sprawdzone `GLBENCH m y`. W
 perspektywie jednostka 1 i tak wybiera dokładniejsze poziomy niż GL (prawdopodobnie
-ograniczenie układu). Oryginał używa 12 gniazd, ICD 10 (do sprawdzenia). Nowe testy
+ograniczenie układu). W Quake 3 zmienia się tylko niebo (druga warstwa chmur ostrzejsza,
+jak w GL), czas bez zmian. Oryginał używa 12 gniazd, ICD 10 (do sprawdzenia). Nowe testy
 `GLBENCH p` P18–P27 i `m y`, `tools/tecra/q3/lmconst.py`.
 
 **Plan prac wydajnościowych 19.12.2026:** [docs/27](27-plan-wydajnosci.md) (etapy W0–W5

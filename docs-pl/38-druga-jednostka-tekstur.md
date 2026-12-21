@@ -153,9 +153,30 @@ jak w oryginale (zgaszone tylko we wspólnym rejestrze ostatniego gniazda jednos
 i pierwszego jednostki 1) i wariant z bitami zapalonymi wszędzie dają te same wiersze
 (`C:\TRIDTEST\MT38P1`, `MT38P2`). Na prostokątach bez perspektywy różnicy nie ma.
 Skutek: tekstura z mipmapami na jednostce 1 na powierzchniach widzianych pod ostrym kątem
-jest ostrzejsza niż w GL (możliwe migotanie). Quake 3 tego nie dotyczy (mapy światła bez
-mipmap). Obejście kosztowałoby przesunięcie LOD liczone na trójkąt, czyli zmianę
-rejestru 0x2D34 przy każdym pochyłym trójkącie; nie robimy tego.
+jest ostrzejsza niż w GL (możliwe migotanie). W Quake 3 mapy światła nie mają mipmap;
+z mipmapami na jednostce 1 jest tylko niebo (niżej). Obejście kosztowałoby przesunięcie LOD
+liczone na trójkąt, czyli zmianę rejestru 0x2D34 przy każdym pochyłym trójkącie; nie robimy
+tego.
+
+**Quake 3 z poprawką** (`demo001`, 1024×768, pełny ekran, profil jak w sekcji 3; prywatne
+ICD przed poprawką (A) i po niej (B) w `C:\TRIDTEST\MT35`, zbudowane z `TGL_DIR`
+= `C:\TRIDTEST\MT35`). Gra składa dwie warstwy chmur nieba (po 8 poziomów) w multiteksturę,
+a ICD obcina łańcuch do 8 + 2 gniazd (wpis „łańcuch mipmap obcięty … 8 + 8”). Przed poprawką
+jednostka 1 dostawała przesunięcie LOD +8 i zawsze brała ostatnie gniazdo, czyli poziom 1:
+druga warstwa chmur była rozmyta. Po poprawce bierze poziom 0 tam, gdzie niebo jest
+powiększone, jak GL.
+
+| Pomiar | A (przed) | B (po) |
+| --- | --- | --- |
+| suma 1345 odstępów, `frametimes=1` [s] | 52,59 / 52,58 | 52,56 / 52,52 |
+| fps gry | 25,6 / 25,6 | 25,6 / 25,6 |
+| siatka próbek `grid=1`: różnice między przebiegami tego samego ICD | 34 | 51 |
+| różnice systematyczne A↔B poza obszarem komunikatów (z 1 378 304 próbek) | 9 613 | 9 614 |
+
+Różnice A↔B są w 729 z 1346 klatek, prawie wszystkie do 16/255 (największa 99), w górnej
+części ekranu. Pełne zrzuty klatek 54, 501 i 819 (`fullshot`): różni się tylko niebo
+(64–96 tys. pikseli, największa różnica kanału 17–41); w B druga warstwa chmur ma więcej
+szczegółów. Reszta obrazu identyczna, czas bez zmian.
 
 **Przy okazji z oryginału** (do sprawdzenia na sprzęcie): oryginał używa 12 gniazd
 (0–11; adresy do 0x2D7C, pitch 0x2D94, szerokości do 0x2DAC, wysokości do 0x2DC4) i przy
