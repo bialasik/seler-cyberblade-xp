@@ -647,30 +647,30 @@ static DWORD blt_native(void *data, CB1 orig)
 }
 
 /* DirectDraw emuluje zmianę rozmiaru przez Lock obu powierzchni. Odczyt
- * VRAM na CPU jest bardzo wolny. Przy małej redukcji skali kopiujemy
- * prostokąty między pomijanymi kolumnami i wierszami silnikiem 2D. */
+ * VRAM na CPU jest bardzo wolny. Przy skalowaniu kopiujemy
+ * silnikiem 2D całe pasy o takim samym przesunięciu próbek. */
 static LPDDHALSURFCB_BLT g_hel_blt;
 static W16LOCK g_blt_lock;
 
-static int shrink_16_15(DDHAL_BLTDATA *b)
+static int can_scale(DDHAL_BLTDATA *b)
 {
     DWORD w, h, sw, sh, reg;
 
     return !b->IsClipped && b->dwFlags == (DDBLT_ROP | DDBLT_WAIT)
         && b->bltFX.dwROP == SRCCOPY_ROP
         && rect_ok(&b->rSrc, &sw, &sh) && rect_ok(&b->rDest, &w, &h)
-        && sw * 15 == w * 16 && sh * 15 == h * 16 && w * h <= 450000
+        && (sw != w || sh != h)
         && surf_reg(b->lpDD, b->lpDDSrcSurface, &reg)
         && surf_reg(b->lpDD, b->lpDDDestSurface, &reg)
         && vid(b->lpDDSrcSurface) != vid(b->lpDDDestSurface);
 }
 
-/* HEL odpowiada za pozostałe skale i efekty. Ustawienie BLTSTRETCH
+/* HEL odpowiada za pozostałe formaty i efekty. Ustawienie BLTSTRETCH
  * globalnie zabiera mu te operacje (Win98 po NOTHANDLED zwraca aplikacji
  * E_NOTIMPL). Do callbacku HAL przekazujemy jedynie sprawdzony przypadek. */
 static DWORD WINAPI hel_blt(DDHAL_BLTDATA *b)
 {
-    if (shrink_16_15(b)) {
+    if (can_scale(b)) {
         DDHAL_BLTDATA copy = *b;
         DWORD result = DDHAL_DRIVER_NOTHANDLED;
         g_blt_lock.enter(g_blt_lock.lock);
@@ -703,54 +703,151 @@ static DWORD impl_create_surface(void *data, CB1 orig)
     return call_orig(orig, data);
 }
 
+/* Odtwarzamy wybór próbek HEL. Przy powiększaniu granica dwóch
+ * pikseli należy do lewego na osi X, do dolnego na osi Y.
+ * Przy zmniejszaniu HEL zaczyna w połowie całkowitego kroku
+ * i zaokrągla przesunięcie do najbliższego piksela. */
+typedef struct ScaleAxis {
+    DWORD src, dst, bias;
+} ScaleAxis;
+
+static ScaleAxis scale_axis(DWORD src, DWORD dst, int vertical)
+{
+    ScaleAxis a = { src, dst, src > dst ? src / (2 * dst) * dst + dst / 2
+                                       : (src - !vertical) / 2 };
+    return a;
+}
+
+static DWORD sample_at(ScaleAxis a, DWORD pos)
+{
+    return (pos * a.src + a.bias) / a.dst;
+}
+
+/* Najdłuższy odcinek od pos, który można skopiować bez skalowania. */
+static DWORD run_length(ScaleAxis a, DWORD pos)
+{
+    DWORD n = a.dst - pos, rem = (pos * a.src + a.bias) % a.dst;
+    if (a.src != a.dst) {
+        DWORD len = a.src > a.dst ? (a.dst - 1 - rem) / (a.src - a.dst) + 1
+                                  : rem / (a.dst - a.src) + 1;
+        if (len < n)
+            n = len;
+    }
+    return n;
+}
+
+typedef struct ScaleCopy {
+    DDHAL_BLTDATA part;
+    CB1 orig;
+    DWORD *flag;
+    DWORD result;
+} ScaleCopy;
+
+static int copy_rect(ScaleCopy *c, DDHAL_BLTDATA *b, int within, DWORD x, DWORD y,
+                     DWORD sx, DWORD sy, DWORD w, DWORD h, int last)
+{
+    DDHAL_BLTDATA *p = &c->part;
+    RECTL *src = within ? &b->rDest : &b->rSrc;
+    p->lpDDSrcSurface = within ? b->lpDDDestSurface : b->lpDDSrcSurface;
+    p->rSrc.left = src->left + sx;
+    p->rSrc.top = src->top + sy;
+    p->rSrc.right = p->rSrc.left + w;
+    p->rSrc.bottom = p->rSrc.top + h;
+    p->rDest.left = b->rDest.left + x;
+    p->rDest.top = b->rDest.top + y;
+    p->rDest.right = p->rDest.left + w;
+    p->rDest.bottom = p->rDest.top + h;
+    /* Ostatnia kopia kończy listę jak zwykły Blt w oknie. */
+    if (c->flag && !last)
+        *c->flag = 1;
+    c->result = blt_native(p, c->orig);
+    if (c->flag && !last)
+        *c->flag = 0;
+    b->ddRVal = p->ddRVal;
+    return c->result == DDHAL_DRIVER_HANDLED && p->ddRVal == DD_OK;
+}
+
+static int scale_columns(ScaleCopy *c, DDHAL_BLTDATA *b, ScaleAxis ax,
+                         DWORD y, DWORD sy, DWORD h, int last)
+{
+    for (DWORD x = 0; x < ax.dst; ) {
+        DWORD dx = run_length(ax, x);
+        if (!copy_rect(c, b, 0, x, y, sample_at(ax, x), sy, dx, h, last && x + dx == ax.dst))
+            return 0;
+        x += dx;
+    }
+    return 1;
+}
+
 static DWORD impl_blt(void *data, CB1 orig)
 {
-    DDHAL_BLTDATA *b = data, part;
-    DWORD w, h, x, y;
-    if (!shrink_16_15(b))
+    DDHAL_BLTDATA *b = data;
+    ScaleCopy c;
+    if (!can_scale(b))
         return blt_native(data, orig);
-    w = b->rDest.right - b->rDest.left;
-    h = b->rDest.bottom - b->rDest.top;
-    DWORD *flag = g_window_flag && g_window_pid == GetCurrentProcessId()
-                  && !*g_window_flag ? g_window_flag : NULL;
-    part = *b;
-    /* DirectDraw wybiera środek próbki, na granicy wcześniejszy piksel.
-     * Przy 16:15 źródło to x + (x + 7) / 15. Pierwszy odcinek ma 8
-     * pikseli, następne po 15. Limit pola wyżej ogranicza koszt podziału. */
-    for (y = 0; y < h; ) {
-        DWORD dy = y ? 15 : 8;
-        if (dy > h - y)
-            dy = h - y;
-        part.rDest.top = b->rDest.top + y;
-        part.rDest.bottom = part.rDest.top + dy;
-        part.rSrc.top = b->rSrc.top + y + (y + 7) / 15;
-        part.rSrc.bottom = part.rSrc.top + dy;
-        for (x = 0; x < w; ) {
-            DWORD dx = x ? 15 : 8;
-            if (dx > w - x)
-                dx = w - x;
-            part.rDest.left = b->rDest.left + x;
-            part.rDest.right = part.rDest.left + dx;
-            part.rSrc.left = b->rSrc.left + x + (x + 7) / 15;
-            part.rSrc.right = part.rSrc.left + dx;
-            /* Ostatnia kopia kończy listę jak zwykły Blt w oknie. */
-            if (flag && (x + dx < w || y + dy < h))
-                *flag = 1;
-            DWORD result = blt_native(&part, orig);
-            if (flag)
-                *flag = 0;
-            if (result != DDHAL_DRIVER_HANDLED)
-                return DDHAL_DRIVER_NOTHANDLED;
-            if (part.ddRVal != DD_OK) {
-                b->ddRVal = part.ddRVal;
-                return DDHAL_DRIVER_HANDLED;
-            }
-            x += dx;
+    ScaleAxis ax = scale_axis(b->rSrc.right - b->rSrc.left, b->rDest.right - b->rDest.left, 0);
+    ScaleAxis ay = scale_axis(b->rSrc.bottom - b->rSrc.top, b->rDest.bottom - b->rDest.top, 1);
+    c.flag = g_window_flag && g_window_pid == GetCurrentProcessId()
+             && !*g_window_flag ? g_window_flag : NULL;
+    c.part = *b;
+    c.orig = orig;
+    c.result = DDHAL_DRIVER_NOTHANDLED;
+
+    /* Mało odcinków: prosto do końcowego położenia. */
+    DWORD nx = (ax.src > ax.dst ? ax.src - ax.dst : ax.dst - ax.src) + 1;
+    DWORD ny = (ay.src > ay.dst ? ay.src - ay.dst : ay.dst - ay.src) + 1;
+    if (nx * ny <= 400 || nx == 1 || ny == 1) {
+        for (DWORD y = 0; y < ay.dst; ) {
+            DWORD dy = run_length(ay, y);
+            if (!scale_columns(&c, b, ax, y, sample_at(ay, y), dy, y + dy == ay.dst))
+                break;
+            y += dy;
         }
-        y += dy;
+    } else if (ay.dst > ay.src) {
+        /* Najpierw przeskaluj X. Rozwiń wiersze od dołu, aby nigdy nie
+         * nadpisać potrzebnej próbki. Żadna kopia nie nakłada się na siebie. */
+        if (!scale_columns(&c, b, ax, 0, 0, ay.src, 0))
+            return c.result;
+        for (DWORD end = ay.dst; end; ) {
+            DWORD sy = sample_at(ay, end - 1);
+            DWORD gap = end - 1 - sy;
+            if (!gap)
+                break;
+            DWORD rows = 1;
+            while (rows < gap && sample_at(ay, end - 1 - rows) + rows == sy)
+                rows++;
+            end -= rows;
+            if (!copy_rect(&c, b, 1, 0, end, 0, end - gap, ax.dst, rows,
+                           sample_at(ay, end - 1) == end - 1))
+                break;
+        }
+    } else {
+        /* Przy redukcji Y używaj wolnej części celu jako bufora.
+         * Po każdym pasie dosuń wybrane wiersze w górę. */
+        for (DWORD y = 0; y < ay.dst; ) {
+            DWORD first = sample_at(ay, y), end = y + 1;
+            while (end < ay.dst && sample_at(ay, end) - first < ay.dst - y)
+                end++;
+            DWORD rows = sample_at(ay, end - 1) - first + 1;
+            if (!scale_columns(&c, b, ax, y, first, rows, end == ay.dst && rows == end - y))
+                return c.result;
+            for (DWORD i = y + 1; i < end; ) {
+                DWORD from = y + sample_at(ay, i) - first;
+                DWORD len = run_length(ay, i);
+                if (len > end - i)
+                    len = end - i;
+                if (from != i) {
+                    if (len > from - i)
+                        len = from - i;
+                    if (!copy_rect(&c, b, 1, 0, i, 0, from, ax.dst, len, i + len == ay.dst))
+                        return c.result;
+                }
+                i += len;
+            }
+            y = end;
+        }
     }
-    b->ddRVal = DD_OK;
-    return DDHAL_DRIVER_HANDLED;
+    return c.result;
 }
 
 /* Czy nasze operacje mogą jeszcze dotyczyć powierzchni; przy okazji czyści zbiór, gdy

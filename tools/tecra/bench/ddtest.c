@@ -340,6 +340,52 @@ static int run(DWORD mult)
         }
     }
 
+    /* Dla innych proporcji porównaj z HEL piksel po pikselu. Klucz
+     * 0xffff nie występuje we wzorze, ale wymusza emulację DirectDraw. */
+    {
+        static const WORD sizes[][4] = {
+            { 128, 123, 236, 221 }, { 239, 218, 123, 121 },
+            { 199, 101, 139, 211 }, { 123, 219, 225, 133 },
+            { 181, 175, 181, 175 }, { 175, 111, 175, 220 },
+            { 239, 189, 113, 189 }, { 240, 224, 120, 112 },
+            { 57, 8, 225, 89 }, { 137, 183, 41, 13 },
+            { 1, 1, 220, 202 }, { 240, 224, 1, 1 }
+        };
+        static WORD ref[SURF_H][SURF_W];
+        DWORD errors = 0;
+        fx.ddckSrcColorkey.dwColorSpaceLowValue = 0xffff;
+        fx.ddckSrcColorkey.dwColorSpaceHighValue = 0xffff;
+        for (i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+            const WORD *s = sizes[i];
+            RECT src = { 7, 9, 7 + s[0], 9 + s[1] }, dst = { 11, 17, 11 + s[2], 17 + s[3] };
+            DWORD pass, bad = 0;
+            mark(14 + i);
+            for (pass = 0; pass < 2; pass++) {
+                CHECK(39, put_pattern(b, 2));
+                CHECK(40, IDirectDrawSurface_Blt(b, &dst, a, &src,
+                                    DDBLT_WAIT | (pass ? 0 : DDBLT_KEYSRCOVERRIDE), pass ? NULL : &fx));
+                ZeroMemory(&d, sizeof d);
+                d.dwSize = sizeof d;
+                CHECK(41, IDirectDrawSurface_Lock(b, NULL, &d, DDLOCK_WAIT, NULL));
+                for (DWORD y = 0; y < SURF_H; y++) {
+                    WORD *row = (WORD *)((BYTE *)d.lpSurface + y * d.lPitch);
+                    for (DWORD x = 0; x < SURF_W; x++)
+                        if (pass)
+                            bad += ref[y][x] != row[x];
+                        else
+                            ref[y][x] = row[x];
+                }
+                IDirectDrawSurface_Unlock(b, NULL);
+            }
+            out("Blt %dx%d -> %dx%d: zle piksele %lu\r\n", s[0], s[1], s[2], s[3], bad);
+            errors += bad;
+        }
+        if (errors) {
+            step = 42;
+            goto fail;
+        }
+    }
+
     mark(0);
     IDirectDrawSurface_Release(b);
     IDirectDrawSurface_Release(a);

@@ -91,3 +91,33 @@ operacji i pozostawiając ostatnią kopię ze zwykłą synchronizacją. Wersja
 próbna bez grupowania dała 24,2 FPS, z globalnym e1=1 49,7 FPS. Ustawienie
 E1 pozostało domyślnie wyłączone (docs/06). DDTEST 12 i 13 sprawdzają
 piksele, marginesy i ścieżkę HEL z kluczem źródła. Oba bez błędów.
+
+## DirectDraw w dowolnych proporcjach (21.12.2026)
+
+Po v0.1.3 HAL przyspiesza powiększanie, zmniejszanie i różne kierunki
+skalowania osi bez sprawdzania nazwy programu. Warunki pozostały takie
+jak wyżej dla SRCCOPY w 16 bpp, bez ograniczenia do skali 16:15 i 450 tys.
+pikseli. Klucze koloru, przycinanie i kopie w obrębie jednej powierzchni
+pozostają w emulacji przy skalowaniu.
+
+Dla niewielu prostokątów silnik 2D kopiuje je od razu na miejsce. Przy
+większej liczbie najpierw skaluje kolumny. Przy powiększaniu wysokości
+przenosi wiersze od dołu, a przy zmniejszaniu po każdym pasie dosuwa je
+do góry. Obszar roboczy mieści się w prostokącie celu. DDTEST 14–25
+porównuje wynik i marginesy z emulacją HEL wymuszoną przez klucz koloru,
+którego nie ma we wzorze. Wszystkie próby bez różnic.
+
+Menu Tibii 7.6, pulpit 1024×768×16, ok. 2,8 s na rozmiar, pomiar z
+GetBltStatus. Osiem zrzutów identycznych z wzorcami, bez logowania.
+Lokalne próbki w `work/t76` (pre, wide3).
+
+| Okno | FPS v0.1.3 | FPS po zmianie |
+| --- | ---: | ---: |
+| 708×502 | 3,56 | 46,05 |
+| 800×600 | 3,91 | 35,71 |
+| 987×703 | 3,57 | 24,56 |
+| 831×450 | 3,92 | 32,58 |
+| 600×570 | 3,56 | 50,36 |
+| 600×450 | 40,55 | 52,07 |
+| 640×480 | 65,62 | 65,93 |
+| 1012×737 | 3,55 | 23,38 |

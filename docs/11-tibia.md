@@ -55,3 +55,32 @@ for the last copy. Trial builds reached 24.2 FPS without batching and
 49.7 FPS with global e1=1. E1 remains off by default (docs/06).
 DDTEST 12 and 13 checked pixels, margins and HEL with a source key.
 Both passed.
+
+## DirectDraw scaling at arbitrary aspect ratios (21 Dec 2026)
+
+After v0.1.3 the HAL accelerates enlargement, reduction and mixed axes
+for all applications. The 16-bit SRCCOPY conditions above still apply,
+with the ratio and pixel count limits removed. Color keys, clipping
+and scaling within a single surface still use emulation.
+
+For a small number of rectangles the 2D engine copies each directly to
+its final position. Otherwise it scales columns first. It expands rows
+from the bottom up or compacts each band toward the top, using only
+the destination rectangle as temporary storage. DDTEST 14–25 compare
+the output and margins against HEL using a color key absent from the
+pattern to force emulation. All cases matched.
+
+Tibia 7.6 menu on a 1024×768×16 desktop, approximately 2.8 seconds per
+size using GetBltStatus counts. All eight screenshots matched their
+baselines. No login. Local samples in `work/t76` (pre, wide3).
+
+| Window | FPS v0.1.3 | FPS after |
+| --- | ---: | ---: |
+| 708×502 | 3.56 | 46.05 |
+| 800×600 | 3.91 | 35.71 |
+| 987×703 | 3.57 | 24.56 |
+| 831×450 | 3.92 | 32.58 |
+| 600×570 | 3.56 | 50.36 |
+| 600×450 | 40.55 | 52.07 |
+| 640×480 | 65.62 | 65.93 |
+| 1012×737 | 3.55 | 23.38 |
