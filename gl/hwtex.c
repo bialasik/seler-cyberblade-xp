@@ -370,7 +370,9 @@ static int tex_alloc_in(struct ttex *t, int agp)
 
 /* Najpierw pamięć karty. Gdy jej brak, przy agptex sterta AGP (bez usuwania innych tekstur,
  * docs/09); dopiero gdy i tam brak miejsca, usuwamy najdawniej użytą teksturę i próbujemy
- * od nowa. agptex=2 (diagnoza): najpierw AGP, potem karta. */
+ * od nowa. agptex=2 (diagnoza): najpierw AGP, potem karta. agptex=3 (diagnoza, docs/38):
+ * najpierw AGP tylko dla tekstur z jednym poziomem (mapy światła Quake 3), żeby ich odczyt
+ * przez drugą jednostkę nie konkurował z Z i kolorem o pamięć karty. */
 static int tex_alloc(struct ttex *t, struct ttex *keep)
 {
     int i, r, agp = 0, synced = 0;
@@ -378,7 +380,7 @@ static int tex_alloc(struct ttex *t, struct ttex *keep)
     t->bytes = 0;
     for (;;) {
         int k, n = 0, order[2];
-        order[n++] = tgl_cfg.agptex == 2;
+        order[n++] = tgl_cfg.agptex == 2 || (tgl_cfg.agptex == 3 && t->nlev == 1);
         if (tgl_cfg.agptex)
             order[n++] = !order[0];
         r = 1;

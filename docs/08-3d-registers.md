@@ -179,7 +179,7 @@ Unit 0 uses slots starting at 0 (256×256 with mipmaps: 0–8). Unit 1 starts at
 | --- | --- | --- |
 | 0x2D38 | bits 28–31 = first slot of unit 0, bits 24–27 = first slot of unit 1; bits 15/14 = U/V border for unit 1 | certain |
 | 0x2D30 | unit 0: bits 28–31 = last slot (8 with 9 levels, 0 without mipmaps), 24–25 = mip filter (0 none, 1 nearest, 2 linear), bit 27 = anisotropic filter, bits 16 and 19 = linear minification filter, bits 10 and 13 = linear magnification filter, bits 0–9 = LOD bias (fixed point with 5 fractional bits: +1.0 = 0x020, −1.0 = 0x3E0) | certain (encoding), likely (meaning of bits 28–31 and 0–9) |
-| 0x2D34 | unit 1, same layout as 0x2D30 (0x90092520 for one 128×128 texture in slot 9); bits 5–8 = first slot for unit 1 (same as bits 24–27 in 0x2D38); in G4 Quake 3 renders correctly with lightmaps on unit 1 | certain |
+| 0x2D34 | unit 1, same layout as 0x2D30 (0x90092520 for one 128×128 texture in slot 9); bits 5–8 = first slot for unit 1 (same as bits 24–27 in 0x2D38; zero in these bits selects slot 0, [38](38-second-texture-unit.md)); in G4 Quake 3 renders correctly with lightmaps on unit 1; a mipmapped texture on unit 1 is sometimes sampled one level too low (38, open) | certain |
 | 0x2DC8 | log2: bits 28–31 unit 0 width, 24–27 unit 1 width, 20–23 unit 0 height, 16–19 unit 1 height; low byte 0xFF | certain |
 | 0x2DD4, 0x2DD8 | coordinate scale for units 0 and 1: bits 16–31 = 4096/width, bits 0–15 = 4096/height (exception: size 1 gives 0x400 and 0x4) | certain (2–2048), check size 1 |
 | 0x2D28 | border color (ARGB) | certain |

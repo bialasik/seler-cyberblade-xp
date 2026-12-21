@@ -3,6 +3,12 @@
 Dokument dla kolejnego agenta. Zasady prawne i bezpieczeństwa są w `CLAUDE.md`; tutaj jest to,
 czego nie widać w kodzie: stan stanowiska, sposób pracy, wyniki, ślepe uliczki i otwarte tematy.
 
+**Aktualizacja 21.12.2026 (multitekstura).** [Druga jednostka tekstur](38-druga-jednostka-tekstur.md):
+w Quake 3 druga jednostka kosztuje praktycznie stały czas na piksel świata. Stała mapa
+światła (0,0% pola q3dm7), paleta, mapy w AGP (`agptex=3`, demo bez zmian) odpadają.
+Zostają tylko nadpisania świata. Otwarte: tekstura z mipmapami na jednostce 1 bywa
+próbkowana o poziom za nisko. Nowe testy `GLBENCH p` P18–P27, `tools/tecra/q3/lmconst.py`.
+
 **Plan prac wydajnościowych 19.12.2026:** [docs/27](27-plan-wydajnosci.md) (etapy W0–W5
 na podstawie listy z docs/15, z weryfikacją i korektami). Uwaga: w `git stash` są dziś
 dwa wpisy (`{0}` DXT1, `{1}` cacheattrs/kickdraw), nie trzy jak niżej.

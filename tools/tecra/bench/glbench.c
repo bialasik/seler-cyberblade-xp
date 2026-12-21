@@ -12,7 +12,7 @@
  *   k   krótko: 3 klatki na test (do testów poprawności na wolnych ścieżkach)
  *   r   po każdym teście odczyt tylnego bufora przez glReadPixels do C:\TRIDTEST\GLRn.BMP
  *       (przed SwapBuffers ostatniej klatki), z czasem odczytu w wynikach
- *   p   zamiast testów 1-9 testy wypełniania (niżej, P1-P17): po 8 warstw na całe okno
+ *   p   zamiast testów 1-9 testy wypełniania (niżej, P1-P27): po 8 warstw na całe okno
  *   o   z p: tylko testy wypełniania z jedną teksturą
  *   m   zamiast testów: wybór poziomu mipmapy (G5, docs/09). Tekstura 256x256, każdy poziom
  *       w innym jednolitym kolorze; prostokąty o znanym pomniejszeniu (też różnym w poziomie
@@ -97,6 +97,18 @@
  *   P15 addz     jak q3add, ale test Z LESS: wszystkie odrzucone przez Z
  *   P16 alpha    tekstura RGBA z pasami alfa 0 i gradientem, SRC_ALPHA, ONE_MINUS_SRC_ALPHA
  *   P17 alphaadd jak alpha, SRC_ALPHA, ONE
+ *   Rozkład kosztu drugiej jednostki (docs/38):
+ *   P18 lmc      jak lm, ale stałe UV mapy światła (jeden teksel, bez ruchu w pamięci)
+ *   P19 lmsw     jak lm z zamienionymi jednostkami: mapa światła REPLACE w 0, tekstura
+ *                z mipmapami MODULATE w 1 (ten sam iloczyn, porównać obraz z lm przy r)
+ *   P20 lmsame   ta sama tekstura i te same UV w obu jednostkach (wspólne teksele)
+ *   P21 q3c      jak q3 (Z), stałe UV mapy światła
+ *   P22 q3sw     jak q3 (Z), zamienione jednostki jak w lmsw
+ *   P23 q31      jedna tekstura z Z (q3 bez mapy światła)
+ *   P24 q3n      jak q3, NEAREST na mapie światła (jeden wiersz tekseli zamiast dwóch)
+ *   P25 q3m10    jak q3, mapa powiększona 10x (UV 0..0,5)
+ *   P26 q3m2     jak q3, mapa powiększona 2,5x (UV 0..2, powtarzanie)
+ *   P27 q3l8     jak q3, mapa światła L8 (1 bajt na teksel)
  * Brakujące rozszerzenia: test zapisuje "brak" i idzie dalej.
  *
  * Kod wyjścia: 0 = OK, inaczej numer kroku z błędem. Bez CRT. Kod własny.
@@ -143,7 +155,7 @@ static int g_dlight, g_feat, g_comb, g_gate, g_zacc, g_spr, g_sky, g_degen, g_gu
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
-static GLuint g_tex, g_lm, g_rgba;
+static GLuint g_tex, g_lm, g_rgba, g_lml8;
 static PFN_LOCK p_lock;
 static PFN_UNLOCK p_unlock;
 static PFN_ACTIVE p_active, p_client_active;
@@ -474,7 +486,8 @@ static void build_geometry(void)
 }
 
 /* Tekstura RGB z mipmapami liczonymi uśrednianiem 2x2. */
-static void upload_mips(int size, int checker)
+/* mips = 0: tylko poziom 0 (mapa światła jak w Quake 3, docs/38). */
+static void upload_mips(int size, int checker, int mips)
 {
     int level = 0, x, y;
 
@@ -489,7 +502,7 @@ static void upload_mips(int size, int checker)
     for (;;) {
         glTexImage2D(GL_TEXTURE_2D, level, GL_RGB, size, size, 0, GL_RGB, GL_UNSIGNED_BYTE,
                      g_texels);
-        if (size == 1)
+        if (size == 1 || !mips)
             break;
         for (y = 0; y < size / 2; y++)
             for (x = 0; x < size / 2; x++) {
@@ -511,13 +524,13 @@ static int make_textures(void)
 {
     glGenTextures(1, &g_tex);
     glBindTexture(GL_TEXTURE_2D, g_tex);
-    upload_mips(TEXSZ, 1);
+    upload_mips(TEXSZ, 1, 1);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
     glGenTextures(1, &g_lm);
     glBindTexture(GL_TEXTURE_2D, g_lm);
-    upload_mips(LMSZ, 0);
+    upload_mips(LMSZ, 0, 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     if (g_fill) {
@@ -534,6 +547,14 @@ static int make_textures(void)
         glGenTextures(1, &g_rgba);
         glBindTexture(GL_TEXTURE_2D, g_rgba);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        /* Mapa światła L8 (P27): ten sam rozmiar co g_lm, 1 bajt na teksel. */
+        for (y = 0; y < LMSZ; y++)
+            for (x = 0; x < LMSZ; x++)
+                rgba[y * LMSZ + x] = (BYTE)(64 + x + (y >> 1));
+        glGenTextures(1, &g_lml8);
+        glBindTexture(GL_TEXTURE_2D, g_lml8);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, LMSZ, LMSZ, 0, GL_LUMINANCE,
+                     GL_UNSIGNED_BYTE, rgba);
     }
     glBindTexture(GL_TEXTURE_2D, 0);
     CHECK(10, glGetError() == GL_NO_ERROR);
@@ -742,7 +763,11 @@ static int f_q3pass(void)
 
 typedef struct FILLCFG {
     int z;                          /* 0 bez Z, 1 przechodzą, 2 odrzucone, 3 test bez zapisu */
-    int tex;                        /* 0 brak, 1 tekstura, 2 tekstura i mapa światła */
+    int tex;                        /* 0 brak, 1 tekstura, 2 tekstura i mapa światła, 3 jak 2
+                                     * ze stałymi UV mapy, 4 jak 2 z zamienionymi jednostkami,
+                                     * 5 ta sama tekstura i UV w obu jednostkach, 6 jak 2
+                                     * z NEAREST na mapie, 7 i 8 jak 2 z UV mapy 0..0,5
+                                     * i 0..2, 9 jak 2 z mapą L8 */
     GLenum minf, magf;
     float scale;                    /* teksele na piksel */
     int blend;                      /* 1: ONE/ONE, 2: alfa, 3: alfa/ONE */
@@ -755,9 +780,16 @@ static int g_onetex;                /* opcja o: w p tylko testy z jedną tekstur
 static int f_fill(void)
 {
     float sw = (float)g_w / TEXSZ * g_fc.scale, sh = (float)g_h / TEXSZ * g_fc.scale;
-    int i;
+    /* Rogi czworokąta: UV tekstury bazowej (bs, bt) i mapy światła (ls, lt). */
+    const float bs[4] = { 0, sw, sw, 0 }, bt[4] = { 0, 0, sh, sh };
+    const float ls[4] = { 0, 1, 1, 0 }, lt[4] = { 0, 0, 1, 1 };
+    int two = g_fc.tex >= 2, swap = g_fc.tex == 4;
+    int lmap = two && g_fc.tex != 4 && g_fc.tex != 5;
+    float lsc = g_fc.tex == 7 ? 0.5f : g_fc.tex == 8 ? 2.0f : 1.0f;
+    GLint lf = g_fc.tex == 6 ? GL_NEAREST : GL_LINEAR;
+    int i, k;
 
-    if (g_fc.tex == 2 && !p_active)
+    if (two && !p_active)
         return 1;
     glDepthMask(g_fc.z == 3 ? GL_FALSE : GL_TRUE);
     glDepthFunc(g_fc.kill == 2 ? GL_LESS : GL_LEQUAL);
@@ -772,15 +804,25 @@ static int f_fill(void)
     }
     if (g_fc.tex) {
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, g_fc.blend >= 2 ? g_rgba : g_tex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, g_fc.minf);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, g_fc.magf);
+        glBindTexture(GL_TEXTURE_2D, swap ? g_lm : g_fc.blend >= 2 ? g_rgba : g_tex);
+        if (!swap) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, g_fc.minf);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, g_fc.magf);
+        }
         glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, g_fc.kill == 1 ? GL_MODULATE : GL_REPLACE);
     }
-    if (g_fc.tex == 2) {
+    if (two) {
         p_active(GL_TEXTURE1_ARB);
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, g_lm);
+        glBindTexture(GL_TEXTURE_2D, !lmap ? g_tex : g_fc.tex == 9 ? g_lml8 : g_lm);
+        if (lmap) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lf);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lf);
+        }
+        if (swap) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, g_fc.minf);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, g_fc.magf);
+        }
         glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
         p_active(GL_TEXTURE0_ARB);
     }
@@ -793,17 +835,22 @@ static int f_fill(void)
                   : g_fc.z == 2 ? -0.8f + 0.1f * (float)i : 0.8f - 0.1f * (float)i;
         float c = 0.3f + 0.08f * (float)i;
         glColor4f(c, 1.0f - c, 0.5f, g_fc.kill == 1 ? 0.0f : 1.0f);
-        if (g_fc.tex == 2) p_mtc(GL_TEXTURE1_ARB, 0, 0);
-        glTexCoord2f(0, 0);   glVertex3f(0, 0, -z);
-        if (g_fc.tex == 2) p_mtc(GL_TEXTURE1_ARB, 1, 0);
-        glTexCoord2f(sw, 0);  glVertex3f((float)g_w, 0, -z);
-        if (g_fc.tex == 2) p_mtc(GL_TEXTURE1_ARB, 1, 1);
-        glTexCoord2f(sw, sh); glVertex3f((float)g_w, (float)g_h, -z);
-        if (g_fc.tex == 2) p_mtc(GL_TEXTURE1_ARB, 0, 1);
-        glTexCoord2f(0, sh);  glVertex3f(0, (float)g_h, -z);
+        for (k = 0; k < 4; k++) {
+            switch (g_fc.tex) {
+            case 0: case 1: break;
+            case 3: p_mtc(GL_TEXTURE1_ARB, 0.5f, 0.5f); break;
+            case 4: case 5: p_mtc(GL_TEXTURE1_ARB, bs[k], bt[k]); break;
+            default: p_mtc(GL_TEXTURE1_ARB, ls[k] * lsc, lt[k] * lsc); break;
+            }
+            if (swap)
+                glTexCoord2f(ls[k], lt[k]);
+            else
+                glTexCoord2f(bs[k], bt[k]);
+            glVertex3f(k == 1 || k == 2 ? (float)g_w : 0, k >= 2 ? (float)g_h : 0, -z);
+        }
     }
     glEnd();
-    if (g_fc.tex == 2) {
+    if (two) {
         p_active(GL_TEXTURE1_ARB);
         glDisable(GL_TEXTURE_2D);
         p_active(GL_TEXTURE0_ARB);
@@ -3161,6 +3208,16 @@ static int run_all(DWORD mult)
         { "addz",    { 3, 1, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 1, 2 }, 1 },
         { "alpha",   { 3, 1, GL_LINEAR, GL_LINEAR, 1.0f, 2, 0 }, 1 },
         { "alphaadd",{ 3, 1, GL_LINEAR, GL_LINEAR, 1.0f, 3, 0 }, 1 },
+        { "lmc",     { 0, 3, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "lmsw",    { 0, 4, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "lmsame",  { 0, 5, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "q3c",     { 1, 3, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "q3sw",    { 1, 4, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "q31",     { 1, 1, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "q3n",     { 1, 6, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "q3m10",   { 1, 7, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "q3m2",    { 1, 8, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
+        { "q3l8",    { 1, 9, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR, 1.0f, 0, 0 }, 1 },
     };
     int i;
 
