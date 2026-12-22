@@ -1,4 +1,5 @@
-# Oryginalne pliki Tridenta/Toshiby i wszystko, co z nich powstaje: nie commitować
+# Oryginalne pliki Tridenta/Toshiby i wszystko, co z nich powstaje: nie commitować.
+# Wyjątek: instalator vendor/t820vid8.exe jest już śledzony i trafia do paczki wydania (CLAUDE.md).
 vendor/
 work/
 opt/

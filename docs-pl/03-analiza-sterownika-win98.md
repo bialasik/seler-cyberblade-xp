@@ -155,17 +155,19 @@ Adresy są względem BAR1 (MMIO). Znaczenia pochodzą z tego, jak HAL używa rej
 | 0x2120 | stan. Bit 2 = 1: nie czeka żadna zmiana początku obrazu; gaśnie od zapisu 0x216C i wraca przy najbliższym odświeżeniu (pewne, `ENGTEST`, `docs/05`). HAL uznaje po nim Flip za zakończony, mini-VDD czeka na niego po zapisie 0x216C, a HAL także przed uruchomieniem każdej listy komend. Bit 7 = 1, gdy pracuje silnik 2D (pewne, `ENGTEST`); gaśnie ok. 1 µs przed bitem 31 rejestru 0x2800. Bit 5 = 1, gdy w kolejce w pamięci karty czekają zapisy (prawdopodobne, `ENGTEST` q, wiersz 0x2F00–0x2F08). W bezczynności 0x04 |
 | 0x216C | początek obrazu: offset w bajtach (wyrównany do 4) z bitami 25 i 26; Flip wpisuje offset \| 0x06000000, przy kontekście D3D samo 0x02000000 i adres do ukrytego 0x2F10 (pewne co do kodu). Mini-VDD wpisuje 0x04000000 przed przejściem do VGA i przed uśpieniem, między dwoma czekaniami na 0x2120 bit 2 |
 | 0x2110 | mini-VDD wpisuje 0x10000000 przed przejściem do VGA, ale tylko dla starszych układów (nie XP) |
-| 0x2124 | słowo komendy: bajt 0 = operacja (1 = BLT), bajt 1 = kod formatu pikseli, bajt 2 = flagi, bajt 3 = ROP; zapis uruchamia operację |
+| 0x2124 | słowo komendy: bajt 0 = operacja, bajt 1 = kod formatu pikseli, bajt 2 = flagi, bajt 3 = ROP; zapis uruchamia operację. Dekoder zna pięć operacji: bity 0–2 = 0 nic, 2 kopia ROP4 (wypełnienie), 3 odcinek poziomy, 4 linia Bresenhama (te trzy przy zgaszonym bicie 3), każda inna wartość to kopia (pewne, `OPPROBE`, `docs/11`). Skalowania nie ma |
 | 0x2128 | flagi rysowania: 4 dla kopii, 0x4000 dla wypełnienia, 0x1000 klucz źródła, 0x10000 klucz celu, bity 0–1 dla powierzchni w AGP (`docs/06`). Bitów kierunku nie ma: przy nakładaniu układ sam wybiera kierunek (pewne, `ENGTEST`) |
 | 0x2130, 0x2134 | klucz koloru źródła (0x2130, włączany bitem 0x1000 w 0x2128) i celu (0x2134, bit 0x10000). Przy 16 bpp wartość powielona w obu połówkach, przy 8 bpp w czterech bajtach; HAL bierze tylko dolną granicę zakresu (pewne, kod i `DDTEST` 10–11 w `docs/05`) |
 | 0x2138 | współrzędne celu X<<16 \| Y |
 | 0x213C | współrzędne źródła X<<16 \| Y |
-| 0x2140 | rozmiar: szerokość<<16 \| wysokość (bez odejmowania 1) |
+| 0x2140 | rozmiar: szerokość<<16 \| wysokość (bez odejmowania 1); 0x2142 to długość odcinka (operacja 3) |
+| 0x2144 | wzór linii (operacja 4, z `.drv`) |
+| 0x2148, 0x214C | rogi prostokąta przycinania X<<16 \| Y (prawy dolny włącznie), włączane bitem 30 rejestru 0x2128 (z `BITBLT` w `.drv`, prawdopodobne) |
 | 0x2150 | powierzchnia celu: bity 0–20 = offset/16, bity 22–31 = pitch/16 |
 | 0x2154 | powierzchnia źródła, kodowanie jak 0x2150 |
 | 0x2158, 0x215C | kolor pierwszego planu i tła |
 | 0x2126 | bit 0 ustawiany przy inicjalizacji, bit 1 przy `InternalBusIs128` (z `.drv`) |
-| 0x2180–0x21FF | okno danych: wzór 8×8 i dane jednobarwne, do 32 słów naraz (z `.drv`) |
+| 0x2180–0x21FF | okno danych: wzór 8×8 i dane jednobarwne, do 32 słów naraz (z `.drv`). Przy odczycie zbiór rejestrów silnika 2D to 0x2120–0x215F, a reszta 0x2100–0x21FF to jego lustra (`MMIOSCAN`, `docs/11`) |
 
 **Listy komend (bus master)**
 

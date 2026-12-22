@@ -299,8 +299,8 @@ Sprawdzony i odrzucony układ okresowy (788/480 = 197/120). Źródło widziane z
 - Oś Y potrzebowałaby jednak 4 razy więcej operacji (904 zamiast 226).
 - Bilans to około zera, a do tego stały bufor ok. 560 KB.
 
-`STRETCHDIBITS` w `.drv` skaluje procesorem, więc sprzętowej komendy skalowania 2D nie
-znamy. Skalowanie przez silnik 2D (13,3 ms) jest blisko granicy układu. Wyraźnie skrócić
+`STRETCHDIBITS` w `.drv` skaluje procesorem. Sprzętowej komendy skalowania 2D nie ma
+(sekcja „Sprzętowe skalowanie w silniku 2D” niżej). Skalowanie przez silnik 2D (13,3 ms) jest blisko granicy układu. Wyraźnie skrócić
 może je tylko teksturowany prostokąt w silniku 3D wewnątrz Blt DirectDraw, szacunkowo
 3–5 ms (do zbadania, poprzednia sekcja).
 
@@ -315,3 +315,44 @@ może je tylko teksturowany prostokąt w silniku 3D wewnątrz Blt DirectDraw, sz
 - `t76run.sh`: zmienna `T76PRE` z krokami przed pomiarem.
 - Zdarzenie `TRIDEV_T_QSTAT` (typ 9: stan kolejki po GetBltStatus, przed Blt przycinanym
   i po skalowaniu; `tecractl.py trace`).
+
+## Sprzętowe skalowanie w silniku 2D: nie ma go (22.12.2026)
+
+Szukałem komendy skalowania w silniku 2D, bo skalowanie Tibii przez kopie 2D trwa 13,3 ms.
+Wynik: silnik 2D XP nie umie skalować (pewne co do kodów operacji, prawdopodobne co do
+całego układu 2D).
+
+**Kod sterowników.** Sprawdzone zapisy do 0x2100–0x21FF w HAL-u i `.drv` Toshiby 6046,
+HAL-u, `.drv` i ICD Tridenta 6077 oraz HAL-u XP4 (pewne):
+- Kody operacji (bajt 0 rejestru 0x2124) to tylko 1 (kopia), 2 (wypełnienie), 3 (odcinek
+  poziomy, długość w 0x2142) i 4 (linia Bresenhama, wzór w 0x2144).
+- Rozmiar jest zawsze jeden (0x2140). Żaden sterownik nie zgłasza ani nie robi skalowania
+  w 2D. `STRETCHBLT` i `STRETCHDIBITS` w `.drv` skalują procesorem.
+- `.drv` ma za to sprzętowe przycinanie: 0x2148 i 0x214C to rogi prostokąta (X<<16 | Y,
+  prawy dolny włącznie), a włącza je bit 30 rejestru 0x2128 (z kodu `BITBLT`, poza
+  prostokątem nie sprawdzone).
+
+**Źródła publiczne.**
+- X.org (`trident_regs.h`, `xp_accel.c`): kody TGUI 0–9, czyli kopia, kopia ROP4, odcinek,
+  linia, krótki wektor, szybka linia, trapez i elipsy. Skalowania nie ma. XP używa tam tylko
+  kopii i linii.
+- Datasheet CyberBlade i1 (VT8601A): silnik 2D robi BitBLT, przesył obrazu i tekstu, linie,
+  krótkie wektory, wypełnienia i przycinanie. Skaluje tylko wideo: nakładka przy wyświetlaniu
+  (CR80–CR83) i zmniejszanie przy przechwytywaniu. Żadne nie zapisuje powiększonego obrazu do
+  pamięci.
+- VBIOS 1.60 nie używa silnika 2D. Ma tylko skalowanie panelu przy wyświetlaniu (GR52/GR53).
+
+**Próby na Tecrze** (`OPPROBE.EXE`, wyniki w `work/results/t76/opprobe-*.txt`):
+- Zbiór rejestrów silnika 2D to 16 słów 0x2120–0x215F. Reszta 0x2100–0x21FF to ich lustra
+  (odczyt `MMIOSCAN`). Nie ma więc miejsca na osobny rozmiar źródła.
+- Wszystkie 256 wartości bajtu operacji przy kopii z przycinaniem: dekoder zna tylko pięć
+  operacji. Bity 0–2 równe 0 dają brak operacji, 2 kopię ROP4, 3 odcinek, 4 linię (te trzy
+  tylko przy zgaszonym bicie 3). Każda inna wartość działa jak zwykła kopia. Żadna nie
+  zawiesiła układu.
+- Bity 3, 4, 7, 11, 17–21, 23, 24, 28 i 29 rejestru 0x2128 oraz bity 18–23 słowa komendy nie
+  zmieniają kopii. Przy bicie 27 albo 31 rejestru 0x2128 w celu nic się nie pojawia (dokąd idą
+  piksele, do sprawdzenia; może inna pamięć).
+
+**Wniosek.** Jedynym blokiem układu, który powiększa obraz w pamięci, jest silnik 3D
+(teksturowanie). Szybsze skalowanie da więc tylko teksturowany prostokąt rysowany przez HAL
+wewnątrz zwykłego Blt DirectDraw. Tibia dalej używa DirectDraw.

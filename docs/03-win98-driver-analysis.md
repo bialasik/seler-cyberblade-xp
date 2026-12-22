@@ -136,17 +136,19 @@ Addresses are relative to BAR1 (MMIO). Meanings come from how the HAL uses the r
 | 0x2120 | status. Bit 2 = 1: no pending display-start change; cleared by a write to 0x216C and set again at the next refresh (certain, `ENGTEST`, `docs/05`). HAL treats this as Flip completion, mini-VDD waits for it after writing 0x216C, and HAL also waits before starting every command list. Bit 7 = 1 while the 2D engine is working (certain, `ENGTEST`); clears about 1 µs before bit 31 of register 0x2800. Bit 5 = 1 when writes are queued in video memory (probable, `ENGTEST` q, 0x2F00–0x2F08 test). Idle value is 0x04 |
 | 0x216C | display start: byte offset (4-byte aligned) with bits 25 and 26; Flip writes offset \| 0x06000000, in a D3D context it writes only 0x02000000 and the address to hidden 0x2F10 (certain for code). Mini-VDD writes 0x04000000 before switching to VGA and before sleep, between two waits on 0x2120 bit 2 |
 | 0x2110 | mini-VDD writes 0x10000000 before switching to VGA, but only on older chips (not XP) |
-| 0x2124 | command word: byte 0 = operation (1 = BLT), byte 1 = pixel format code, byte 2 = flags, byte 3 = ROP; write starts the operation |
+| 0x2124 | command word: byte 0 = operation, byte 1 = pixel format code, byte 2 = flags, byte 3 = ROP; write starts the operation. The decoder knows five operations: bits 0–2 = 0 nothing, 2 ROP4 copy (fill), 3 horizontal span, 4 Bresenham line (these three with bit 3 clear), any other value is a copy (certain, `OPPROBE`, `docs/11`). There is no stretch |
 | 0x2128 | drawing flags: 4 for copy, 0x4000 for fill, 0x1000 source key, 0x10000 destination key, bits 0–1 for surfaces in AGP (`docs/06`). No direction bits: on overlap the chip chooses direction itself (certain, `ENGTEST`) |
 | 0x2130, 0x2134 | source color key (0x2130, enabled by bit 0x1000 in 0x2128) and destination key (0x2134, bit 0x10000). At 16 bpp the value is repeated in both halves, at 8 bpp in all four bytes; HAL uses only the low end of the range (certain, code and `DDTEST` 10–11 in `docs/05`) |
 | 0x2138 | destination coordinates X<<16 \| Y |
 | 0x213C | source coordinates X<<16 \| Y |
-| 0x2140 | size: width<<16 \| height (no subtract-one) |
+| 0x2140 | size: width<<16 \| height (no subtract-one); 0x2142 is the span length (operation 3) |
+| 0x2144 | line pattern (operation 4, from `.drv`) |
+| 0x2148, 0x214C | clip rectangle corners X<<16 \| Y (bottom-right inclusive), enabled by bit 30 of 0x2128 (from `BITBLT` in `.drv`, probable) |
 | 0x2150 | destination surface: bits 0–20 = offset/16, bits 22–31 = pitch/16 |
 | 0x2154 | source surface, same encoding as 0x2150 |
 | 0x2158, 0x215C | foreground and background colors |
 | 0x2126 | bit 0 set at initialization, bit 1 set by `InternalBusIs128` (from `.drv`) |
-| 0x2180–0x21FF | data window: 8×8 pattern and monochrome data, up to 32 words at a time (from `.drv`) |
+| 0x2180–0x21FF | data window: 8×8 pattern and monochrome data, up to 32 words at a time (from `.drv`). On reads the 2D register file is 0x2120–0x215F and the rest of 0x2100–0x21FF mirrors it (`MMIOSCAN`, `docs/11`) |
 
 **Command lists (bus master)**
 

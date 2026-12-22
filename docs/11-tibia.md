@@ -266,8 +266,8 @@ pitch, intermediate buffer with a 400 B pitch:
 - The Y axis would need 4 times as many operations (904 instead of 226).
 - The balance is about zero, plus a permanent buffer of about 560 KB.
 
-`STRETCHDIBITS` in the `.drv` stretches on the CPU, so no 2D hardware stretch command is
-known. The 2D engine stretch (13.3 ms) is close to the chip's limit. Only a textured quad in
+`STRETCHDIBITS` in the `.drv` stretches on the CPU. There is no 2D hardware stretch command
+(section "Hardware stretch in the 2D engine" below). The 2D engine stretch (13.3 ms) is close to the chip's limit. Only a textured quad in
 the 3D engine inside the DirectDraw Blt could cut it substantially, an estimated 3–5 ms (to be
 investigated, previous section).
 
@@ -282,3 +282,41 @@ investigated, previous section).
 - `t76run.sh`: the `T76PRE` variable with steps before the measurement.
 - The `TRIDEV_T_QSTAT` event (type 9: queue state after GetBltStatus, before a clipped Blt and
   after a stretch; `tecractl.py trace`).
+
+## Hardware stretch in the 2D engine: it does not exist (22 Dec 2026)
+
+I looked for a stretch command in the 2D engine, because Tibia's stretch through 2D copies takes
+13.3 ms. Result: the XP 2D engine cannot stretch (certain for the operation codes, probable for
+the 2D block as a whole).
+
+**Driver code.** Checked every write to 0x2100–0x21FF in the Toshiba 6046 HAL and `.drv`, the
+Trident 6077 HAL, `.drv` and ICD, and the XP4 HAL (certain):
+- The operation codes (byte 0 of 0x2124) are only 1 (copy), 2 (fill), 3 (horizontal span,
+  length in 0x2142) and 4 (Bresenham line, pattern in 0x2144).
+- There is always a single size (0x2140). No driver reports or performs a 2D stretch. `STRETCHBLT`
+  and `STRETCHDIBITS` in `.drv` stretch on the CPU.
+- `.drv` does have hardware clipping: 0x2148 and 0x214C are the rectangle corners (X<<16 | Y,
+  bottom-right inclusive), enabled by bit 30 of 0x2128 (from the `BITBLT` code; not tested
+  outside the rectangle).
+
+**Public sources.**
+- X.org (`trident_regs.h`, `xp_accel.c`): TGUI codes 0–9, i.e. copy, ROP4 copy, span, line,
+  short vector, fast line, trapezoid and ellipses. No stretch. For XP it uses only copy and line.
+- CyberBlade i1 datasheet (VT8601A): the 2D engine does BitBLT, image and text transfer, lines,
+  short vectors, fills and clipping. Only video is scaled: the overlay at display time (CR80–CR83)
+  and shrinking on capture. Neither writes an enlarged image to memory.
+- VBIOS 1.60 does not use the 2D engine. It only has panel scaling at display time (GR52/GR53).
+
+**Tests on the Tecra** (`OPPROBE.EXE`, results in `work/results/t76/opprobe-*.txt`):
+- The 2D register file is 16 words, 0x2120–0x215F. The rest of 0x2100–0x21FF mirrors them
+  (`MMIOSCAN` read). There is no room for a separate source size.
+- All 256 values of the operation byte, on a clipped copy: the decoder knows only five
+  operations. Bits 0–2 equal to 0 give no operation, 2 a ROP4 copy, 3 a span, 4 a line (these
+  three only with bit 3 clear). Every other value acts as a plain copy. None hung the chip.
+- Bits 3, 4, 7, 11, 17–21, 23, 24, 28 and 29 of 0x2128 and bits 18–23 of the command word do not
+  change the copy. With bit 27 or 31 of 0x2128 nothing appears in the destination (where the
+  pixels go is to be checked; possibly another memory).
+
+**Conclusion.** The only block of the chip that enlarges an image in memory is the 3D engine
+(texturing). A faster stretch can therefore only come from a textured rectangle drawn by the HAL
+inside an ordinary DirectDraw Blt. Tibia keeps using DirectDraw.
