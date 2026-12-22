@@ -185,10 +185,9 @@ wymaga zawieszeń). Powtórzenia zostają po każdej operacji.
 | `DrawPrimitives2` (światło) | 2,35 ms |
 
 Układ pracuje więc ok. 32,6 ms z 38 ms klatki. Kopia na ekran przestała czekać, ale czekanie
-przeszło na limit kolejki. `g_q_cost` zeruje się dopiero przy bezczynności, więc co ok. 10 ms
-pracy układu procesor czeka na pełne opróżnienie. Rejestru postępu kolejki nie znamy: przy
-bezczynności strona 0x2F00 ma niezerowe tylko 0x2F04, 0x2F08 i 0x2F40–0x2F50 (`MMIOSCAN`).
-Nawet pełne nakładanie pracy procesora i układu dałoby najwyżej ok. 30 FPS.
+przeszło na limit kolejki. `g_q_cost` zerowało się wtedy dopiero przy bezczynności, więc co
+ok. 10 ms pracy układu procesor czekał na pełne opróżnienie. Rejestr postępu kolejki znalazł
+później `ENGTEST` p (0x2F00 czytany w trakcie pracy, następna sekcja).
 
 **Następny krok: skalowanie silnikiem 3D (do zbadania).** Najdroższe w skalowaniu są wąskie
 kolumny: ok. 309 kopii po 2–3 piksele szerokości na 352 wiersze. Gniazda tekstur mają własny
@@ -197,7 +196,8 @@ pitch (0x2D80–0x2D94, `docs/08`). Powierzchnia gry (pitch 960) może więc by�
 najbliższym. Tibia dalej woła zwykły Blt DirectDraw, a silnik 3D działa tylko wewnątrz
 callbacku. Otwarte pytania:
 - czy oryginał przy kontekście w oknie wysyła cały swój stan przy następnym
-  `DrawPrimitives2`;
+  `DrawPrimitives2` (według kodu tak, gdy pole +0x284 = 0: `docs/06`, E1; do sprawdzenia
+  na sprzęcie);
 - jak oddzielić pracę 2D i 3D (oryginał robi to powtórzeniami 1×1);
 - zgodność próbkowania z HEL.
 
@@ -206,3 +206,112 @@ callbacku. Otwarte pytania:
 zasłoniętego małym oknem (4 prostokąty przycinania). Porównuje grę, skalowanie i okno
 z obrazem liczonym na CPU oraz sprawdza, że zasłona się nie zmieniła. Na końcowym HAL-u
 0 różnic w 6 klatkach.
+
+## Tibia 7.6: kolejka, model kosztu i granica skalowania 2D (22.12.2026, cd.)
+
+Okno zmaksymalizowane 1020×717, 16 bpp. Liczby FPS z różnych miejsc mapy nie są porównywalne:
+na tym samym HAL-u dwa miejsca dały 34,1 i 30,6 FPS. Dlatego wersje porównano w jednym
+miejscu (tabela niżej), przełącznikami w HAL.INI, z restartem samego klienta.
+
+**Postęp kolejki** (`ENGTEST` p, pewne dla testu). 0x2F00 czytany w trakcie pracy podaje
+zapełnienie kolejki w jednostkach 16 B. Przy wypełnieniu z siedmioma zapisami spada o ok.
+3,5, przy bezczynności wynosi 0. Rejestry 0x2158 i 0x2138 oddają wartości bieżącej operacji.
+Układ pobiera z wyprzedzeniem ok. 24 zapisy. Odczyty w trakcie pracy niczego nie psuły.
+`q_room` czeka więc tylko, aż w kolejce zostanie najwyżej limit minus koszt nowej operacji,
+a nie na pełną bezczynność. Pracę, która jeszcze czeka, liczy z historii operacji
+i zapełnienia (`q_remaining`). W pierwszym miejscu (przed świątynią) dało to 26,41 → 27,81 FPS,
+a układ był zajęty 70,6% czasu zamiast 63,5% (`GPUBUSY`).
+
+**Czekanie przed kopią na ekran** (zdarzenie `QSTAT`, pewne). Zaraz po skalowaniu kolejka ma
+26 KB, czyli ok. 9,2 ms szacowanej pracy. Po GetBltStatus jest 7,9 ms przerwy bez żadnego
+wywołania HAL-a. Na wejściu do Blt z `IsClipped` kolejka jest już pusta, a 0x2800 = 0x84AA8AFF,
+czyli wzorzec bezczynności z `.drv`. Przed każdym Blt na ekran coś poza HAL-em czeka więc na
+cały układ. Prawdopodobnie DirectDraw woła `deBeginAccess` w `.drv` (1008:8A1A, `docs/03`),
+a ten czeka na bezczynność. Położenie kursora nie ma znaczenia: kursor w oknie dał 27,87 FPS,
+poza oknem 27,56. Skutek: cała praca układu przed kopią na ekran, w tym całe skalowanie,
+leży na ścieżce krytycznej klatki. Klatka to ok. 16–19 ms pracy procesora do
+`DrawPrimitives2`, potem `DrawPrimitives2` (2,6 ms, oryginał), potem skalowanie
+(ok. 13,5 ms układu) i ok. 100 sprite'ów.
+
+**Model kosztu kolejki** (`op_cost`, pewne z pomiarów). Stary model liczył 2600 jednostek
+(ok. 6 µs) na operację, a przy D3D drugie tyle, bez kosztu wiersza. Sprite 32×32 wychodził
+w nim ok. 19 µs, a układ potrzebuje ok. 8–10 µs. Kolumna 2×352 wychodziła 11–17 µs przy
+rzeczywistych 30 µs. Limit 4 M zatrzymywał przez to procesor przy sprite'ach ok. 3 ms na
+klatkę, zanim układ dostał pracę. Nowy model:
+
+| Składnik | Jednostki | Czas |
+| --- | ---: | ---: |
+| kopia, na piksel | 3 | |
+| wiersz | 30 | ok. 70 ns |
+| operacja | 600 | ok. 1,4 µs |
+| powtórzenie 1×1 przy D3D | 450 | ok. 1 µs |
+
+Wynik modelu sprawdzony na SCLTEST: kolumna 2×352 32,6 µs (zmierzone 30,5), kopia
+1020×717 5,1 ms (4,8), blok 64×11 7,0 µs (5,3). Limit to 6 M, czyli ok. 14 ms pracy
+układu. Najmniejszy koszt operacji to limit / 1250, więc w pierścieniu 256 KB nie ma nigdy
+więcej niż ok. 130 KB zapisów. Pierścień rezerwuje `.drv`, nowej pamięci nie zajmujemy.
+HAL.INI `[new]`, czytane przy DriverInit i przy pierwszym kontekście D3D:
+- `qmax=` limit w tysiącach jednostek, domyślnie 6000;
+- `qold=1` stary model, do porównań; jego limit jest ograniczony do 6000.
+
+**Stan kolejki bez odczytu 0x2C04.** `q_on()` czytał rejestr przy każdym Blt. Teraz HAL
+pamięta stan i zapomina go:
+- przy każdym oddaniu układu oryginałowi albo ICD;
+- po wyłączeniu kolejki;
+- przy DriverInit;
+- najpóźniej po 4 ms.
+
+Sprite w HAL-u: mediana 2,32 → 2,10 µs. Odczyt rejestru kosztuje więc ok. 0,2 µs, nie
+0,8 µs jak odczyt pamięci karty. Zysk ok. 0,3 ms na klatkę.
+
+**Porównanie w jednym miejscu** (15 s, kursor w oknie):
+
+| Ustawienie | FPS | Blt śr. |
+| --- | ---: | ---: |
+| `qold=1 qmax=4000` (jak przed tymi zmianami) | 28,26 | 8,7 µs |
+| `qold=0 qmax=4000` | 29,50 | 7,4 µs |
+| `qold=1 qmax=6000` | 30,03 | 2,9 µs |
+| `qold=0 qmax=6000` (domyślnie) | 30,92 | 2,9 µs |
+| `qold=0 qmax=8000` | 31,02 | 2,2 µs |
+| `qold=0 qmax=12000` | 31,07 | 2,2 µs |
+
+Powyżej 6000 przyrost mieści się w szumie, a dłuższa kolejka wydłuża najgorsze czekanie Locka
+i GDI. Dlatego domyślnie zostaje 6000. Kontrola na końcowym HAL-u, wszędzie 0 złych pikseli:
+- W2DTEST: 6 klatek, 0 różnic;
+- DDTEST: wszystkie testy;
+- GDISTRES z D3DBENCH w oknie (`ws`, 38 s, 95 tys. pikseli GDI);
+- GDISTRES z FLIPTEST.
+
+**Granica skalowania silnikiem 2D** (SCLTEST, ENGTEST s; pewne dla pomiarów). Dane:
+- Skalowanie 480×352 → 788×577 bez D3D trwa 13,3 ms: oś X 10,0 ms, oś Y 3,2 ms. Z kontekstem
+  D3D trwa 13,65 ms, bo dochodzą powtórzenia 1×1.
+- Kolumny 1, 2, 3 i 8 pikseli na 352 wiersze: 29,0, 30,0, 33,6 i 44,7 µs. Kopia 788×577:
+  3,04 ms (6,7 ns na piksel).
+- Wąska kopia 2×128 kosztuje 73–87 ns na wiersz przy pitchu 64–512 B, 107 ns przy 1024 B
+  i 147 ns przy 2048 B.
+- Każda kopia 2D ma jedno przesunięcie źródła względem celu. Oś X 480 → 788 ma 309 różnych
+  przesunięć, więc potrzeba ok. 309 × 352 ≈ 109 tys. wierszy operacji, po co najmniej
+  ok. 70 ns każdy. To minimum ok. 7,6 ms. Oś Y to ok. 3 ms przepisywania pikseli.
+
+Sprawdzony i odrzucony układ okresowy (788/480 = 197/120). Źródło widziane ze skokiem
+240 B, bufor pośredni ze skokiem 400 B:
+- Kolumna 2×352 trwa 27,6 µs zamiast 30,0 µs.
+- Oś Y potrzebowałaby jednak 4 razy więcej operacji (904 zamiast 226).
+- Bilans to około zera, a do tego stały bufor ok. 560 KB.
+
+`STRETCHDIBITS` w `.drv` skaluje procesorem, więc sprzętowej komendy skalowania 2D nie
+znamy. Skalowanie przez silnik 2D (13,3 ms) jest blisko granicy układu. Wyraźnie skrócić
+może je tylko teksturowany prostokąt w silniku 3D wewnątrz Blt DirectDraw, szacunkowo
+3–5 ms (do zbadania, poprzednia sekcja).
+
+**Narzędzia.**
+- `SCLTEST.EXE wynik [d]`: koszt skalowania i jego części przez Blt DirectDraw, bez D3D
+  i z kontekstem.
+- `GPUBUSY.EXE wynik [s]`: zajętość układu, transfer list i zapełnienie kolejki, próbki co
+  1 ms.
+- `ENGTEST` s: wąskie kopie a pitch.
+- `ENGTEST` p: odczyty 0x2F00–0x2F3C, 0x2138 i 0x2158 w trakcie pracy kolejki.
+- `T76GO` krok `mouse X Y` (kursor w punkt ekranu), położenie kursora w wyniku kroku `fps`.
+- `t76run.sh`: zmienna `T76PRE` z krokami przed pomiarem.
+- Zdarzenie `TRIDEV_T_QSTAT` (typ 9: stan kolejki po GetBltStatus, przed Blt przycinanym
+  i po skalowaniu; `tecractl.py trace`).

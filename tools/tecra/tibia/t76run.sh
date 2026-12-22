@@ -9,7 +9,8 @@
 #                     111111/tibia, pierwsza postać; zrzuty menu i gry
 #   menu NAZWA [S]    klient bez logowania (uruchamia, gdy nie działa), pomiar w menu
 #   measure NAZWA [S] pomiar w bieżącym stanie (w grze po start): FPS klienta co 1 s przez S
-#                     sekund (domyślnie 15), liczniki callbacków HAL-a, zrzut
+#                     sekund (domyślnie 15), liczniki callbacków HAL-a, zrzut; zmienna T76PRE
+#                     to kroki T76GO przed pomiarem, np. T76PRE="mouse 1020 760" (kursor z okna)
 #   stop              wylogowanie i zamknięcie klienta; serwer zostaje
 #   stopserver        zamyka też serwer
 #
@@ -45,7 +46,7 @@ case $cmd in
     python3 -I tools/tecra/tibia/t76stats.py $out/$name.t76
     ;;
   measure)
-    go $((secs + 60)) fps "$secs" 'C:\TRIDTEST\T76.T76' shot 'C:\TRIDTEST\T76.BMP'
+    go $((secs + 60)) $T76PRE fps "$secs" 'C:\TRIDTEST\T76.T76' shot 'C:\TRIDTEST\T76.BMP'
     fetch 'C:\TRIDTEST\T76.T76' $out/$name.t76
     fetch 'C:\TRIDTEST\T76.BMP' $out/$name.bmp
     python3 -I tools/tecra/tibia/t76stats.py $out/$name.t76

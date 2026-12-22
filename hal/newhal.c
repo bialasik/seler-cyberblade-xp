@@ -81,12 +81,22 @@
 #define ST_2D_BUSY   0x00000080u            /* 0x2120 bit 7: silnik 2D pracuje */
 #define Q_EN         0x00400000u
 #define Q_SIZE       0x40000u               /* 256 KB, jak w .drv */
-/* Limit pracy w kolejce, w „pikselach wypełnienia” (ok. 2,3 ns każdy przy 16 bpp; kopia
- * liczy się razy 3, każda operacja dodatkowo jak 2600 pikseli, czyli ok. 6 µs narzutu):
- * 4 M to ok. 10 ms pracy układu. Pilnuje, żeby Lock i Flip nie czekały dłużej, i miejsca:
- * 4 M / 2600 to najwyżej ok. 1500 operacji po 9 zapisów po 8 B, czyli ok. 110 KB z 256 KB. */
-#define Q_MAX_COST   4000000u
-#define Q_OP_COST    2600u
+/* Limit pracy w kolejce, w „pikselach wypełnienia” (ok. 2,3 ns każdy przy 16 bpp): 6 M to ok.
+ * 14 ms pracy układu. Pilnuje, żeby Lock i Flip nie czekały dłużej; przy 4 M procesor w Tibii
+ * 7.6 czekał ok. 1,5 ms na klatkę zaraz po kopii klatki na ekran (docs/11). Koszt operacji (op_cost)
+ * według SCLTEST i ENGTEST s (docs/11): kopia 3 na piksel, każdy wiersz ok. 70 ns (wąskie
+ * kolumny skalowania to głównie wiersze), każda operacja ok. 1,4 µs, powtórzenie 1×1 przy
+ * kontekście D3D ok. 1 µs. Wcześniej stałe 2600 (+2600 przy D3D) na operację bez kosztu
+ * wiersza przeszacowywały sprite 32×32 ok. 2× (procesor czekał w Tibii 7.6 ok. 3 ms na klatkę),
+ * a niedoszacowywały kolumny 2×352 ok. 3×. Najmniejszy koszt operacji (limit / Q_OPS_MAX)
+ * ogranicza bajty w pierścieniu 256 KB: najwyżej 1250 operacji po 13 zapisów po 8 B, czyli ok.
+ * 130 KB. HAL.INI [new]: qmax= limit w tysiącach (domyślnie 6000), qold=1 stary model kosztu
+ * (do porównań), czytane przy DriverInit i przy pierwszym kontekście D3D. */
+#define Q_MAX_COST   6000000u
+#define Q_OP_COST    600u
+#define Q_ROW_COST   30u
+#define Q_REP_COST   450u
+#define Q_OPS_MAX    1250u              /* Q_MIN_COST = limit / Q_OPS_MAX */
 #define DGROUP_G     0x652A                 /* G leży w DGROUP .drv pod tym offsetem */
 #define DGROUP_QAREA 0x2D55                 /* DGROUP: początek obszaru kolejki w pamięci karty */
 #define CTX_FULLSCREEN 0x284               /* kontekst D3D oryginału: 1 = cel ma rozmiar ekranu */
@@ -157,9 +167,12 @@ static inline DWORD rd(DWORD reg)
     return *(volatile DWORD *)(g_mmio + reg);
 }
 
+static DWORD g_wr_count;                    /* zapisy rejestrów (historia kolejki, q_note) */
+
 static inline void wr(DWORD reg, DWORD v)
 {
     *(volatile DWORD *)(g_mmio + reg) = v;
+    g_wr_count++;
 }
 
 static inline DWORD g56(void)
@@ -198,12 +211,27 @@ static int eng_wait(DWORD reg, DWORD mask, DWORD want, DWORD ms)
     return 0;
 }
 
+/* Historia operacji w kolejce od ostatniej bezczynności: bajty zapisów i koszt każdej. Razem
+ * z zapełnieniem kolejki (0x2F00) daje pracę, która jeszcze czeka (q_remaining). */
+#define QH_N 2048u                          /* potęga dwójki */
+typedef struct QOP { DWORD bytes, cost; } QOP;
+static QOP g_qh[QH_N];
+static DWORD g_qh_i, g_qh_n;                /* następny wpis, liczba wpisów (najwyżej QH_N) */
+
 static void busy_clear(void)
 {
     g_nbusy = 0;
     g_busy_all = 0;
     g_q_cost = 0;
+    g_qh_n = 0;
     g_pending = 0;
+}
+
+static void q_note(DWORD writes, DWORD cost)
+{
+    g_qh[g_qh_i++ % QH_N] = (QOP){ writes * 8, cost };
+    if (g_qh_n < QH_N)
+        g_qh_n++;
 }
 
 static void busy_add(DWORD v)
@@ -244,6 +272,78 @@ static int eng_ready(void)
     return eng_drain();
 }
 
+/* Szacowana praca układu dla operacji w x h z kosztem px_cost na piksel; rep: dwa powtórzenia
+ * 1×1 przy kontekście D3D (d3d_repeat). */
+static DWORD g_q_max = Q_MAX_COST, g_q_min = Q_MAX_COST / Q_OPS_MAX;
+static int g_q_old;
+
+static void q_params(void)
+{
+    DWORD k = GetPrivateProfileIntA("new", "qmax", Q_MAX_COST / 1000, MODE_FILE);
+
+    g_q_old = GetPrivateProfileIntA("new", "qold", 0, MODE_FILE) != 0;
+    g_q_max = (k < 500 ? 500 : k > 12000 ? 12000 : k) * 1000u;
+    if (g_q_old && g_q_max > 6000000u)      /* stary model: operacja od 2600, pierścień 256 KB */
+        g_q_max = 6000000u;
+    g_q_min = g_q_max / Q_OPS_MAX;
+}
+
+static DWORD op_cost(DWORD w, DWORD h, DWORD px_cost, int rep)
+{
+    DWORD c;
+
+    if (g_q_old)
+        return w * h * px_cost + 2600u + (rep ? 2600u : 0);
+    c = w * h * px_cost + h * Q_ROW_COST + Q_OP_COST + (rep ? 2 * Q_REP_COST : 0);
+    return c < g_q_min ? g_q_min : c;
+}
+
+/* Praca w kolejce, której układ jeszcze nie pobrał. 0x2F00 czytany w trakcie pracy podaje
+ * zapełnienie kolejki w jednostkach 16 B (przy zapisie: adres obszaru/16; ENGTEST p: spada
+ * o 3,5 na wypełnienie z siedmioma zapisami po 8 B, przy bezczynności 0). Zapisy już pobrane
+ * do układu (ok. 24, ENGTEST p) i bieżąca operacja: Q_FIFO_SLACK. Liczymy koszt najnowszych
+ * operacji, których bajty mieszczą się w tym zapełnieniu; gdy historia się kończy, zostaje
+ * g_q_cost (cała praca od bezczynności). */
+#define Q_FIFO_SLACK 256u
+
+static DWORD q_remaining(void)
+{
+    DWORD pend = (rd(R_QADDR) & 0x7FFF) * 16 + Q_FIFO_SLACK, b = 0, c = 0, k;
+
+    for (k = 0; k < g_qh_n && b < pend; k++) {
+        const QOP *o = &g_qh[(g_qh_i - 1 - k) % QH_N];
+        b += o->bytes;
+        c += o->cost;
+    }
+    if (b < pend && g_qh_n == QH_N)
+        return g_q_cost;
+    return c < g_q_cost ? c : g_q_cost;
+}
+
+/* Przed dopisaniem operacji o koszcie cost, gdy limit Q_MAX_COST jest przekroczony: czeka, aż
+ * w kolejce zostanie najwyżej Q_MAX_COST - cost pracy, zamiast na pełną bezczynność (wtedy
+ * układ stał, aż CPU znowu dopisze polecenia; w Tibii 7.6 był zajęty 63% czasu, docs/11).
+ * Limit bajtów w pierścieniu wynika z kosztu jak dotąd. Przy bezczynności czyści stan. */
+static void q_room(DWORD cost)
+{
+    unsigned long long t0 = rdtsc(), limit = g_cyc_ms * 200;
+    DWORD r;
+
+    for (;;) {
+        if (eng_idle()) {
+            busy_clear();
+            return;
+        }
+        r = q_remaining();
+        if (r + cost <= g_q_max) {
+            g_q_cost = r;
+            return;
+        }
+        if (rdtsc() - t0 > limit)
+            return;
+    }
+}
+
 /* Czeka na koniec naszych operacji, zanim silnik dostanie oryginał albo CPU. 0: skończone,
  * -1: limit (g_pending zostaje, następne wywołanie czeka znowu; zdarzenie z eng_wait). */
 static int new_quiesce(void)
@@ -259,9 +359,25 @@ static int new_quiesce(void)
  * bez DirectDraw, a przy obiekcie DirectDraw wyłącza; włączamy ją z powrotem, gdy silnik
  * jest nasz (brak kontekstu D3D). Obszar rezerwuje .drv (DGROUP:0x2D55, przed stertą
  * DirectDraw). Zwraca 1, gdy kolejka jest włączona. */
+/* Stan kolejki pamiętany zamiast odczytu 0x2C04 przy każdym Blt: odczyt z karty kosztuje ok.
+ * 0,8 µs (docs/33), a Tibia 7.6 robi ok. 1400 Blt na klatkę (docs/11). Bit zmieniają tylko
+ * oryginał (stan 3D z list), ICD, .drv przy obiekcie sterownika i zmianie trybu oraz my, więc
+ * zapominamy go przy każdym oddaniu układu (orig_handoff, new_yield_icd), przy DriverInit
+ * i po wyłączeniu kolejki. Na wypadek zmiany, której nie widzimy (np. powrót z DOS-u), stan
+ * jest ważny najwyżej Q_LIVE_MS od ostatniego odczytu albo naszego włączenia. */
+#define Q_LIVE_MS 4u
+static volatile int g_q_live;
+static unsigned long long g_q_live_t;
+
 static int q_on(void)
 {
-    return (g_groups & NEW_QUEUE) && (rd(R_3DEN) & Q_EN);
+    if (!(g_groups & NEW_QUEUE))
+        return 0;
+    if (g_q_live && rdtsc() - g_q_live_t < g_cyc_ms * Q_LIVE_MS)
+        return 1;
+    g_q_live = (rd(R_3DEN) & Q_EN) != 0;
+    g_q_live_t = rdtsc();
+    return g_q_live;
 }
 
 /* Włącza kolejkę tak jak .drv; tylko przy bezczynnym silniku i bez kontekstu D3D. Obszar
@@ -284,6 +400,8 @@ static void q_enable(LPDDRAWI_DIRECTDRAW_GBL dd, int win2d)
     wr(R_QCFG, 0x880000u | Q_SIZE / 32);
     wr(R_3DEN, rd(R_3DEN) | Q_EN);
     eng_leave();
+    g_q_live = 1;
+    g_q_live_t = rdtsc();
     if (g_contexts)
         g_q_d3d = 1;
 }
@@ -291,6 +409,7 @@ static void q_enable(LPDDRAWI_DIRECTDRAW_GBL dd, int win2d)
 /* Opróżnia i wyłącza kolejkę przed oddaniem silnika oryginałowi z listami (D3D). */
 static void q_disable(void)
 {
+    g_q_live = 0;
     if (!(rd(R_3DEN) & Q_EN))
         return;
     eng_drain();
@@ -304,6 +423,7 @@ static void q_disable(void)
  * przed swoimi listami, docs/07). Przy kontekście kolejkę włącza tylko win2d (docs/11). */
 static void orig_handoff(void)
 {
+    g_q_live = 0;                           /* oryginał może zmienić 0x2C04 (q_on) */
     if (g_pending)
         new_quiesce();
     if (g_q_d3d) {
@@ -395,6 +515,7 @@ void new_yield_icd(void)
     if (!g_icd)
         return;
     if (g_icd->owner == TRIDICD_OWNER_ICD) {
+        g_q_live = 0;                       /* ICD wyłącza kolejkę przed swoimi listami (q_on) */
         /* Listy ICD: koniec transferu, potem 3D i 2D bezczynne (jak czeka oryginał). Po
          * limicie silnik zostaje przy ICD: następny callback czeka jeszcze raz, zamiast
          * uznać niedokończoną pracę ICD za skończoną (docs/27, W1). */
@@ -503,8 +624,11 @@ static DWORD impl_context_create(void *data, CB1 orig)
     DWORD r;
 
     orig_handoff();
-    if (!g_contexts)
+    if (!g_contexts) {
         g_win2d = GetPrivateProfileIntA("new", "win2d", 1, MODE_FILE) != 0;
+        if (!g_pending)
+            q_params();
+    }
     if (g_flip_pending && !flip_done())
         eng_wait(R_STATUS, ST_FLIP_DONE, ST_FLIP_DONE, 50);
     if (!g_contexts) {
@@ -715,9 +839,10 @@ static DWORD blt_native(void *data, CB1 orig, DWORD *repeat)
      * i przy okazji próba włączenia kolejki na następne operacje. */
     DWORD fmt = display_format(&b->lpDD->vmiData.ddpfDisplay);
     DWORD mask = 0xffffffffu >> (32 - (8u << fmt));
-    cost = w * h * (fill ? 1 : 3) * (fmt == 2 ? 2 : 1) + Q_OP_COST
-           + (win2d ? Q_OP_COST : 0);
-    if (g_pending && g_q_cost + cost <= Q_MAX_COST && q_on()) {
+    cost = op_cost(w, h, (fill ? 1 : 3) * (fmt == 2 ? 2 : 1), win2d);
+    if (g_pending && g_q_cost + cost > g_q_max && q_on())
+        q_room(cost);
+    if (g_pending && g_q_cost + cost <= g_q_max && q_on()) {
         ;
     } else {
         if (eng_ready()) {
@@ -732,6 +857,7 @@ static DWORD blt_native(void *data, CB1 orig, DWORD *repeat)
         if (!q_on())
             q_enable(b->lpDD, win2d);
     }
+    DWORD w0 = g_wr_count;
     eng_enter();
     DWORD cmd = cmd_extra() | fmt << 8;
     wr(R_DST, dst);
@@ -766,6 +892,7 @@ static DWORD blt_native(void *data, CB1 orig, DWORD *repeat)
             *repeat = cmd;
     }
     eng_leave();
+    q_note(g_wr_count - w0, cost);
     busy_add(vid(b->lpDDDestSurface));
     if (!fill)
         busy_add(vid(b->lpDDSrcSurface));
@@ -922,14 +1049,15 @@ static int copy_rect(ScaleCopy *c, DDHAL_BLTDATA *b, int within, DWORD x, DWORD 
     DDHAL_BLTDATA *p = &c->part;
     RECTL *src = within ? &b->rDest : &b->rSrc;
     LPDDRAWI_DDRAWSURFACE_LCL surface = within ? b->lpDDDestSurface : b->lpDDSrcSurface;
-    DWORD cost = w * h * c->pixel_cost + Q_OP_COST;
+    DWORD cost = op_cost(w, h, c->pixel_cost, g_contexts != 0);
 
     /* W obrębie jednego Blt trzymamy Win16Mutex. Po pierwszej kopii
      * w kolejce adresy, format, ROP i klucz są gotowe. Zmiana źródła
      * lub pełna kolejka wymaga ponownego przejścia przez blt_native. */
-    if (g_contexts)
-        cost += Q_OP_COST;
-    if (c->repeat && p->lpDDSrcSurface == surface && g_q_cost + cost <= Q_MAX_COST) {
+    if (c->repeat && p->lpDDSrcSurface == surface && g_pending && g_q_cost + cost > g_q_max)
+        q_room(cost);                       /* przy bezczynności zeruje g_pending: pełna ścieżka */
+    if (c->repeat && p->lpDDSrcSurface == surface && g_pending && g_q_cost + cost <= g_q_max) {
+        DWORD w0 = g_wr_count;
         eng_enter();
         wr(R_DSTXY, (b->rDest.left + x) << 16 | (b->rDest.top + y));
         wr(R_SRCXY, (src->left + sx) << 16 | (src->top + sy));
@@ -938,6 +1066,7 @@ static int copy_rect(ScaleCopy *c, DDHAL_BLTDATA *b, int within, DWORD x, DWORD 
         if (g_contexts)                      /* c->repeat jest tylko po kopii przez win2d */
             d3d_repeat(c->repeat);
         eng_leave();
+        q_note(g_wr_count - w0, cost);
         g_q_cost += cost;
         return 1;
     }
@@ -1075,6 +1204,15 @@ static int offscreen_blt(const DDHAL_BLTDATA *b)
 
 static DWORD blt_body(DDHAL_BLTDATA *b, CB1 orig);
 
+/* Diagnostyka (docs/11): stan kolejki i silnika (zdarzenie QSTAT, tylko przy zdarzeniach CALL). */
+static void qstat_event(DWORD where)
+{
+    DWORD st = rd(R_STATUS), fill = rd(R_QADDR) & 0x7FFF, eng = rd(R_ENGINE);
+
+    measure_event(TRIDEV_T_QSTAT, where | (g_pending ? 0x100u : 0u), (st & 0xFFu) | fill << 16,
+                  eng, g_pending ? q_remaining() : 0);
+}
+
 /* Diagnostyka (docs/11): przy zdarzeniach CALL także zdarzenie BLT dla dużych i przycinanych Blt. */
 static DWORD impl_blt(void *data, CB1 orig)
 {
@@ -1087,7 +1225,11 @@ static DWORD impl_blt(void *data, CB1 orig)
     DWORD a = (b->IsClipped ? 1u : 0u) | (can_scale(b) ? 2u : 0u) | (g_contexts ? 4u : 0u)
               | (g_pending ? 8u : 0u) | (b->dwRectCnt & 0xffffu) << 16;
     DWORD n0 = g_orig_calls;
+    if (b->IsClipped)
+        qstat_event(1);
     DWORD r = blt_body(b, orig);
+    if (a & 2u)
+        qstat_event(2);
     if (w * h >= 4096 || b->IsClipped)
         measure_event(TRIDEV_T_BLT, a | ((g_orig_calls - n0) & 0xffu) << 8,
                       w << 16 | (h & 0xffffu), sw << 16 | (sh & 0xffffu),
@@ -1352,6 +1494,11 @@ static DWORD impl_get_blt_status(void *data, CB1 orig)
             s->ddRVal = DDERR_WASSTILLDRAWING;
     } else if (flippable(s->lpDDSurface) && !(rd(R_STATUS) & ST_FLIP_DONE)) {
         s->ddRVal = DDERR_WASSTILLDRAWING;  /* DDGBS_CANBLT przy oczekującym Flipie */
+    }
+    {
+        TRIDEV_RING *ring = measure_ring();
+        if (ring && ring->events)
+            qstat_event(0);
     }
     return DDHAL_DRIVER_HANDLED;
 }
@@ -1779,6 +1926,9 @@ int new_init(HMODULE original, BYTE *g)
         g_orig = (BYTE *)original;
         g_G = g;
     }
+    g_q_live = 0;                           /* .drv zmienia kolejkę przy obiekcie sterownika */
+    if (!g_pending)
+        q_params();
     /* Po każdym DriverInit (pierścień oryginału jest wtedy pusty): poza D3D oryginał na MMIO. */
     if (!g_contexts)
         orig_mmio(1);

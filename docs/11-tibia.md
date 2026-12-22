@@ -152,17 +152,18 @@ hangs). The repeats stay after every operation.
 | `DrawPrimitives2` (lighting) | 2.35 ms |
 
 So the chip is busy about 32.6 ms of each 38 ms frame. The screen copy no longer waits, but the
-wait moved to the queue limit: `g_q_cost` resets only when the chip goes idle, so after about
-10 ms of chip work the CPU waits for a full drain. No queue progress register is known: at idle
-the 0x2F00 page has only 0x2F04, 0x2F08 and 0x2F40–0x2F50 non-zero (`MMIOSCAN`). Even perfect
-CPU/chip overlap would give at most about 30 FPS.
+wait moved to the queue limit: `g_q_cost` then reset only when the chip went idle, so after
+about 10 ms of chip work the CPU waited for a full drain. `ENGTEST` p later found the queue
+progress register (0x2F00 read while the queue runs, next section).
 
 **Next step: stretching with the 3D engine (to be investigated).** The narrow columns cost the
 most: about 309 copies 2–3 pixels wide by 352 rows. Texture slots have their own pitch
 (0x2D80–0x2D94, `docs/08`), so the game surface (pitch 960) can serve as a 512×512 texture
 without a copy. The stretch would then be one point-sampled quad. Tibia still calls a plain
 DirectDraw Blt; the 3D engine runs only inside the callback. Open questions:
-- whether the windowed original resends all of its state at the next `DrawPrimitives2`;
+- whether the windowed original resends all of its state at the next `DrawPrimitives2`
+  (according to the code it does while field +0x284 = 0: `docs/06`, E1; to be checked on the
+  hardware);
 - how to separate 2D and 3D work (the original uses the 1×1 repeats);
 - whether sampling matches HEL.
 
@@ -172,3 +173,112 @@ DirectDraw Blt; the 3D engine runs only inside the callback. Open questions:
 
 It compares the game surface, the stretch and the window with a CPU reference and checks that
 the cover window is untouched. The final HAL showed 0 differences in 6 frames.
+
+## Tibia 7.6: queue, cost model and the 2D stretch limit (22 Dec 2026, continued)
+
+Maximized 1020×717 window, 16 bpp. FPS figures from different map spots do not compare: on the
+same HAL two spots gave 34.1 and 30.6 FPS. The variants were therefore compared at one spot
+(table below), switched in HAL.INI with only the client restarted.
+
+**Queue progress** (`ENGTEST` p, certain for the test). 0x2F00 read while the queue runs
+gives the queue fill in 16-byte units. It drops by about 3.5 per fill with seven writes and
+reads 0 when idle. 0x2158 and 0x2138 return the values of the current operation. The chip
+prefetches about 24 writes. Reads during work broke nothing. `q_room` therefore waits only
+until the queue holds at most the limit minus the new operation's cost, not for full idle.
+It derives the remaining work from the operation history and the fill (`q_remaining`). At the
+first spot (in front of the temple) this gave 26.41 → 27.81 FPS, and the chip was busy 70.6%
+of the time instead of 63.5% (`GPUBUSY`).
+
+**The wait before the screen copy** (`QSTAT` event, certain). Right after the stretch the
+queue holds 26 KB, about 9.2 ms of estimated work. After GetBltStatus there is a 7.9 ms gap
+with no HAL call at all. On entry to the `IsClipped` Blt the queue is already empty and
+0x2800 = 0x84AA8AFF, the `.drv` idle pattern. So something outside the HAL waits for the
+whole chip before every Blt to the screen. Probably DirectDraw calls `deBeginAccess` in the
+`.drv` (1008:8A1A, `docs/03`), which waits for idle. The cursor position does not matter: the
+cursor in the window gave 27.87 FPS, outside it 27.56. As a result all chip work before the
+screen copy, including the whole stretch, is on the frame's critical path. A frame is about
+16–19 ms of CPU work up to `DrawPrimitives2`, then `DrawPrimitives2` (2.6 ms, original), then
+the stretch (about 13.5 ms of chip time) and about 100 sprites.
+
+**Queue cost model** (`op_cost`, certain from measurements). The old model counted 2600 units
+(about 6 µs) per operation, twice that with D3D, and nothing per row. A 32×32 sprite came out
+at about 19 µs while the chip needs about 8–10 µs. A 2×352 column came out at 11–17 µs against
+a real 30 µs. The 4 M limit therefore stopped the CPU at the sprites for about 3 ms per frame
+before the chip had the work. The new model:
+
+| Component | Units | Time |
+| --- | ---: | ---: |
+| copy, per pixel | 3 | |
+| row | 30 | about 70 ns |
+| operation | 600 | about 1.4 µs |
+| 1×1 repeat with D3D | 450 | about 1 µs |
+
+The model checked against SCLTEST: 2×352 column 32.6 µs (measured 30.5), 1020×717 copy
+5.1 ms (4.8), 64×11 block 7.0 µs (5.3). The limit is 6 M, about 14 ms of chip work. The
+smallest operation cost is the limit / 1250, so the 256 KB ring never holds more than about
+130 KB of writes. The `.drv` reserves the ring; we take no new memory. HAL.INI `[new]`, read
+at DriverInit and at the first D3D context:
+- `qmax=` the limit in thousands of units, default 6000;
+- `qold=1` the old model, for comparisons; its limit is capped at 6000.
+
+**Queue state without reading 0x2C04.** `q_on()` read the register on every Blt. The HAL now
+remembers the state and forgets it:
+- whenever the chip goes to the original or to the ICD;
+- after the queue is turned off;
+- at DriverInit;
+- after 4 ms at the latest.
+
+Sprite in the HAL: median 2.32 → 2.10 µs. A register read thus costs about 0.2 µs, not 0.8 µs
+like a video memory read. Gain about 0.3 ms per frame.
+
+**Comparison at one spot** (15 s, cursor in the window):
+
+| Setting | FPS | Blt avg |
+| --- | ---: | ---: |
+| `qold=1 qmax=4000` (as before these changes) | 28.26 | 8.7 µs |
+| `qold=0 qmax=4000` | 29.50 | 7.4 µs |
+| `qold=1 qmax=6000` | 30.03 | 2.9 µs |
+| `qold=0 qmax=6000` (default) | 30.92 | 2.9 µs |
+| `qold=0 qmax=8000` | 31.02 | 2.2 µs |
+| `qold=0 qmax=12000` | 31.07 | 2.2 µs |
+
+Above 6000 the gain is within noise, and a longer queue lengthens the worst Lock and GDI wait,
+so 6000 stays the default. Checks on the final HAL, 0 bad pixels everywhere:
+- W2DTEST: 6 frames, 0 differences;
+- DDTEST: all tests;
+- GDISTRES with D3DBENCH windowed (`ws`, 38 s, 95k GDI pixels);
+- GDISTRES with FLIPTEST.
+
+**The 2D engine's stretch limit** (SCLTEST, ENGTEST s; certain for the measurements). Data:
+- The 480×352 → 788×577 stretch takes 13.3 ms without D3D: X axis 10.0 ms, Y axis 3.2 ms.
+  With a D3D context it takes 13.65 ms because of the 1×1 repeats.
+- Columns of 1, 2, 3 and 8 pixels by 352 rows: 29.0, 30.0, 33.6 and 44.7 µs. A 788×577
+  copy: 3.04 ms (6.7 ns per pixel).
+- A narrow 2×128 copy costs 73–87 ns per row at a 64–512 B pitch, 107 ns at 1024 B and
+  147 ns at 2048 B.
+- Each 2D copy has one source-to-destination offset. The 480 → 788 X axis has 309 distinct
+  offsets, so it needs about 309 × 352 ≈ 109k operation rows of at least about 70 ns each.
+  That is a minimum of about 7.6 ms. The Y axis is about 3 ms of pixel copying.
+
+The periodic layout (788/480 = 197/120) was checked and rejected. Source seen with a 240 B
+pitch, intermediate buffer with a 400 B pitch:
+- A 2×352 column takes 27.6 µs instead of 30.0 µs.
+- The Y axis would need 4 times as many operations (904 instead of 226).
+- The balance is about zero, plus a permanent buffer of about 560 KB.
+
+`STRETCHDIBITS` in the `.drv` stretches on the CPU, so no 2D hardware stretch command is
+known. The 2D engine stretch (13.3 ms) is close to the chip's limit. Only a textured quad in
+the 3D engine inside the DirectDraw Blt could cut it substantially, an estimated 3–5 ms (to be
+investigated, previous section).
+
+**Tools.**
+- `SCLTEST.EXE result [d]`: cost of the stretch and its parts through DirectDraw Blt, without
+  D3D and with a context.
+- `GPUBUSY.EXE result [s]`: chip busy time, list transfer and queue fill, sampled every 1 ms.
+- `ENGTEST` s: narrow copies versus pitch.
+- `ENGTEST` p: reads of 0x2F00–0x2F3C, 0x2138 and 0x2158 while the queue runs.
+- `T76GO` step `mouse X Y` (cursor to a screen point); the `fps` step reports the cursor
+  position.
+- `t76run.sh`: the `T76PRE` variable with steps before the measurement.
+- The `TRIDEV_T_QSTAT` event (type 9: queue state after GetBltStatus, before a clipped Blt and
+  after a stretch; `tecractl.py trace`).

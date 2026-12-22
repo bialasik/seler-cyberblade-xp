@@ -111,6 +111,11 @@ typedef struct TRIDEV_RING {
                                            | nasze operacje w toku << 3 | wywołania oryginału << 8
                                            | dwRectCnt << 16, b = cel szer. << 16 | wys.,
                                            c = źródło szer. << 16 | wys., d = dwCaps celu */
+#define TRIDEV_T_QSTAT      9u          /* stan kolejki trybu new (tylko przy zdarzeniach CALL):
+                                           a = miejsce (0 po GetBltStatus, 1 przed Blt z IsClipped,
+                                           2 po Blt ze skalowaniem) | nasze operacje w toku << 8,
+                                           b = [0x2120] & 0xFF | zapełnienie 0x2F00 (16 B) << 16,
+                                           c = [0x2800], d = szacowana praca w kolejce (q_remaining) */
 
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total

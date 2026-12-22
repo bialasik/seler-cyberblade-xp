@@ -62,7 +62,7 @@ TEST_DIR = "C:\\TRIDTEST"
 
 UDP_HB = 0x42484454                    # "TDHB"
 UDP_EV = 0x56454454                    # "TDEV"
-EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL", 7: "REGS", 8: "BLT"}
+EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL", 7: "REGS", 8: "BLT", 9: "QSTAT"}
 HAL_MODES = {0: "-", 1: "orig", 2: "measure", 3: "new"}
 
 # Tabele callbacków (tools/tecra/tridev.h, TRIDEV_TAB_*): nazwa i pola od numeru 0
@@ -857,6 +857,10 @@ def cmd_trace(conf, args):
             say("%10.1f µs  BLT cel %dx%d źródło %dx%d%s%s%s, oryginał %d, prostokąty %d, caps %08x" % (
                 t, b >> 16, b & 0xFFFF, c >> 16, c & 0xFFFF, " clip" if a & 1 else "",
                 " skalowanie" if a & 2 else "", " D3D" if a & 4 else "", (a >> 8) & 0xFF, a >> 16, d))
+        elif typ == 9:
+            say("%10.1f µs  QSTAT %s%s 2120=%02x kolejka %d B 2800=%08x szacunek %d" % (
+                t, {0: "po GetBltStatus", 1: "przed Blt clip", 2: "po skalowaniu"}.get(a & 0xFF, a & 0xFF),
+                " (w toku)" if a & 0x100 else "", b & 0xFF, (b >> 16) * 16, c, d))
         else:
             say("%10.1f µs  %s a=%08x b=%08x c=%08x d=%08x" % (t, EV_TYPES.get(typ, typ), a, b, c, d))
         shown += 1

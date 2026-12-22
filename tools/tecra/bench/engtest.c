@@ -20,6 +20,14 @@
  *      rozmiar/16 - 1, 0x2F08, bit 22 rejestru 0x2C04, GR2A bit 0), z DirectDraw wyłącza.
  *      Test włącza ją na chwilę, zleca operacje bez czekania i sprawdza wynik odczytem;
  *      potem przywraca zastane 0x2C04 i GR2A. Tylko jawnie
+ *   s  koszt wąskich kopii a pitch (docs/11, skalowanie Tibii 7.6): przez kolejkę jak w q
+ *      serie kopii kolumn o szerokości w i wysokości h przy pitchach źródła i celu podanych
+ *      wprost (powierzchnie widziane z innym pitchem niż mają), czas do bezczynności i ns na
+ *      wiersz kopii. Bez sprawdzania obrazu (to tylko pomiar). Tylko jawnie
+ *   p  postęp kolejki: przez kolejkę 32 wypełnienia 512x32 w różnych kolorach i miejscach,
+ *      potem odczyty 0x2138, 0x2140, 0x2150, 0x2158, 0x2F00-0x2F3C, 0x2120 i 0x2800 aż do
+ *      bezczynności; zapisuje każdą zmianę (czy któryś rejestr pokazuje, dokąd doszła
+ *      kolejka). Na koniec sprawdza wypełnienia odczytem. Tylko jawnie
  *
  * Adresy MMIO, framebuffera i G bierze z pamięci współdzielonej pośrednika HAL-a
  * (tryb measure albo new), więc wymaga naszego trid9910.dll. Działa w oknie, na dwóch
@@ -667,6 +675,198 @@ static void print_q(void)
     }
 }
 
+/* s: wąskie kopie przy różnych pitchach (kolejka włączona jak w q). */
+typedef struct SCFG { DWORD ps, pd, w, h, n; } SCFG;
+static const SCFG k_s[] = {
+    { 64, 64, 2, 128, 400 }, { 128, 128, 2, 128, 400 }, { 256, 256, 2, 128, 400 },
+    { 512, 512, 2, 128, 400 }, { 1024, 1024, 2, 128, 400 }, { 2048, 2048, 2, 128, 400 },
+    { 960, 1600, 2, 128, 400 }, { 240, 400, 2, 128, 400 }, { 240, 400, 2, 512, 100 },
+    { 960, 1600, 2, 352, 100 }, { 240, 400, 2, 352, 400 }, { 1024, 1024, 16, 128, 400 },
+    { 256, 256, 16, 128, 400 }, { 1024, 1024, 1, 128, 400 }, { 256, 256, 1, 128, 400 },
+};
+#define NS (sizeof k_s / sizeof k_s[0])
+static DWORD g_s_us[NS], g_s_issue[NS];
+static int g_s_state;
+
+static void test_s(DWORD g_flat)
+{
+    BYTE gr2a;
+    DWORD c04, area, i, k;
+
+    g_s_state = 0;
+    if (wait_idle())
+        return;
+    area = *(DWORD *)(g_flat - 0x652A + 0x2D55);
+    if (R(R_QSIZE) != Q_SIZE / 16 - 1 || R(R_QCFG) != (0x880000u | Q_SIZE / 32) || (area & 15)
+        || overlaps(area, area + Q_SIZE, s1.off, s1.off + s1.pitch * SH)
+        || overlaps(area, area + Q_SIZE, s2.off, s2.off + s2.pitch * SH)) {
+        g_s_state = 1;
+        return;
+    }
+    gr2a = gr_rd(0x2A);
+    c04 = R(R_3DEN);
+    W(R_QADDR, area >> 4);
+    W(R_QSIZE, Q_SIZE / 16 - 1);
+    W(R_QCFG, 0x880000u | Q_SIZE / 32);
+    W(R_3DEN, c04 | Q_EN);
+    gr_wr(0x2A, (BYTE)(gr2a | 1));
+    for (k = 0; k < NS && !g_stuck; k++) {
+        const SCFG *c = &k_s[k];
+        SURF a = s1, b = s2;
+        unsigned long long t0;
+        a.pitch = c->ps;
+        b.pitch = c->pd;
+        if (c->h * c->ps > s1.pitch * SH || c->h * c->pd > s2.pitch * SH) {
+            g_s_us[k] = 0;
+            continue;
+        }
+        t0 = rdtsc();
+        for (i = 0; i < c->n; i++)
+            copy(&b, (i * 5) % (c->pd / 2 - c->w), 0, &a, (i * 3) % (c->ps / 2 - c->w), 0, c->w, c->h);
+        g_s_issue[k] = (DWORD)((rdtsc() - t0) / g_cyc_us);
+        g_s_us[k] = wait_idle_q(t0, 0);
+    }
+    wait_idle_q(rdtsc(), 0);
+    W(R_3DEN, c04);
+    gr_wr(0x2A, gr2a);
+    g_s_state = 2;
+}
+
+static void print_s(void)
+{
+    DWORD k;
+
+    if (g_s_state != 2) {
+        out("s) pominiety (%s)\r\n", g_s_state == 1 ? "kolejka nie jak w .drv albo nakladanie" : "silnik zajety");
+        return;
+    }
+    out("s) waskie kopie przez kolejke: pitch zrodla i celu, szerokosc x wysokosc, liczba kopii\r\n");
+    for (k = 0; k < NS; k++) {
+        const SCFG *c = &k_s[k];
+        DWORD rows = c->h * c->n;
+        if (!g_s_us[k]) {
+            out("  %4lu %4lu %2lux%-3lu x%-3lu  pominiete (poza powierzchnia)\r\n", c->ps, c->pd, c->w, c->h, c->n);
+            continue;
+        }
+        out("  %4lu %4lu %2lux%-3lu x%-3lu  %6lu us (zapis %lu us), %lu ns na wiersz, %lu ns na kopie\r\n",
+            c->ps, c->pd, c->w, c->h, c->n, g_s_us[k], g_s_issue[k],
+            (DWORD)((unsigned long long)g_s_us[k] * 1000 / rows), g_s_us[k] * 1000 / c->n);
+    }
+}
+
+/* p: postęp kolejki. */
+#define NPREG 22
+static const DWORD k_preg[NPREG] = {
+    0x2120, 0x2800, 0x2138, 0x2140, 0x2150, 0x2158,
+    0x2F00, 0x2F04, 0x2F08, 0x2F0C, 0x2F10, 0x2F14, 0x2F18, 0x2F1C,
+    0x2F20, 0x2F24, 0x2F28, 0x2F2C, 0x2F30, 0x2F34, 0x2F38, 0x2F3C,
+};
+typedef struct PSAMP { DWORD t, v[NPREG]; } PSAMP;
+static PSAMP g_p[300];
+static DWORD g_np, g_p_issue, g_p_bad, g_p_reads;
+static int g_p_state;
+
+static void test_p(DWORD g_flat)
+{
+    BYTE gr2a;
+    DWORD c04, area, i, k, first;
+    unsigned long long t0, t;
+    DWORD last[NPREG];
+
+    g_p_state = 0;
+    g_np = 0;
+    if (wait_idle())
+        return;
+    area = *(DWORD *)(g_flat - 0x652A + 0x2D55);
+    if (R(R_QSIZE) != Q_SIZE / 16 - 1 || R(R_QCFG) != (0x880000u | Q_SIZE / 32) || (area & 15)
+        || overlaps(area, area + Q_SIZE, s1.off, s1.off + s1.pitch * SH)) {
+        g_p_state = 1;
+        return;
+    }
+    gr2a = gr_rd(0x2A);
+    c04 = R(R_3DEN);
+    W(R_QADDR, area >> 4);
+    W(R_QSIZE, Q_SIZE / 16 - 1);
+    W(R_QCFG, 0x880000u | Q_SIZE / 32);
+    W(R_3DEN, c04 | Q_EN);
+    gr_wr(0x2A, (BYTE)(gr2a | 1));
+    for (k = 0; k < NPREG; k++)
+        last[k] = 0xFFFFFFFF;
+    t0 = rdtsc();
+    for (i = 0; i < 32; i++)
+        fill(&s1, 0, (i * 8) % SH, SW, 32 < SH - (i * 8) % SH ? 32 : SH - (i * 8) % SH, 0x1000 + i);
+    g_p_issue = (DWORD)((rdtsc() - t0) / g_cyc_us);
+    g_p_reads = 0;
+    for (;;) {
+        DWORD v[NPREG];
+        int ch = 0;
+        for (k = 0; k < NPREG; k++) {
+            v[k] = R(k_preg[k]);
+            if (v[k] != last[k])
+                ch = 1;
+        }
+        g_p_reads++;
+        t = rdtsc();
+        if (ch && g_np < 300) {
+            g_p[g_np].t = (DWORD)((t - t0) / g_cyc_us);
+            for (k = 0; k < NPREG; k++)
+                g_p[g_np].v[k] = last[k] = v[k];
+            g_np++;
+        }
+        if ((v[1] & IDLE_MASK) == IDLE_WANT && !(v[0] & 0xA0))
+            break;
+        if (t - t0 > g_cyc_us * 100000) {
+            g_stuck = 1;
+            break;
+        }
+    }
+    wait_idle_q(rdtsc(), 0);
+    W(R_3DEN, c04);
+    gr_wr(0x2A, gr2a);
+    /* Ostatnie wypełnienie każdego wiersza wygrywa: wiersz y ma kolor największego i z (i*8) <= y < i*8+32. */
+    g_p_bad = 0;
+    for (i = 0; i < SH; i++) {
+        DWORD want = 0, j;
+        for (j = 0; j < 32; j++)
+            if ((j * 8) % SH <= i && i < (j * 8) % SH + 32)
+                want = 0x1000 + j;
+        g_p_bad += check_fill(&s1, 0, i, SW, 1, (WORD)want, &first);
+    }
+    g_p_state = 2;
+}
+
+static void print_p(void)
+{
+    DWORD i, k, changed = 0;
+
+    if (g_p_state != 2) {
+        out("p) pominiety (%s)\r\n", g_p_state == 1 ? "kolejka nie jak w .drv albo nakladanie" : "silnik zajety");
+        return;
+    }
+    for (i = 1; i < g_np; i++)
+        for (k = 0; k < NPREG; k++)
+            if (g_p[i].v[k] != g_p[i - 1].v[k])
+                changed |= 1u << k;
+    out("p) postep kolejki: 32 wypelnienia 512x32, zapis %lu us, %lu odczytow, zle piksele %lu\r\n",
+        g_p_issue, g_p_reads, g_p_bad);
+    out("  stale:");
+    for (k = 0; k < NPREG; k++)
+        if (!(changed & 1u << k))
+            out(" %04lx=%08lx", k_preg[k], g_np ? g_p[0].v[k] : 0);
+    out("\r\n  %8s", "us");
+    for (k = 0; k < NPREG; k++)
+        if (changed & 1u << k)
+            out("  %8lx", k_preg[k]);
+    out("\r\n");
+    for (i = 0; i < g_np; i++) {
+        out("  %8lu", g_p[i].t);
+        for (k = 0; k < NPREG; k++)
+            if (changed & 1u << k)
+                out("  %08lx", g_p[i].v[k]);
+        out("\r\n");
+    }
+}
+
 static int make_surf(LPDIRECTDRAW dd, SURF *s, DWORD fb)
 {
     DDSURFACEDESC d;
@@ -781,6 +981,8 @@ static int run(const char *tests)
         case 'g': for (i = 0; i < 20; i++) test_two(&g_g[i], 0, i); break;
         case 'f': for (i = 0; i < 20; i++) test_two(&g_g[20 + i], 1, i); break;
         case 'q': test_q(ring->g_flat); break;
+        case 's': test_s(ring->g_flat); break;
+        case 'p': test_p(ring->g_flat); break;
         }
         IDirectDrawSurface_Unlock(prim, NULL);
         switch (*t) {
@@ -829,6 +1031,12 @@ static int run(const char *tests)
             break;
         case 'q':
             print_q();
+            break;
+        case 's':
+            print_s();
+            break;
+        case 'p':
+            print_p();
             break;
         case 'g':
         case 'f':

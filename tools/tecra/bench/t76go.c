@@ -14,6 +14,7 @@
  *   login KONTO HASŁO  Enter Game, konto, Tab, hasło, Enter, po 4 s Enter (pierwsza postać
  *                    na liście), potem czeka do 30 s, aż klient zacznie rysować grę
  *   click X Y        kliknięcie lewym przyciskiem w obszarze klienta okna
+ *   mouse X Y        kursor myszy w punkt X Y ekranu (SetCursorPos; click kursora nie rusza)
  *   type TEKST       litery i cyfry jako klawisze (bez spacji)
  *   key NAZWA        enter, tab, esc, space, up, down, left, right, f1..f12 (bez Ctrl i Shift:
  *                    PostMessage nie zmienia stanu klawiszy w kliencie)
@@ -450,8 +451,12 @@ static int step_fps(DWORD seconds, const char *path)
     TRIDEV_RING *ring = bench_ring_ptr();
     HANDLE o;
 
+    POINT cur;
+
     if (!known_client())
         return 0;
+    if (GetCursorPos(&cur))
+        out("  kursor myszy: %ld,%ld\r\n", cur.x, cur.y);
     out("  FPS co 1 s:");
     q[0] = now();
     t[0] = rdtsc();
@@ -542,7 +547,8 @@ void WinMainCRTStartup(void)
             || !lstrcmpiA(s, "wait") || !lstrcmpiA(s, "shot")) {
             a = next_arg(&p);
             out(" %s", a ? a : "?");
-        } else if (!lstrcmpiA(s, "login") || !lstrcmpiA(s, "click") || !lstrcmpiA(s, "fps")) {
+        } else if (!lstrcmpiA(s, "login") || !lstrcmpiA(s, "click") || !lstrcmpiA(s, "fps")
+                   || !lstrcmpiA(s, "mouse")) {
             a = next_arg(&p);
             b = next_arg(&p);
             out(" %s %s", a ? a : "?", !lstrcmpiA(s, "login") ? "***" : b ? b : "?");
@@ -558,6 +564,8 @@ void WinMainCRTStartup(void)
             ok = a && b && step_login(a, b);
         else if (!lstrcmpiA(s, "click"))
             ok = a && b && attach() && (click((LONG)num(a), (LONG)num(b)), 1);
+        else if (!lstrcmpiA(s, "mouse"))
+            ok = a && b && SetCursorPos((int)num(a), (int)num(b));
         else if (!lstrcmpiA(s, "type"))
             ok = a && attach() && type_text(a);
         else if (!lstrcmpiA(s, "key"))
