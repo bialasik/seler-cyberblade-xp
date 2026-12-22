@@ -320,3 +320,84 @@ Trident 6077 HAL, `.drv` and ICD, and the XP4 HAL (certain):
 **Conclusion.** The only block of the chip that enlarges an image in memory is the 3D engine
 (texturing). A faster stretch can therefore only come from a textured rectangle drawn by the HAL
 inside an ordinary DirectDraw Blt. Tibia keeps using DirectDraw.
+
+## Stretching with the 3D engine inside Blt (`scale3d`, 22 Dec 2026)
+
+Tibia still calls an ordinary DirectDraw Blt. With `[new] scale3d=1`, the HAL draws an unkeyed
+stretch as one textured triangle on the 3D engine instead of hundreds of 2D copies. The option
+is off by default (the "3D engine stretch" checkbox on the "3D Driver" tab, `docs/29`). The HAL
+reads it at DriverInit and at the first D3D context, like `qmax`, so a change takes effect at
+the next game start without restarting Windows.
+
+**How it works** (`scale3d()` in `hal/newhal.c`, registers from `docs/08`):
+- The texture is the source surface itself: slot 0 with its address and pitch, no copy. The
+  texture size is the nearest power of two ≥ the right and bottom edges of the source (up to
+  2048). Point sampling, colour and alpha from the texture, no Z, blending, fog or dithering.
+- Destination pixel centres are at integer coordinates, as in D3D. A test with a 0.5 offset
+  got half the image wrong (certain, `TEXSCALE` variant d).
+- Texture coordinates give the same samples as HEL and our 2D path:
+  `sample = (p·src + bias) / dst`. U and V get an offset in the middle of the range that
+  keeps every sample: `(dst − rmax − rmin) / 2`, where rmin and rmax are the extreme residues
+  of `(p·src + bias) mod dst`.
+- An ordinary rectangle made of two triangles got two of Tibia's columns wrong (98 and 295 at
+  480 → 788), only in the triangle whose left edge is the diagonal. The chip computes u at the
+  start of each span along the left edge, and along a slanted edge it is off by about
+  2–4/788 texel. Fix: one triangle (xa, ya), (xa+2w, ya), (xa, ya+2h) with a vertical left edge
+  and a horizontal top edge, clipped to the destination rectangle by the chip's scissor
+  (0x2C80/0x2C84). The image then matches pixel for pixel (certain for the sizes in these
+  tests).
+- Before drawing: the queue is empty, and the lists and both engines are idle. Drawing is
+  synchronous: after the triangle we wait for idle (0x2800 bits 31 and 0). 0x2C00 and 0x2C04
+  (with the queue bit) are readable and go back to their previous values. The other 3D
+  registers are write-only. Restoring them is left to the windowed D3D context (field +0x284 =
+  0): the original then resends its whole state at BeginScene and `DrawPrimitives2`. W2DTEST
+  confirms this: the D3D quads drawn after the stretch are correct.
+- The path runs only with no D3D context, or with one windowed context of the current
+  process (win2d), with no ICD context open (the ICD does not restore its state), in 16 bpp
+  RGB565, and for surfaces outside a Flip chain. All other cases still go through 2D.
+
+**Measured with `TEXSCALE.EXE`** (`tools/tecra/bench/texscale.c`, results in
+`work/results/t76/texscale-*.txt`; 480×352 → 788×577, compared with a HEL image computed on
+the CPU):
+
+| Variant | Time | Wrong pixels |
+| --- | ---: | ---: |
+| two-triangle rectangle, centred offset | 2.61–2.67 ms | 1154 (columns 98, 295) |
+| one triangle with scissor, centred offset | 2.57–2.67 ms | 0 |
+| one triangle, X only (788×352) | 1.63 ms | 0 |
+| 2D stretch (for comparison, SCLTEST) | 13.3–13.65 ms | 0 |
+
+The chip fills about 171 Mpix/s.
+
+**Results** (Tecra, 16 bpp, HAL with `scale3d`):
+- W2DTEST (Tibia's pattern with an image check): frame 61.3 → 49.5 ms, 0 differences in the
+  game surface, the stretch and the window, also over 356 frames under GDISTRES.
+- DDTEST: 19 stretch sizes (enlarging, shrinking, size 1, keyed and unkeyed) match HEL pixel
+  for pixel. Unkeyed cases stretched on both axes 0.7–1.8 ms → 0.19–0.37 ms. Stretching on one
+  axis only gains nothing (e.g. 175×111 → 175×220 323 → 336 µs); keyed stretches are unchanged
+  (the 3D path does not engage).
+- Tibia 7.6 in game, maximised window, same character position, 15 s:
+
+| `scale3d` | Mean FPS | min–max |
+| --- | ---: | --- |
+| 0 | 30.76 | 30.24–30.91 |
+| 1 | 47.87 | 46.97–48.23 |
+
+**GDI during the test.** The user noticed that the GDISTRES window updates more slowly while
+W2DTEST runs. GDISTRES with W2DTEST for 40 frames, alternating: 66.8 and 66.2 GDI operations
+per second with `scale3d=0`, 60.2 and 63.8 with `scale3d=1` (the first, longer comparison: 84
+and 65). Cause to be checked. The synchronous wait for the triangle (about 2.7 ms per W2DTEST
+frame out of about 660 ms) does not explain it. The `.drv` waits for the whole chip to go idle
+with no timeout (1000:4B9B), so a lasting change in 0x2800 would hang GDI. That does not
+happen.
+
+**Context leak after a killed process (fixed).** A process that is killed or hangs
+(TerminateProcess, e.g. by GDISTRES at its time limit) never calls ContextDestroy. Win98
+cleans up after it with the DestroyDDLocal callback, and the original then destroys its
+contexts itself. Our `g_contexts` counter stayed too high until Windows restarted. Every later
+windowed D3D program, Tibia included, then went through the original without win2d or
+`scale3d` (W2DTEST 106 ms per frame instead of 50–56 ms). Now the HAL records the DirectDraw
+object (`lpDDLcl`) of each context, and at DestroyDDLocal for that object it removes its
+undestroyed contexts from the counter. If they were the last ones and the list ring is empty,
+the original goes back to MMIO, as after ContextDestroy. Checked: W2DTEST killed after 20 s (7
+contexts created, 6 destroyed), the next run 50–52 ms per frame.

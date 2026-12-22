@@ -52,5 +52,8 @@ DWORD new_groups(void);
                                    wymaga flip=1, domyślnie wyłączona */
 #define NEW_FORCEVSYNC 0x80u    /* forcevsync= diagnoza: każdy Flip z vsync (zdejmuje
                                    DDFLIP_NOVSYNC); novsync ma pierwszeństwo, domyślnie wyłączona */
+#define NEW_SCALE3D 0x100u      /* scale3d= skalowanie Blt bez klucza silnikiem 3D (jeden
+                                   teksturowany trójkąt, docs/11); wymaga blt=1, domyślnie
+                                   wyłączone; czytane w q_params jak qmax */
 
 #endif

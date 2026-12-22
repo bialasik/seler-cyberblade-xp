@@ -286,6 +286,11 @@ static void q_params(void)
     if (g_q_old && g_q_max > 6000000u)      /* stary model: operacja od 2600, pierścień 256 KB */
         g_q_max = 6000000u;
     g_q_min = g_q_max / Q_OPS_MAX;
+    /* scale3d też tu: zmiana działa od następnego uruchomienia gry, bez restartu Windows. */
+    if (GetPrivateProfileIntA("new", "scale3d", 0, MODE_FILE))
+        g_groups |= NEW_SCALE3D;
+    else
+        g_groups &= ~NEW_SCALE3D;
 }
 
 static DWORD op_cost(DWORD w, DWORD h, DWORD px_cost, int rep)
@@ -618,6 +623,35 @@ static void d3d_repeat(DWORD cmd)
 
 /* Dopóki istnieje kontekst D3D oryginału, silnikiem rządzi oryginał, z listami komend.
  * Konteksty liczymy we własnych opakowaniach, nie ze zmiennej oryginału. */
+/* Konteksty z obiektem DirectDraw, z którego powstały. Proces zabity albo zawieszony
+ * (TerminateProcess) nie woła ContextDestroy; Win98 sprząta po nim DestroyDDLocal i wtedy
+ * oryginał sam niszczy jego konteksty. Bez tej tablicy licznik g_contexts zostawał za duży
+ * do restartu Windows: bez win2d i scale3d, D3D w oknie w każdym następnym procesie przez
+ * oryginał (W2DTEST pod GDISTRES 106 ms na klatkę zamiast 56 ms, docs/11). */
+#define NCTX 16
+static struct { ULONG_PTR h; void *lcl; } g_ctx[NCTX];
+
+static void ctx_note(ULONG_PTR h, void *lcl)
+{
+    int i;
+
+    for (i = 0; i < NCTX; i++)
+        if (!g_ctx[i].h) {
+            g_ctx[i].h = h;
+            g_ctx[i].lcl = lcl;
+            return;
+        }
+}
+
+static void ctx_forget(ULONG_PTR h)
+{
+    int i;
+
+    for (i = 0; i < NCTX; i++)
+        if (g_ctx[i].h == h)
+            g_ctx[i].h = 0;
+}
+
 static DWORD impl_context_create(void *data, CB1 orig)
 {
     D3DHAL_CONTEXTCREATEDATA *d = data;
@@ -638,6 +672,7 @@ static DWORD impl_context_create(void *data, CB1 orig)
     r = orig(data);
     if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK) {
         __atomic_add_fetch(&g_contexts, 1, __ATOMIC_RELAXED);
+        ctx_note(d->dwhContext, d->lpDDLcl);
         if (g_icd) {
             g_icd->d3d_contexts = g_contexts;
             g_icd->list_free = 0;           /* pierścień należy teraz do oryginału */
@@ -671,6 +706,8 @@ static DWORD impl_context_destroy(void *data, CB1 orig)
     orig_handoff();                         /* oryginał opróżnia w nim swoje listy */
     g_window_flag = NULL;
     r = orig(data);
+    if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK)
+        ctx_forget(d->dwhContext);
     if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK && g_contexts > 0
         && !__atomic_sub_fetch(&g_contexts, 1, __ATOMIC_RELAXED)) {
         orig_mmio(1);
@@ -678,6 +715,45 @@ static DWORD impl_context_destroy(void *data, CB1 orig)
     }
     if (g_icd)
         g_icd->d3d_contexts = g_contexts;
+    return r;
+}
+
+/* W ddrawi.h z mingw-w64 tylko deklaracja; pola według DDK DirectX 7. */
+typedef struct TridDestroyDDLocal {
+    DWORD dwFlags;
+    LPDDRAWI_DIRECTDRAW_LCL pDDLcl;
+    HRESULT ddRVal;
+} TridDestroyDDLocal;
+
+/* Sprzątanie po procesie: konteksty tego obiektu DirectDraw, których nikt nie zniszczył,
+ * zdejmujemy z licznika (oryginał niszczy je w tym callbacku). Gdy to były ostatnie, oryginał
+ * wraca na MMIO tylko przy pustym pierścieniu list, jak po ContextDestroy. */
+static DWORD impl_destroy_ddlocal(void *data, CB1 orig)
+{
+    TridDestroyDDLocal *d = data;
+    DWORD r;
+    LONG n = 0;
+    int i;
+
+    orig_handoff();
+    r = orig(data);
+    for (i = 0; i < NCTX; i++)
+        if (g_ctx[i].h && g_ctx[i].lcl == d->pDDLcl) {
+            if (g_window_flag == (DWORD *)(g_ctx[i].h + CTX_FULLSCREEN))
+                g_window_flag = NULL;
+            g_ctx[i].h = 0;
+            n++;
+        }
+    if (n) {
+        g_contexts = g_contexts > n ? g_contexts - n : 0;
+        if (!g_contexts) {
+            if (orig_ring_empty())
+                orig_mmio(1);
+            icd_lists();
+        }
+        if (g_icd)
+            g_icd->d3d_contexts = g_contexts;
+    }
     return r;
 }
 
@@ -1192,6 +1268,158 @@ static int scale_keyed(DDHAL_BLTDATA *b, ScaleAxis ax, ScaleAxis ay)
 /* Blt bez udziału ekranu: cel i źródło (jeśli jest) to zwykłe powierzchnie
  * w pamięci karty. Tylko takie Blt grupujemy przy kontekście w oknie. Blt na
  * ekran nadal zamyka listę i czeka, więc GDI i okno widzą skończoną klatkę. */
+/* ---------- skalowanie silnikiem 3D ([new] scale3d=1, docs/11) ---------- */
+
+/* Skalowanie bez klucza jednym trójkątem silnika 3D zamiast setek kopii 2D (Tibia 7.6:
+ * 480x352 -> 788x577 w ok. 2,65 ms zamiast 13,3 ms, TEXSCALE). Tekstura to sama powierzchnia
+ * źródła (gniazdo 0 z jej pitchem, bez kopiowania), próbkowanie najbliższe, kolor i alfa
+ * z tekstury, bez Z, mieszania, mgły i ditheringu (rejestry: docs/08). Trójkąt (xa,ya),
+ * (xa+2w,ya), (xa,ya+2h) ma pionową lewą i poziomą górną krawędź i obejmuje wszystkie środki
+ * pikseli celu (środki w liczbach całkowitych, jak w D3D); resztę obcina prostokąt obcinania
+ * układu (0x2C80/0x2C84). Układ liczy u na początku wiersza wzdłuż lewej krawędzi: przy
+ * krawędzi ukośnej (zwykły prostokąt z dwóch trójkątów) myli się o ok. 1/400 teksela i dwie
+ * kolumny Tibii różniły się od HEL; przy pionowej obraz zgadza się co do piksela.
+ * Współrzędne tekstury dają te same próbki co scale_axis/sample_at, z przesunięciem w środku
+ * przedziału, który je zachowuje.
+ * Stan 3D zmieniamy tylko, gdy silnik jest nasz: kontekst D3D w oknie (pole +0x284 = 0) i tak
+ * wysyła przy następnym BeginScene i DrawPrimitives2 cały stan od nowa (docs/06), a otwarty
+ * ICD (który swojego stanu nie odtwarza) wyklucza tę ścieżkę. Na razie synchronicznie: przed
+ * rysowaniem kolejka pusta, listy i układ bezczynne, po rysowaniu czekamy na bezczynność. */
+typedef struct S3dCache { DWORD src, dst, bias; float delta; } S3dCache;
+static S3dCache g_s3d_c[2];
+
+static float s3d_delta(ScaleAxis a, int k)
+{
+    DWORD p, r, rmin = a.dst, rmax = 0;
+    S3dCache *c = &g_s3d_c[k];
+
+    if (c->src == a.src && c->dst == a.dst && c->bias == a.bias)
+        return c->delta;
+    for (p = 0; p < a.dst; p++) {
+        r = (p * a.src + a.bias) % a.dst;
+        if (r < rmin)
+            rmin = r;
+        if (r > rmax)
+            rmax = r;
+    }
+    c->src = a.src;
+    c->dst = a.dst;
+    c->bias = a.bias;
+    c->delta = ((float)a.dst - (float)rmax - (float)rmin) * 0.5f;
+    return c->delta;
+}
+
+static DWORD log2up(DWORD n)
+{
+    DWORD l = 0;
+
+    while ((1u << l) < n)
+        l++;
+    return l;
+}
+
+static inline void wrf(DWORD reg, float f)
+{
+    union { float f; DWORD d; } u;
+
+    u.f = f;
+    wr(reg, u.d);
+}
+
+static void s3d_vertex(float x, float y, float u, float v)
+{
+    wrf(0x2820, x);
+    wrf(0x2824, y);
+    wr(0x2828, 0);                          /* z */
+    wrf(0x282C, 1.0f);                      /* 1/w */
+    wrf(0x2830, u);
+    wrf(0x2834, v);
+}
+
+/* 1: skalowanie zrobione; 0: przypadek nie dla tej ścieżki, nic nie narysowano. */
+static int scale3d(DDHAL_BLTDATA *b, ScaleAxis ax, ScaleAxis ay)
+{
+    LPDDRAWI_DDRAWSURFACE_LCL s = b->lpDDSrcSurface, d = b->lpDDDestSurface;
+    const DDPIXELFORMAT *pf = &b->lpDD->vmiData.ddpfDisplay;
+    DWORD x0 = (DWORD)b->rDest.left, y0 = (DWORD)b->rDest.top, w = ax.dst, h = ay.dst;
+    DWORD lw = log2up((DWORD)b->rSrc.right), lh = log2up((DWORD)b->rSrc.bottom);
+    DWORD spitch = (DWORD)s->lpGbl->lPitch, dpitch = (DWORD)d->lpGbl->lPitch;
+    DWORD c00, c04;
+    float tw, th, dx, dy, u0, v0, u1, v1, xa, ya;
+
+    if (!(g_groups & NEW_SCALE3D) || pf->dwRGBBitCount != 16 || pf->dwGBitMask != 0x07E0
+        || flippable(s) || flippable(d) || special(s) || special(d) || vid(s) == vid(d)
+        || (g_icd && g_icd->icd_contexts > 0) || lw < 1 || lh < 1 || lw > 11 || lh > 11
+        || x0 + 2 * w > 2048 || y0 + 2 * h > 2048 || spitch > 0x1FFF || dpitch > 0x1FFF)
+        return 0;
+    if (g_contexts && !win2d_ready())
+        return 0;
+    eng_enter();
+    if (eng_ready() || eng_wait(R_ENGINE, ENG_ALL_IDLE, ENG_ALL_IDLE, 100)) {
+        eng_leave();
+        return 0;
+    }
+    /* 0x2C00 i 0x2C04 (z kolejką) jako jedyne dają się odczytać: po rysowaniu wracają do
+     * poprzednich wartości, a z nimi stan kolejki (g_q_d3d bez zmian). */
+    c00 = rd(0x2C00);
+    c04 = rd(R_3DEN);
+    if (c04 & Q_EN)
+        wr(R_3DEN, c04 & ~Q_EN);            /* zapisy niżej idą prosto do układu */
+    g_q_live = 0;
+
+    tw = (float)(1u << lw);
+    th = (float)(1u << lh);
+    dx = s3d_delta(ax, 0);
+    dy = s3d_delta(ay, 1);
+    /* U(p) = (p*src + bias + delta) / dst + lewa krawędź źródła, w tekselach, w środku piksela p
+     * celu; w rogu (xa, ya) = środek pierwszego piksela - 0,5. */
+    u0 = ((float)ax.bias + dx - 0.5f * (float)ax.src) / (float)ax.dst + (float)b->rSrc.left;
+    v0 = ((float)ay.bias + dy - 0.5f * (float)ay.src) / (float)ay.dst + (float)b->rSrc.top;
+    u1 = u0 + 2.0f * (float)ax.src;         /* w (xa + 2w, ...) */
+    v1 = v0 + 2.0f * (float)ay.src;
+    xa = (float)x0 - 0.5f;
+    ya = (float)y0 - 0.5f;
+
+    wr(0x2C00, 0x10);
+    wr(0x2C04, 0x028405C0u);                /* bity stałe 6, 7, 8, 18, 23, 25 i tekstura 0 */
+    wr(0x2C28, 0xE0000000u);
+    wr(0x2C50, vid(d) - g_fb);
+    wr(0x2C54, 0x0C110000u | dpitch);       /* COPY, R5G6B5 */
+    wr(0x2C80, (y0 + h) | y0 << 16 | 0x8000u);
+    wr(0x2C84, (x0 + w) | x0 << 16 | 0x20000000u);
+    wr(0x2C94, 0xFFFFFFFFu);
+    wr(0x2D00, 0x1Bu | 0x21u << 10 | 0x800u << 18);    /* obcięcie U i V, R5G6B5, alfa = arg 2 */
+    wr(0x2D04, 0x0C000000u | 2u << 8 | 2u << 1);       /* kolor i alfa = arg 2 = tekstura */
+    wr(0x2D0C, 0x30000000u);                /* tekstura w pamięci karty */
+    wr(0x2D10, 0xC0000400u);
+    wr(0x2D38, 0);
+    wr(0x2D50, vid(s) - g_fb);
+    wr(0x2D80, (spitch | 0x2000u) << 16 | 0x2000u);
+    wr(0x2D98, (lw << 12 | 1u << lw) << 16);
+    wr(0x2DB0, (lh << 12 | 1u << lh) << 16);
+    wr(0x2DC8, lw << 28 | lh << 20 | 0xFFu);
+    wr(0x2DD4, (4096u >> lw) << 16 | 4096u >> lh);
+    wr(0x2D30, 0);                          /* jedno gniazdo, filtry najbliższe */
+    wr(0x2818, 0x3CC20u);                   /* x, y, z, 1/w, u0, v0 */
+    wr(0x281C, 0x8001u);                    /* trójkąt z trzech nowych wierzchołków */
+    s3d_vertex(xa, ya, u0 / tw, v0 / th);
+    s3d_vertex(xa + 2.0f * (float)w, ya, u1 / tw, v0 / th);
+    s3d_vertex(xa, ya + 2.0f * (float)h, u0 / tw, v1 / th);
+    if (eng_wait(R_ENGINE, ENG_ALL_IDLE, ENG_ALL_IDLE, 200)) {
+        g_pending = 1;                      /* następny dostęp czeka jeszcze raz */
+        g_busy_all = 1;
+        wr(0x2C00, c00);
+        wr(R_3DEN, c04 & ~Q_EN);            /* kolejki nie włączamy przy zajętym układzie */
+    } else {
+        busy_clear();
+        wr(0x2C00, c00);
+        wr(R_3DEN, c04);
+    }
+    eng_leave();
+    b->ddRVal = DD_OK;
+    return 1;
+}
+
 static int offscreen_blt(const DDHAL_BLTDATA *b)
 {
     LPDDRAWI_DDRAWSURFACE_LCL s = b->lpDDSrcSurface;
@@ -1341,6 +1569,8 @@ static DWORD blt_body(DDHAL_BLTDATA *b, CB1 orig)
                 return DDHAL_DRIVER_NOTHANDLED;
         }
     }
+    if (!keyed && native && scale3d(b, ax, ay))
+        return DDHAL_DRIVER_HANDLED;
     if (keyed || nx * ny <= 400 || nx == 1 || ny == 1) {
         for (DWORD y = 0; y < ay.dst; ) {
             DWORD dy = run_length(ay, y);
@@ -1745,6 +1975,8 @@ static const struct {
     { TRIDEV_ID(TRIDEV_TAB_DD, FIELD(DDHAL_DDCALLBACKS, CreateSurface)), NEW_BLT, impl_create_surface },
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextCreate)), 0, impl_context_create },
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextDestroy)), 0, impl_context_destroy },
+    { TRIDEV_ID(TRIDEV_TAB_MISC2, FIELD(DDHAL_DDMISCELLANEOUS2CALLBACKS, DestroyDDLocal)), 0,
+      impl_destroy_ddlocal },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Blt)), NEW_BLT, impl_blt },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, SetColorKey)), NEW_BLT, impl_set_key },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Lock)), NEW_LOCK, impl_lock },

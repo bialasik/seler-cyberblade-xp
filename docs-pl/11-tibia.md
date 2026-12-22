@@ -356,3 +356,81 @@ HAL-u, `.drv` i ICD Tridenta 6077 oraz HAL-u XP4 (pewne):
 **Wniosek.** Jedynym blokiem układu, który powiększa obraz w pamięci, jest silnik 3D
 (teksturowanie). Szybsze skalowanie da więc tylko teksturowany prostokąt rysowany przez HAL
 wewnątrz zwykłego Blt DirectDraw. Tibia dalej używa DirectDraw.
+
+## Skalowanie silnikiem 3D wewnątrz Blt (`scale3d`, 22.12.2026)
+
+Tibia dalej woła zwykły Blt DirectDraw. Przy `[new] scale3d=1` HAL rysuje skalowanie bez
+klucza jednym teksturowanym trójkątem silnika 3D zamiast setek kopii 2D. Opcja jest domyślnie
+wyłączona (pole „3D engine stretch” w zakładce „3D Driver”, `docs/29`). HAL czyta ją przy
+DriverInit i przy pierwszym kontekście D3D, jak `qmax`, więc zmiana działa od następnego
+uruchomienia gry bez restartu Windows.
+
+**Jak to działa** (`scale3d()` w `hal/newhal.c`, rejestry z `docs/08`):
+- Tekstura to sama powierzchnia źródła: gniazdo 0 z jej adresem i pitchem, bez kopiowania.
+  Rozmiar tekstury to najbliższa potęga dwójki ≥ prawej i dolnej krawędzi źródła (do 2048).
+  Próbkowanie najbliższe, kolor i alfa z tekstury, bez Z, mieszania, mgły i ditheringu.
+- Środki pikseli celu leżą w liczbach całkowitych, jak w D3D. Próba z przesunięciem o 0,5
+  dała źle połowę obrazu (pewne, `TEXSCALE` wariant d).
+- Współrzędne tekstury dają te same próbki co HEL i nasza ścieżka 2D:
+  `próbka = (p·src + bias) / dst`. Do U i V dochodzi przesunięcie w środku przedziału, który
+  zachowuje wszystkie próbki: `(dst − rmax − rmin) / 2`, gdzie rmin i rmax to skrajne reszty
+  `(p·src + bias) mod dst`.
+- Zwykły prostokąt z dwóch trójkątów dawał złe dwie kolumny Tibii (98 i 295 przy 480 → 788),
+  tylko w trójkącie, którego lewa krawędź jest przekątną. Układ liczy u na początku wiersza
+  wzdłuż lewej krawędzi i przy ukośnej myli się o ok. 2–4/788 teksela. Rozwiązanie: jeden
+  trójkąt (xa, ya), (xa+2w, ya), (xa, ya+2h) z pionową lewą i poziomą górną krawędzią,
+  obcięty do prostokąta celu nożyczkami układu (0x2C80/0x2C84). Obraz zgadza się wtedy co do
+  piksela (pewne dla rozmiarów z tych prób).
+- Przed rysowaniem: kolejka pusta, listy i oba silniki bezczynne. Rysujemy synchronicznie:
+  po trójkącie czekamy na bezczynność (0x2800 bity 31 i 0). 0x2C00 i 0x2C04 (z bitem kolejki)
+  dają się odczytać i wracają do poprzednich wartości. Pozostałe rejestry 3D są tylko do
+  zapisu. Odtworzenie ich zostawiamy kontekstowi D3D w oknie (pole +0x284 = 0): oryginał przy
+  BeginScene i `DrawPrimitives2` wysyła wtedy cały stan od nowa. Potwierdza to W2DTEST:
+  czworokąty D3D rysowane po skalowaniu są poprawne.
+- Ścieżka działa tylko bez kontekstu D3D albo przy jednym kontekście w oknie bieżącego
+  procesu (win2d), bez otwartego kontekstu ICD (ICD swojego stanu nie odtwarza), w 16 bpp
+  RGB565 i dla powierzchni poza łańcuchem Flip. Pozostałe przypadki idą jak dotąd przez 2D.
+
+**Pomiar w `TEXSCALE.EXE`** (`tools/tecra/bench/texscale.c`, wyniki w `work/results/t76/texscale-*.txt`;
+480×352 → 788×577, porównanie z obrazem HEL liczonym na CPU):
+
+| Wariant | Czas | Złe piksele |
+| --- | ---: | ---: |
+| prostokąt z dwóch trójkątów, przesunięcie w środku | 2,61–2,67 ms | 1154 (kolumny 98, 295) |
+| jeden trójkąt z nożyczkami, przesunięcie w środku | 2,57–2,67 ms | 0 |
+| jeden trójkąt, tylko X (788×352) | 1,63 ms | 0 |
+| skalowanie 2D (dla porównania, SCLTEST) | 13,3–13,65 ms | 0 |
+
+Układ wypełnia ok. 171 Mpix/s.
+
+**Wyniki** (Tecra, 16 bpp, HAL z `scale3d`):
+- W2DTEST (wzorzec Tibii z kontrolą obrazu): klatka 61,3 → 49,5 ms, 0 różnic w grze,
+  skalowaniu i oknie, także w 356 klatkach pod GDISTRES.
+- DDTEST: 19 rozmiarów skalowania (powiększanie, zmniejszanie, rozmiar 1, z kluczem i bez)
+  zgodnych z HEL co do piksela. Przypadki bez klucza w obu osiach 0,7–1,8 ms → 0,19–0,37 ms.
+  Skalowanie tylko w jednej osi bez zysku (np. 175×111 → 175×220 323 → 336 µs), z kluczem bez
+  zmian (ścieżka 3D się nie włącza).
+- Tibia 7.6 w grze, okno zmaksymalizowane, ta sama pozycja postaci, 15 s:
+
+| `scale3d` | FPS średnio | min–maks |
+| --- | ---: | --- |
+| 0 | 30,76 | 30,24–30,91 |
+| 1 | 47,87 | 46,97–48,23 |
+
+**GDI przy teście.** Użytkownik zauważył, że okno GDISTRES odświeża się wolniej przy
+W2DTEST. GDISTRES z W2DTEST na 40 klatek, na przemian: przy `scale3d=0` 66,8 i 66,2
+operacji GDI na sekundę, przy `scale3d=1` 60,2 i 63,8 (pierwsze, dłuższe porównanie: 84 i 65).
+Przyczyna do sprawdzenia. Synchroniczne czekanie na trójkąt (ok. 2,7 ms na klatkę W2DTEST
+z ok. 660 ms) tego nie tłumaczy. `.drv` czeka na bezczynność całego układu bez limitu czasu
+(1000:4B9B), więc trwała zmiana stanu 0x2800 zawiesiłaby GDI. Tak się nie dzieje.
+
+**Wyciek kontekstów po zabitym procesie (poprawione).** Proces zabity albo zawieszony
+(TerminateProcess, np. przez GDISTRES po limicie czasu) nie woła ContextDestroy. Win98 sprząta
+po nim callbackiem DestroyDDLocal i wtedy oryginał niszczy jego konteksty sam. Nasz licznik
+`g_contexts` zostawał za duży aż do restartu Windows. Każdy następny D3D w oknie, także
+Tibia, szedł wtedy przez oryginał bez win2d i bez `scale3d` (W2DTEST 106 ms na klatkę zamiast
+50–56 ms). Teraz HAL zapamiętuje obiekt DirectDraw (`lpDDLcl`) każdego kontekstu i przy
+DestroyDDLocal tego obiektu zdejmuje jego niezniszczone konteksty z licznika. Gdy to były
+ostatnie, przy pustym pierścieniu list oryginał wraca na MMIO, jak po ContextDestroy.
+Sprawdzone: W2DTEST zabity po 20 s (7 utworzonych kontekstów, 6 zniszczonych), następne
+uruchomienie 50–52 ms na klatkę.

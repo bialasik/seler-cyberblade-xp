@@ -130,6 +130,10 @@ static const struct opt k_opt[] = {
       L"Write-combining for AGP texture memory (CPU MTRR1 to WC via TRIDMSR.VXD): loading "
       L"textures into AGP about 65 -> 540 MB/s. Helps only games that keep textures in AGP. "
       L"Experimental. Windows restart. (agpwc)" },
+    { F_HAL, "new", "scale3d", 1, 0, 0, L"3D engine stretch",
+      L"Stretched DirectDraw copies drawn by the 3D engine as one textured triangle instead "
+      L"of hundreds of 2D copies (Tibia 7.6). Same image in tests. Experimental, needs \"Own "
+      L"Blt\". Takes effect at the next game start. (scale3d)" },
     /* Wartość tekstowa w podkluczu tConfig klucza sterownika; czyta ją oryginalny .drv. */
     { F_REG, NULL, "PCIRetryOff", 1, 0, 0, L"PCI retry off",
       L"The card no longer makes the chipset retry CPU writes: writes to video memory 116 -> "
@@ -342,19 +346,19 @@ static LPCDLGTEMPLATE build_template(void)
     tstr(L"MS Sans Serif");
 
     titem(BS_GROUPBOX, 6, 4, 122, 180, 0xFFFF, 0x80, L"OpenGL (tridgl.dll)");
-    titem(BS_GROUPBOX, 132, 4, 114, 115, 0xFFFF, 0x80, L"DirectDraw / Direct3D");
+    titem(BS_GROUPBOX, 132, 4, 114, 125, 0xFFFF, 0x80, L"DirectDraw / Direct3D");
     for (i = 0; i < NOPT; i++) {
         int gl = k_opt[i].file == F_GL, row = gl ? ngl++ : nhal++;
         titem(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138,
-              (short)(16 + row * 10),       /* OpenGL 16 pól w ramce 180, DD/D3D 10 w ramce 115 */
+              (short)(16 + row * 10),       /* OpenGL 16 pól w ramce 180, DD/D3D 11 w ramce 125 */
               gl ? 112 : 104, 10, (WORD)(ID_OPT0 + i), 0x80, k_opt[i].label);   /* F_REG: z HAL */
     }
-    titem(BS_GROUPBOX, 132, 123, 114, 62, 0xFFFF, 0x80, L"Description");
-    titem(SS_LEFT, 138, 134, 104, 48, ID_HELP, 0x82, L"");
-    titem(SS_LEFT, 6, 190, 176, 32, 0xFFFF, 0x82,
+    titem(BS_GROUPBOX, 132, 131, 114, 60, 0xFFFF, 0x80, L"Description");
+    titem(SS_LEFT, 138, 141, 104, 48, ID_HELP, 0x82, L"");
+    titem(SS_LEFT, 6, 194, 176, 28, 0xFFFF, 0x82,
           L"Settings: C:\\TRIDTEST\\TRIDGL.INI, HAL.INI and the display driver key (PCI "
           L"retry). Defaults: as listed in docs/29 (new HAL on).");
-    titem(BS_PUSHBUTTON | WS_TABSTOP, 186, 190, 60, 14, ID_DEFAULTS, 0x80, L"&Defaults");
+    titem(BS_PUSHBUTTON | WS_TABSTOP, 186, 194, 60, 14, ID_DEFAULTS, 0x80, L"&Defaults");
     return (LPCDLGTEMPLATE)g_tpl;
 }
 

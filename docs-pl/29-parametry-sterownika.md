@@ -89,6 +89,7 @@ Ustawienia są wspólne dla wszystkich programów, bez wyjątków dla poszczegó
 | `[new] bus128` | 0 | Diagnoza (docs/33): po każdym `DriverInit` i przy `Flip` ustawia flagę 128-bit w G+0x5E, 0x2126 bit 1 i resetuje jednostkę AGP (CR3A bit 2). Czytane przy każdym `DriverInit`, działa bez restartu Windows. Bez zysku w D3DBENCH (20.12.2026) | bez zmian |
 | `[new] agpwc` | 0 | Eksperyment (docs/33, D7): przy każdym `DriverInit` HAL ładuje `TRIDMSR.VXD` z `C:\WINDOWS\SYSTEM` i zmienia typ MTRR1 (F0000000–F1FFFFFF, sterta tekstur AGP DirectDraw) z UC na WC, tylko przy dokładnie takim układzie rejestru jak na Tecrze. Wyłączenie: `agpwc=0` i restart Windows (BIOS ustawia UC). Wczytywanie tekstur do AGP 65 → 543 MB/s, D3DBENCH `upload` 24,1 → 10,0 ms; FPS w stałej scenie bez zmian. Stan w `C:\TRIDHAL.LOG` (`agpwc N`). Sprawdzone na Tecrze 20.12.2026 (`agpwc 1`, `upload` 24,1 → 9,7 ms). Niesprawdzone: dłuższa praca i to, czy coś używa F0000000–F0BFFFFF | bez zmian w próbie |
 | `[new] e1` | 0 | D3D w oknie bez opróżniania potoku (eksperyment E1) | bez zmian w testach; niesprawdzone przełączanie na DOS |
+| `[new] scale3d` | 0 | Skalowanie Blt bez klucza jednym teksturowanym trójkątem silnika 3D zamiast kopii 2D ([11](11-tibia.md)); wymaga `blt=1`. Czytane przy `DriverInit` i przy pierwszym kontekście D3D, działa od następnego uruchomienia gry. Tibia 7.6 w grze 30,8 → 47,9 FPS (22.12.2026) | W2DTEST, DDTEST (19 rozmiarów) i Tibia zgodne co do piksela z HEL |
 
 ## 5. Domyślna konfiguracja w skrócie
 
@@ -107,8 +108,8 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
 
 - Pola wyboru: 15 opcji OpenGL z `TRIDGL.INI` [gl] (`guard`, `bgdefer`, `alphaclip=2`, `lodfix`,
   `dither`, `tex32`, `sqclip`, `alphazero`, `earlyclear`, `texstage`, `agptex`, `lazyfinish`, `flip`,
-  `sgis`, `log`) i 9 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
-  `status`, `queue`, `e1`, `agpwc`). Pole „Description” pokazuje opis zaznaczonej opcji.
+  `sgis`, `log`) i 10 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
+  `status`, `queue`, `e1`, `agpwc`, `scale3d`). Pole „Description” pokazuje opis zaznaczonej opcji.
 - Pole „PCI retry off” (20.12.2026) w grupie DirectDraw/Direct3D: wartość tekstowa
   `PCIRetryOff` = „1” w podkluczu `tConfig` klucza sterownika (`Display\NNNN`, w którym
   `DEFAULT\drv` = `trid9910.drv`; na Tecrze `0001`); puste pole usuwa wpis. Czyta ją oryginalny
