@@ -29,13 +29,35 @@ The full-screen OpenGL tests used triple buffering (`flipbufs=3`) and `lazyfinis
 | --- | --- | ---: |
 | [Quake III Arena Demo](docs/09-opengl-performance-16bpp.md) | `demo001`, 640×480, 16 bpp, full screen | **61.6 fps** |
 | [Quake III Arena Demo](docs/09-opengl-performance-16bpp.md) | `demo001`, 1024×768, 16 bpp, full screen | **29.7 fps** |
-| [Serious Sam: The First Encounter Demo](docs/09-opengl-performance-16bpp.md) | 80-second intro and demo, 640×480, full screen | **49.6 fps** |
+| [Serious Sam: The First Encounter Demo](docs/09-opengl-performance-16bpp.md) | 80-second intro and demo, 640×480, full screen | **50.3 fps** |
+| [Tibia 7.6](docs/11-tibia.md) (DirectDraw with a windowed Direct3D context) | in game on a local YurOTS server, maximised window, 1024×768 16 bpp desktop, **3D engine stretch** on (`scale3d=1`) | **47.9 FPS** |
+| [Tibia 7.6](docs/11-tibia.md) | same place, default settings (`scale3d=0`) | **30.8 FPS** |
 | [Quake II Demo 3.14](docs/07-opengl.md) | `q2demo1.dm2`, 640×480, windowed, two passes | **51.3 fps** |
 | [3DMark 2000 Pro](docs/06-new-hal-mode.md) | Build 340, 1024×768, 16-bit color and Z, triple buffering, `new` HAL | **1,668 points** |
 
 In the [DirectDraw test](docs/06-new-hal-mode.md) with 1 ms of CPU work per frame,
 the new HAL cut frame time in half, from **3.33 ms** with the original driver to **1.66 ms**.
 A single Blt call took **1.1–1.2 µs**, down from **8–9 µs**.
+
+## Recent changes
+
+- **v0.1.8**: Quake 3 in full screen is no longer too dark after a Direct3D program was killed
+  or crashed. The original HAL left a flag set that kept the hi-color gamma table off until
+  Windows restarted ([docs/09](docs/09-opengl-performance-16bpp.md)). The Serious Sam menu no
+  longer stalls for up to a second at a time and now runs at a steady 14.9 ms per frame.
+- **v0.1.7**: New **3D engine stretch** option (`scale3d`, off by default). DirectDraw stretches
+  without a color key are drawn as one textured triangle on the 3D engine: 2.6 ms instead of
+  13.3 ms for Tibia's 480×352 → 788×577 view, and Tibia 7.6 in game goes from 30.8 to 47.9 FPS.
+  The HAL also stops counting the Direct3D contexts of killed programs, which slowed every
+  later windowed Direct3D game until restart ([docs/11](docs/11-tibia.md)).
+- **v0.1.6**: DirectDraw copies and fills while a windowed Direct3D context exists go through
+  the HAL's own code and write queue (`win2d`), and the queue limit follows an estimate of the
+  chip's work (`qmax`). Tibia 7.6 in game: 15.8 → 30.9 FPS.
+- **v0.1.3–v0.1.5**: DirectDraw stretching by the chip at any aspect ratio, color-keyed
+  stretches and raster operations, in 8, 16 and 32 bpp. Tibia 7.6 menu in a 708×502 window:
+  3.6 → 46.1 FPS.
+- **v0.1.2**: The second texture unit picks mipmap levels correctly (Quake 3 sky); speed
+  unchanged ([docs/38](docs/38-second-texture-unit.md)).
 
 ## Requirements
 
@@ -90,7 +112,8 @@ ICD entry.
 
 Open **Display Properties → Settings → Advanced → 3D Driver**. The tables show the
 checkbox states and values selected by **Defaults**. Click **Apply** to save changes.
-Restart the game for OpenGL changes. Restart Windows for DirectDraw, Direct3D or PCI changes.
+Restart the game for OpenGL changes and for **3D engine stretch**. Restart Windows for other
+DirectDraw, Direct3D or PCI changes.
 
 ### OpenGL
 
@@ -130,9 +153,22 @@ the driver falls back to `mode=orig`. **PCI retry off** uses the Trident registr
 | Own Flip | On (`flip=1`) | Uses Seler's buffer switching for DirectDraw surfaces without an active Direct3D context. |
 | Own status calls | On (`status=1`) | Uses Seler's checks for completion of copy and flip operations. |
 | Blt write queue | On (`queue=1`) | Queues the next copy or fill while the GPU works on the previous one. |
+| 3D engine stretch | Off (`scale3d=0`) | Draws DirectDraw stretches without a color key as one textured triangle on the 3D engine instead of many 2D copies. Requires **Own Blt**. Takes effect at the next game start. Tibia 7.6 in game: 30.8 → 47.9 FPS. The image matches the 2D stretch pixel for pixel in all tests. |
 | Windowed D3D (E1) | Off (`e1=0`) | Experimental. Reduces pipeline flushes in windowed Direct3D. Switching to DOS is untested. |
 | AGP textures WC | Off (`agpwc=0`) | Experimental. Enables write combining for faster CPU uploads to AGP texture memory. Requires `TRIDMSR.VXD`, which the release ZIP does not include. |
 | PCI retry off | Off (`PCIRetryOff` absent) | Disables PCI retries to speed up CPU writes to video memory. Enabling it sets `PCIRetryOff` to `1` under the display driver's `tConfig` key. |
+
+### Other HAL.INI parameters
+
+These `[new]` entries in `C:\TRIDTEST\HAL.INI` have no checkbox. They take effect at the next
+game start. [docs/29](docs/29-driver-settings.md) lists every parameter, including diagnostic
+ones.
+
+| Parameter | Default | What it does |
+|---|---|---|
+| `win2d` | 1 | With one windowed Direct3D context in the program (Tibia 7.6 in game), DirectDraw copies and fills go through Seler's code and the write queue instead of the original driver. Requires **Blt write queue**. Main part of the Tibia 7.6 gain from 15.8 to 26.4 FPS. |
+| `qmax` | 6000 | Write queue limit in thousands of work units; 6000 is about 14 ms of GPU work, allowed range 500–12000. Higher values gained under 1% in Tibia and lengthen the longest wait for Lock and Windows drawing. |
+| `qold` | 0 | 1 selects the older queue cost model, for comparisons (limit capped at 6000). |
 
 ## Test bench (Tecra on the local network)
 
@@ -141,6 +177,12 @@ Agent: `cd tools/tecra/agent && make` → `build/tagent.exe`; test programs:
 `build/engtest.exe`, `build/fliptest.exe`, `build/glbench.exe` and others. Control from the
 Mac: `python3 -I tools/tecra/tecractl.py --help` (first `init --mac-ip …`, then
 `serve-agent`). Description: [docs/05-testing-on-the-tecra.md](docs/05-testing-on-the-tecra.md).
+
+Game scripts run a benchmark on the Tecra and fetch the results:
+`tools/tecra/q3/q3run.sh` (Quake 3 timedemo), `tools/tecra/ss/ssrun.sh` and `ssmenu.sh`
+(Serious Sam demos and menu), `tools/tecra/tibia/t76run.sh` (Tibia 7.6 with a local YurOTS
+server: start, log in, measure, stop), and scripts for Quake 2, Half-Life, Opposing Force,
+GLExcess and Return to Castle Wolfenstein in `tools/tecra/`.
 
 ## Analysing the original driver (local only)
 

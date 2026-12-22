@@ -631,10 +631,11 @@ static void d3d_repeat(DWORD cmd)
 /* Dopóki istnieje kontekst D3D oryginału, silnikiem rządzi oryginał, z listami komend.
  * Konteksty liczymy we własnych opakowaniach, nie ze zmiennej oryginału. */
 /* Konteksty z obiektem DirectDraw, z którego powstały. Proces zabity albo zawieszony
- * (TerminateProcess) nie woła ContextDestroy; Win98 sprząta po nim DestroyDDLocal i wtedy
- * oryginał sam niszczy jego konteksty. Bez tej tablicy licznik g_contexts zostawał za duży
- * do restartu Windows: bez win2d i scale3d, D3D w oknie w każdym następnym procesie przez
- * oryginał (W2DTEST pod GDISTRES 106 ms na klatkę zamiast 56 ms, docs/11). */
+ * (TerminateProcess) nie woła ContextDestroy; Win98 sprząta po nim DestroyDDLocal, a oryginał
+ * zwalnia w nim tylko tablicę uchwytów powierzchni (impl_destroy_ddlocal). Bez tej tablicy
+ * licznik g_contexts zostawał za duży do restartu Windows: bez win2d i scale3d, D3D w oknie
+ * w każdym następnym procesie przez oryginał (W2DTEST pod GDISTRES 106 ms na klatkę zamiast
+ * 56 ms, docs/11). */
 #define NCTX 16
 static struct { ULONG_PTR h; void *lcl; } g_ctx[NCTX];
 

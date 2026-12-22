@@ -393,8 +393,9 @@ happen.
 
 **Context leak after a killed process (fixed).** A process that is killed or hangs
 (TerminateProcess, e.g. by GDISTRES at its time limit) never calls ContextDestroy. Win98
-cleans up after it with the DestroyDDLocal callback, and the original then destroys its
-contexts itself. Our `g_contexts` counter stayed too high until Windows restarted. Every later
+cleans up after it with the DestroyDDLocal callback; there the original frees only the surface
+handle table and does not destroy the contexts (docs/09, "Quake 3 too dark").
+Our `g_contexts` counter stayed too high until Windows restarted. Every later
 windowed D3D program, Tibia included, then went through the original without win2d or
 `scale3d` (W2DTEST 106 ms per frame instead of 50–56 ms). Now the HAL records the DirectDraw
 object (`lpDDLcl`) of each context, and at DestroyDDLocal for that object it removes its

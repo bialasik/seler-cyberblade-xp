@@ -426,7 +426,8 @@ z ok. 660 ms) tego nie tłumaczy. `.drv` czeka na bezczynność całego układu 
 
 **Wyciek kontekstów po zabitym procesie (poprawione).** Proces zabity albo zawieszony
 (TerminateProcess, np. przez GDISTRES po limicie czasu) nie woła ContextDestroy. Win98 sprząta
-po nim callbackiem DestroyDDLocal i wtedy oryginał niszczy jego konteksty sam. Nasz licznik
+po nim callbackiem DestroyDDLocal; oryginał zwalnia w nim tylko tablicę uchwytów powierzchni,
+a kontekstów nie niszczy (docs/09, „Quake 3 za ciemny”). Nasz licznik
 `g_contexts` zostawał za duży aż do restartu Windows. Każdy następny D3D w oknie, także
 Tibia, szedł wtedy przez oryginał bez win2d i bez `scale3d` (W2DTEST 106 ms na klatkę zamiast
 50–56 ms). Teraz HAL zapamiętuje obiekt DirectDraw (`lpDDLcl`) każdego kontekstu i przy
