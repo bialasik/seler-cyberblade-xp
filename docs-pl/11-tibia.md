@@ -121,3 +121,88 @@ Lokalne próbki w `work/t76` (pre, wide3).
 | 600×450 | 40,55 | 52,07 |
 | 640×480 | 65,62 | 65,93 |
 | 1012×737 | 3,55 | 23,38 |
+
+## Tibia 7.6 w grze: kontekst D3D i kolejka (22.12.2026)
+
+**Uruchamianie.** `tools/tecra/tibia/t76run.sh` steruje programem `T76GO.EXE`
+(`tools/tecra/bench/t76go.c`) na Tecrze. Polecenie `start NAZWA` uruchamia serwer YurOTS,
+jeśli nie działa, i czeka na port 7171. Potem startuje klienta, wpisuje adres
+192.168.1.82 w pamięć procesu, loguje konto 111111/tibia, wybiera pierwszą postać
+i robi zrzuty menu i gry. Adres trafia do czterech wpisów listy serwerów
+logowania pod 0x5EFBC0, zamiast przez IP changer. Pozostałe polecenia:
+- `measure NAZWA [S]`: FPS z licznika klienta (double pod 0x5F6DE8) i liczniki HAL-a,
+  rozpisane przez `t76stats.py`;
+- `menu NAZWA [S]`: to samo w menu, bez logowania;
+- `stop`: zamyka klienta, w oknie Warning klika Exit;
+- `stopserver`: zamyka klienta i serwer.
+
+Przed zmianą pamięci program sprawdza bajty kodu klienta. Wyniki zapisuje
+w `work/results/t76/`.
+
+**Diagnoza.** W grze Tibia tworzy jeden kontekst D3D w oknie (światło, jedno
+`DrawPrimitives2` na klatkę), a przy kontekście każdy Blt szedł do oryginału. W oknie
+oryginał po każdym Blt zamyka listę i czeka na bezczynność układu. Na klatkę przypadało
+ok. 1400 sprite'ów 32×32 z kluczem, przed każdym SetColorKey. Do tego jedno skalowanie
+480×352 → 788×577, kopia 1020×717 na ekran z `IsClipped` (jeden prostokąt) i dwa Lock.
+
+**Zmiany w `hal/newhal.c`** (okno zmaksymalizowane 1020×717, pulpit 1024×768×16):
+
+| Krok | Gra (FPS) | Menu (FPS) |
+| --- | ---: | ---: |
+| HAL wyjściowy (commit 6baf89a) | 15,75 | 22,97 |
+| pole +0x284 = 1 tylko na czas Blt poza ekranem | 19,62 | |
+| win2d: Blt przez MMIO i kolejkę przy kontekście w oknie | 25,95 | |
+| Unlock bez czekania na nasze operacje | 26,30 | |
+| Blt przycinany i GetBltStatus naszym kodem | 26,41 | 30,23 |
+
+- **win2d** (`[new] win2d=1`, domyślnie, czytane przy pierwszym kontekście). Warunki:
+  dokładnie jeden kontekst D3D, w oknie i w tym procesie, grupa `queue` włączona, pierścień
+  list oryginału pusty. Wtedy Blt idzie przez MMIO i kolejkę w pamięci karty jak bez D3D.
+  Po każdej kopii i wypełnieniu dochodzą dwa powtórzenia 1×1, jak u oryginału przy D3D.
+  Każdy callback oryginału najpierw kończy nasze operacje i wyłącza kolejkę (`orig_handoff`).
+  Gdy pierścień oryginału nie jest pusty, Blt robi oryginał, który przy tym opróżnia listy.
+  Pewne z kodu i testu, kolejność 2D → 3D sprawdza W2DTEST.
+- **SetColorKey i Unlock** zwykłych powierzchni idą do oryginału bez czekania. Według kodu
+  oryginał dotyka wtedy tylko metadanych, a układu nie (pewne). Unlock spadł z 617 µs do 0,4 µs.
+- **Blt z `IsClipped`.** Oryginał nie czyta pól przycinania i rysuje `rDest`. My rysujemy
+  każdy prostokąt listy w granicach `rDest` osobno, bez skalowania. Kilka prostokątów
+  obsługujemy tylko z `DDBLT_WAIT` i gdy źródło nie jest celem. GetBltStatus przy win2d
+  odpowiada sam, gdy pierścień oryginału jest pusty: 1,9 µs zamiast 457 µs.
+
+**Odrzucone: powtórzenia 1×1 tylko przy oddaniu układu oryginałowi.** W2DTEST przeszedł bez
+różnic, ale Tecra zawiesiła się całkowicie przy starcie Tibii i wymagała twardego restartu.
+Prawdopodobna przyczyna: GDI rysuje przez `.drv` bez oddania układu przez HAL, a `.drv`
+czeka na wzorzec bezczynności 0x2800, który bez powtórzeń może nie nadejść (do sprawdzenia,
+wymaga zawieszeń). Powtórzenia zostają po każdej operacji.
+
+**Klatka po zmianach** (38 ms, zapis zdarzeń `TRIDEV_T_BLT`, `tecractl.py trace`):
+
+| Etap | Czas |
+| --- | ---: |
+| skalowanie 480×352 → 788×577, ok. 535 kopii 2D | 13,7 ms |
+| kopia na ekran 1020×717 | ok. 4,8 ms |
+| ok. 1400 sprite'ów, układ ok. 8,4 µs na kopię 32×32 (`ENGTEST` q) | ok. 11,8 ms |
+| `DrawPrimitives2` (światło) | 2,35 ms |
+
+Układ pracuje więc ok. 32,6 ms z 38 ms klatki. Kopia na ekran przestała czekać, ale czekanie
+przeszło na limit kolejki. `g_q_cost` zeruje się dopiero przy bezczynności, więc co ok. 10 ms
+pracy układu procesor czeka na pełne opróżnienie. Rejestru postępu kolejki nie znamy: przy
+bezczynności strona 0x2F00 ma niezerowe tylko 0x2F04, 0x2F08 i 0x2F40–0x2F50 (`MMIOSCAN`).
+Nawet pełne nakładanie pracy procesora i układu dałoby najwyżej ok. 30 FPS.
+
+**Następny krok: skalowanie silnikiem 3D (do zbadania).** Najdroższe w skalowaniu są wąskie
+kolumny: ok. 309 kopii po 2–3 piksele szerokości na 352 wiersze. Gniazda tekstur mają własny
+pitch (0x2D80–0x2D94, `docs/08`). Powierzchnia gry (pitch 960) może więc być teksturą
+512×512 bez kopiowania. Skalowanie byłoby wtedy jednym prostokątem z próbkowaniem
+najbliższym. Tibia dalej woła zwykły Blt DirectDraw, a silnik 3D działa tylko wewnątrz
+callbacku. Otwarte pytania:
+- czy oryginał przy kontekście w oknie wysyła cały swój stan przy następnym
+  `DrawPrimitives2`;
+- jak oddzielić pracę 2D i 3D (oryginał robi to powtórzeniami 1×1);
+- zgodność próbkowania z HEL.
+
+**Test.** `W2DTEST.EXE wynik [klatki]` odtwarza wzorzec Tibii: kontekst D3D na powierzchni
+480×352, sprite'y z kluczem, sceny D3D w środku serii, skalowanie i kopię do okna częściowo
+zasłoniętego małym oknem (4 prostokąty przycinania). Porównuje grę, skalowanie i okno
+z obrazem liczonym na CPU oraz sprawdza, że zasłona się nie zmieniła. Na końcowym HAL-u
+0 różnic w 6 klatkach.

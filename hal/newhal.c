@@ -74,6 +74,7 @@
 #define R_QCFG    0x2F08                    /* kolejka: konfiguracja (jak w .drv) */
 
 #define ENG_2D_IDLE  0x80000000u
+#define ENG_ALL_IDLE 0x80000001u            /* 0x2800: bit 31 silnik 2D, bit 0 3D i listy bezczynne */
 #define LIST_BUSY    0x00000100u
 #define ST_FLIP_DONE 0x00000004u
 #define ST_QUEUED    0x00000020u            /* 0x2120 bit 5: w kolejce czekają zapisy */
@@ -124,6 +125,8 @@ static volatile int g_pending;              /* nasze operacje 2D mogą jeszcze t
 static volatile DWORD g_busy[NBUSY];        /* fpVidMem powierzchni tych operacji */
 static volatile int g_nbusy, g_busy_all;    /* g_busy_all: zbiór przepełniony, każda zajęta */
 static volatile DWORD g_q_cost;             /* praca zlecona od ostatniej bezczynności (Q_MAX_COST) */
+static volatile int g_q_d3d;                /* kolejkę włączyliśmy przy kontekście D3D (win2d) */
+static int g_win2d = 1;                     /* [new] win2d=, czytane przy pierwszym kontekście D3D */
 static int g_crtc_mmio;                     /* CRTC przez lustro portów VGA w MMIO */
 static volatile int g_flip_pending;         /* nasz Flip mógł jeszcze nie wejść na ekran */
 static volatile DWORD g_flip_old;           /* fpVidMem schodzącego z ekranu (nowy tylny bufor) */
@@ -265,11 +268,11 @@ static int q_on(void)
  * .drv wycina z wolnej pamięci karty przy każdym ustawieniu trybu (przesuwa G+0x38 o 256 KB),
  * a gdy miejsca brak, zapala PCICmdListOff; 0x2F04 i 0x2F08 dostają wtedy wartości startowe,
  * więc ustawiamy je sami, jak .drv przy włączaniu. */
-static void q_enable(LPDDRAWI_DIRECTDRAW_GBL dd)
+static void q_enable(LPDDRAWI_DIRECTDRAW_GBL dd, int win2d)
 {
     DWORD area;
 
-    if (!(g_groups & NEW_QUEUE) || g_contexts || (g56() & F56_PCI_LIST_OFF) || !dd)
+    if (!(g_groups & NEW_QUEUE) || (g_contexts && !win2d) || (g56() & F56_PCI_LIST_OFF) || !dd)
         return;
     area = *(volatile DWORD *)(g_G - DGROUP_G + DGROUP_QAREA);
     if (!area || (area & 15) || area + Q_SIZE > FB_SIZE
@@ -281,6 +284,8 @@ static void q_enable(LPDDRAWI_DIRECTDRAW_GBL dd)
     wr(R_QCFG, 0x880000u | Q_SIZE / 32);
     wr(R_3DEN, rd(R_3DEN) | Q_EN);
     eng_leave();
+    if (g_contexts)
+        g_q_d3d = 1;
 }
 
 /* Opróżnia i wyłącza kolejkę przed oddaniem silnika oryginałowi z listami (D3D). */
@@ -294,10 +299,23 @@ static void q_disable(void)
     eng_leave();
 }
 
+/* Przed każdym callbackiem oryginału: nasze operacje skończone, a przy kontekście D3D
+ * kolejka wyłączona, bo oryginał pracuje wtedy listami (bez kolejki, docs/06; ICD robi to samo
+ * przed swoimi listami, docs/07). Przy kontekście kolejkę włącza tylko win2d (docs/11). */
+static void orig_handoff(void)
+{
+    if (g_pending)
+        new_quiesce();
+    if (g_q_d3d) {
+        q_disable();
+        g_q_d3d = 0;
+    }
+}
+
 void new_before_orig(void)
 {
-    if (g_G && g_pending)
-        new_quiesce();
+    if (g_G)
+        orig_handoff();
 }
 
 /* ---------- G2: ICD OpenGL (hal/tridicd.h) ---------- */
@@ -390,11 +408,14 @@ void new_yield_icd(void)
     g_icd->owner = TRIDICD_OWNER_HAL;
 }
 
+static volatile DWORD g_orig_calls;         /* wywołania oryginału przez call_orig (zdarzenie BLT) */
+
 static DWORD call_orig(CB1 orig, void *data)
 {
     if (!orig)                              /* prywatny bufor scale_keyed */
         return DDHAL_DRIVER_NOTHANDLED;
-    new_quiesce();
+    g_orig_calls++;
+    orig_handoff();
     return orig(data);
 }
 
@@ -421,11 +442,58 @@ static int flip_done(void)
 
 /* ---------- konteksty D3D: kto jest właścicielem silnika ---------- */
 
-/* Krótkie grupowanie kopii w obrębie jednego Blt tylko przy jednym
- * kontekście w bieżącym procesie. ContextCreate, Destroy i Blt trzymają
- * Win16Mutex. Po drugim kontekście rezygnujemy do końca sesji D3D. */
+/* Grupowanie blitów przy jednym kontekście D3D w oknie bieżącego procesu
+ * (pole +0x284 kontekstu oryginału, ustawiane tylko na czas jednego Blt):
+ * kopie części przy skalowaniu i każdy Blt między powierzchniami poza
+ * ekranem. ContextCreate, Destroy i Blt trzymają Win16Mutex. Po drugim
+ * kontekście rezygnujemy do końca sesji D3D. */
 static DWORD *g_window_flag;
 static DWORD g_window_pid;
+
+/* D3D w oknie, 2D przez MMIO (docs/11): przy jednym kontekście D3D w oknie bieżącego
+ * procesu nasz Blt może iść przez MMIO i kolejkę w pamięci karty, zamiast przez listy
+ * oryginału, które w oknie czekają po każdym blicie na bezczynność układu. Warunki stałe. */
+static int win2d_allowed(void)
+{
+    return g_win2d && g_contexts == 1 && g_window_flag && g_window_pid == GetCurrentProcessId()
+        && (g_groups & NEW_QUEUE) && !(g56() & F56_PCI_LIST_OFF);
+}
+
+/* Oryginał nie ma nic w listach: bieżący bufor pusty, nic zamkniętego do uruchomienia
+ * (bufor uruchamiania = bieżący, jak w icd_lists), transfer i oba silniki bezczynne. Od naszej
+ * pierwszej operacji do następnego callbacku oryginału tak zostaje, bo każdy callback oryginału
+ * najpierw kończy nasze operacje (orig_handoff), więc przy g_pending nie sprawdzamy ponownie. */
+static int orig_ring_empty(void)
+{
+    DWORD cur = *(volatile DWORD *)(g_orig + RVA_CURBUF);
+    DWORD kick = *(volatile DWORD *)(g_orig + RVA_KICKBUF);
+    DWORD wptr = *(volatile DWORD *)(g_orig + RVA_WRITEPTR);
+
+    return cur && cur == kick && wptr == *(volatile DWORD *)(cur + 4);
+}
+
+static int win2d_ready(void)
+{
+    if (g_pending)
+        return 1;
+    if (!orig_ring_empty())
+        return 0;
+    return !eng_wait(R_LIST, LIST_BUSY, 0, 100)
+        && !eng_wait(R_ENGINE, ENG_ALL_IDLE, ENG_ALL_IDLE, 100);
+}
+
+/* Przy kontekście D3D oryginał po każdej kopii i wypełnieniu powtarza komendę dwa razy
+ * w rozmiarze 1×1 (docs/06, prawdopodobnie obejście błędu potoku przy 3D). Robimy to samo;
+ * powtórzenia nie zmieniają wyniku także dla ROP (trzy razy XOR i pozostałe dają wynik
+ * jednego zastosowania). Próba z powtórzeniami tylko przy oddaniu układu oryginałowi
+ * zawiesiła system w Tibii 7.6 (docs/11). */
+static void d3d_repeat(DWORD cmd)
+{
+    wr(R_SIZE, 0x10001);
+    wr(R_CMD, cmd);
+    wr(R_SIZE, 0x10001);
+    wr(R_CMD, cmd);
+}
 
 /* Dopóki istnieje kontekst D3D oryginału, silnikiem rządzi oryginał, z listami komend.
  * Konteksty liczymy we własnych opakowaniach, nie ze zmiennej oryginału. */
@@ -434,7 +502,9 @@ static DWORD impl_context_create(void *data, CB1 orig)
     D3DHAL_CONTEXTCREATEDATA *d = data;
     DWORD r;
 
-    new_quiesce();
+    orig_handoff();
+    if (!g_contexts)
+        g_win2d = GetPrivateProfileIntA("new", "win2d", 1, MODE_FILE) != 0;
     if (g_flip_pending && !flip_done())
         eng_wait(R_STATUS, ST_FLIP_DONE, ST_FLIP_DONE, 50);
     if (!g_contexts) {
@@ -474,6 +544,7 @@ static DWORD impl_context_destroy(void *data, CB1 orig)
     D3DHAL_CONTEXTDESTROYDATA *d = data;
     DWORD r;
 
+    orig_handoff();                         /* oryginał opróżnia w nim swoje listy */
     g_window_flag = NULL;
     r = orig(data);
     if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK && g_contexts > 0
@@ -602,8 +673,17 @@ static DWORD blt_native(void *data, CB1 orig, DWORD *repeat)
     DWORD f = b->dwFlags, dst, src = 0, w, h, sw, sh, cost;
     int fill;
 
-    if (g_contexts || b->IsClipped)
+    int win2d = 0;
+
+    if (b->IsClipped)
         return call_orig(orig, data);
+    if (g_contexts) {
+        /* Pierścień oryginału niepusty: ten Blt robi oryginał (w oknie opróżnia wtedy
+         * listy do końca), następne już nasz kod. */
+        if (!win2d_allowed() || !win2d_ready())
+            return call_orig(orig, data);
+        win2d = 1;
+    }
     if (g56() & (F56_BACKGROUND | F56_VGA_DOS)) {
         b->ddRVal = DD_OK;                  /* jak oryginał: bez dostępu do układu nic nie robi */
         return DDHAL_DRIVER_HANDLED;
@@ -635,7 +715,8 @@ static DWORD blt_native(void *data, CB1 orig, DWORD *repeat)
      * i przy okazji próba włączenia kolejki na następne operacje. */
     DWORD fmt = display_format(&b->lpDD->vmiData.ddpfDisplay);
     DWORD mask = 0xffffffffu >> (32 - (8u << fmt));
-    cost = w * h * (fill ? 1 : 3) * (fmt == 2 ? 2 : 1) + Q_OP_COST;
+    cost = w * h * (fill ? 1 : 3) * (fmt == 2 ? 2 : 1) + Q_OP_COST
+           + (win2d ? Q_OP_COST : 0);
     if (g_pending && g_q_cost + cost <= Q_MAX_COST && q_on()) {
         ;
     } else {
@@ -649,7 +730,7 @@ static DWORD blt_native(void *data, CB1 orig, DWORD *repeat)
             return call_orig(orig, data);
         }
         if (!q_on())
-            q_enable(b->lpDD);
+            q_enable(b->lpDD, win2d);
     }
     eng_enter();
     DWORD cmd = cmd_extra() | fmt << 8;
@@ -661,6 +742,8 @@ static DWORD blt_native(void *data, CB1 orig, DWORD *repeat)
         wr(R_BG, mask);
         wr(R_FLAGS, FL_FILL);
         wr(R_CMD, 0xF0000000u | cmd | 2u);
+        if (win2d)
+            d3d_repeat(0xF0000000u | cmd | 2u);
     } else {
         DWORD fl = FL_COPY;
         wr(R_SRC, src);
@@ -677,6 +760,8 @@ static DWORD blt_native(void *data, CB1 orig, DWORD *repeat)
         wr(R_FLAGS, fl);
         cmd |= ((b->bltFX.dwROP & 0xff0000u) << 8) | 1u;
         wr(R_CMD, cmd);
+        if (win2d)
+            d3d_repeat(cmd);
         if (repeat && q_on())
             *repeat = cmd;
     }
@@ -757,7 +842,10 @@ static DWORD impl_set_key(void *data, CB1 orig)
     BltKeyData *k = data;
     DWORD reg;
 
-    if (!g_contexts && (k->flags == DDCKEY_SRCBLT || k->flags == DDCKEY_DESTBLT)
+    /* SetColorKey oryginału dotyka stanu D3D tylko dla tekstur w pamięci karty (poza nimi
+     * zwraca DD_OK bez dostępu do układu), a surf_reg odrzuca tekstury: także przy kontekście
+     * D3D nie trzeba czekać na nasze operacje. */
+    if ((k->flags == DDCKEY_SRCBLT || k->flags == DDCKEY_DESTBLT)
         && surf_reg(k->dd, k->surf, &reg))
         return orig(data);
     return call_orig(orig, data);
@@ -822,6 +910,7 @@ typedef struct ScaleCopy {
     DDHAL_BLTDATA part;
     CB1 orig;
     DWORD *flag;
+    int offscreen;              /* także ostatnia kopia bez opróżniania (cel poza ekranem) */
     DWORD result;
     DWORD repeat;               /* komenda już ustawiona w kolejce, tylko w tym Blt */
     DWORD pixel_cost;
@@ -838,12 +927,16 @@ static int copy_rect(ScaleCopy *c, DDHAL_BLTDATA *b, int within, DWORD x, DWORD 
     /* W obrębie jednego Blt trzymamy Win16Mutex. Po pierwszej kopii
      * w kolejce adresy, format, ROP i klucz są gotowe. Zmiana źródła
      * lub pełna kolejka wymaga ponownego przejścia przez blt_native. */
+    if (g_contexts)
+        cost += Q_OP_COST;
     if (c->repeat && p->lpDDSrcSurface == surface && g_q_cost + cost <= Q_MAX_COST) {
         eng_enter();
         wr(R_DSTXY, (b->rDest.left + x) << 16 | (b->rDest.top + y));
         wr(R_SRCXY, (src->left + sx) << 16 | (src->top + sy));
         wr(R_SIZE, w << 16 | h);
         wr(R_CMD, c->repeat);
+        if (g_contexts)                      /* c->repeat jest tylko po kopii przez win2d */
+            d3d_repeat(c->repeat);
         eng_leave();
         g_q_cost += cost;
         return 1;
@@ -858,11 +951,12 @@ static int copy_rect(ScaleCopy *c, DDHAL_BLTDATA *b, int within, DWORD x, DWORD 
     p->rDest.top = b->rDest.top + y;
     p->rDest.right = p->rDest.left + w;
     p->rDest.bottom = p->rDest.top + h;
-    /* Ostatnia kopia kończy listę jak zwykły Blt w oknie. */
-    if (c->flag && !last)
+    /* Ostatnia kopia na ekran kończy listę jak zwykły Blt w oknie. */
+    int group = c->flag && (!last || c->offscreen);
+    if (group)
         *c->flag = 1;
     c->result = blt_native(p, c->orig, &c->repeat);
-    if (c->flag && !last)
+    if (group)
         *c->flag = 0;
     b->ddRVal = p->ddRVal;
     return c->result == DDHAL_DRIVER_HANDLED && p->ddRVal == DD_OK;
@@ -966,16 +1060,116 @@ static int scale_keyed(DDHAL_BLTDATA *b, ScaleAxis ax, ScaleAxis ay)
     return 1;
 }
 
+/* Blt bez udziału ekranu: cel i źródło (jeśli jest) to zwykłe powierzchnie
+ * w pamięci karty. Tylko takie Blt grupujemy przy kontekście w oknie. Blt na
+ * ekran nadal zamyka listę i czeka, więc GDI i okno widzą skończoną klatkę. */
+static int offscreen_blt(const DDHAL_BLTDATA *b)
+{
+    LPDDRAWI_DDRAWSURFACE_LCL s = b->lpDDSrcSurface;
+    const DWORD mem = DDSCAPS_SYSTEMMEMORY | DDSCAPS_NONLOCALVIDMEM;
+    return b->lpDDDestSurface && !flippable(b->lpDDDestSurface) && !special(b->lpDDDestSurface)
+        && !(b->lpDDDestSurface->ddsCaps.dwCaps & mem)
+        && (!(b->dwFlags & DDBLT_ROP) || !s || (!flippable(s) && !special(s)
+                                                && !(s->ddsCaps.dwCaps & mem)));
+}
+
+static DWORD blt_body(DDHAL_BLTDATA *b, CB1 orig);
+
+/* Diagnostyka (docs/11): przy zdarzeniach CALL także zdarzenie BLT dla dużych i przycinanych Blt. */
 static DWORD impl_blt(void *data, CB1 orig)
 {
     DDHAL_BLTDATA *b = data;
+    TRIDEV_RING *ring = measure_ring();
+    if (!ring || !ring->events)
+        return blt_body(b, orig);
+    DWORD w = (DWORD)(b->rDest.right - b->rDest.left), h = (DWORD)(b->rDest.bottom - b->rDest.top);
+    DWORD sw = (DWORD)(b->rSrc.right - b->rSrc.left), sh = (DWORD)(b->rSrc.bottom - b->rSrc.top);
+    DWORD a = (b->IsClipped ? 1u : 0u) | (can_scale(b) ? 2u : 0u) | (g_contexts ? 4u : 0u)
+              | (g_pending ? 8u : 0u) | (b->dwRectCnt & 0xffffu) << 16;
+    DWORD n0 = g_orig_calls;
+    DWORD r = blt_body(b, orig);
+    if (w * h >= 4096 || b->IsClipped)
+        measure_event(TRIDEV_T_BLT, a | ((g_orig_calls - n0) & 0xffu) << 8,
+                      w << 16 | (h & 0xffffu), sw << 16 | (sh & 0xffffu),
+                      b->lpDDDestSurface ? b->lpDDDestSurface->ddsCaps.dwCaps : 0);
+    return r;
+}
+
+/* Blt przycinany (Tibia 7.6: kopia klatki 1020×717 na ekran w oknie, jeden prostokąt;
+ * w oryginale czekała do końca, 5 ms na klatkę, docs/11). Oryginał pól przycinania nie czyta
+ * i rysuje rDest. Rysujemy każdy prostokąt listy w granicach rDest osobno, bez skalowania;
+ * przesunięcie źródła daje para rDest/rSrc. Kilka prostokątów tylko z DDBLT_WAIT (bez częściowo
+ * wykonanego Blt zwróconego jako WASSTILLDRAWING) i bez nakładania źródła na cel (kolejność). */
+static DWORD blt_clipped(DDHAL_BLTDATA *b, CB1 orig)
+{
+    DWORD w, h, sw, sh, i, n = b->dwRectCnt;
+    LONG ox = 0, oy = 0;
+
+    if (!n || n > 256 || !b->prDestRects || !b->lpDDDestSurface || !rect_ok(&b->rDest, &w, &h)
+        || (n > 1 && !(b->dwFlags & DDBLT_WAIT)))
+        return call_orig(orig, b);
+    if (!(b->dwFlags & DDBLT_COLORFILL)) {
+        if (!b->lpDDSrcSurface || !rect_ok(&b->rSrc, &sw, &sh) || sw != w || sh != h
+            || (n > 1 && b->lpDDSrcSurface->lpGbl == b->lpDDDestSurface->lpGbl))
+            return call_orig(orig, b);
+        ox = b->rSrc.left - b->rDest.left;
+        oy = b->rSrc.top - b->rDest.top;
+    }
+    DDHAL_BLTDATA p = *b;
+    p.IsClipped = FALSE;
+    p.dwRectCnt = 0;
+    p.prDestRects = NULL;
+    for (i = 0; i < n; i++) {
+        const RECT *c = &b->prDestRects[i];
+        RECTL d = { c->left > b->rDest.left ? c->left : b->rDest.left,
+                    c->top > b->rDest.top ? c->top : b->rDest.top,
+                    c->right < b->rDest.right ? c->right : b->rDest.right,
+                    c->bottom < b->rDest.bottom ? c->bottom : b->rDest.bottom };
+        if (d.left >= d.right || d.top >= d.bottom)
+            continue;
+        p.rDest = d;
+        p.rSrc = (RECTL){ d.left + ox, d.top + oy, d.right + ox, d.bottom + oy };
+        DWORD r = blt_native(&p, orig, NULL);
+        b->ddRVal = p.ddRVal;
+        if (r != DDHAL_DRIVER_HANDLED || p.ddRVal != DD_OK)
+            return r;
+    }
+    b->ddRVal = DD_OK;
+    return DDHAL_DRIVER_HANDLED;
+}
+
+static DWORD blt_body(DDHAL_BLTDATA *b, CB1 orig)
+{
+    void *data = b;
     ScaleCopy c;
-    if (!can_scale(b))
-        return blt_native(data, orig, NULL);
+    /* Kontekst D3D w oknie tego procesu: oryginał przy polu +0x284 = 0 po
+     * każdym Blt zamyka listę i czeka na bezczynność układu (docs/06). Tibia 7.6
+     * rysuje tak ok. 1400 sprite'ów na klatkę (docs/11). Z polem 1, jak przy
+     * pełnym ekranie, Blt tylko dopisuje polecenia, a poprzedni bufor uruchamia
+     * na początku następnego. Lock, GetDC i Blt na ekran nadal opróżniają listę. */
+    DWORD *flag = g_contexts && g_window_flag && g_window_pid == GetCurrentProcessId()
+                  && !*g_window_flag ? g_window_flag : NULL;
+    /* Z win2d Blt idzie do oryginału tylko wtedy, gdy ma on coś w listach (albo przypadek,
+     * którego nie obsługujemy): bez grupowania oryginał opróżni listy i następne Blt pójdą
+     * przez MMIO. */
+    int native = !g_contexts || win2d_allowed();
+    if (native && g_contexts)
+        flag = NULL;
+    if (b->IsClipped && native)
+        return blt_clipped(b, orig);
+    if (!can_scale(b)) {
+        DWORD r;
+        if (!flag || !offscreen_blt(b))
+            return blt_native(data, orig, NULL);
+        *flag = 1;
+        r = blt_native(data, orig, NULL);
+        *flag = 0;
+        return r;
+    }
     ScaleAxis ax = scale_axis(b->rSrc.right - b->rSrc.left, b->rDest.right - b->rDest.left, 0);
     ScaleAxis ay = scale_axis(b->rSrc.bottom - b->rSrc.top, b->rDest.bottom - b->rDest.top, 1);
-    c.flag = g_window_flag && g_window_pid == GetCurrentProcessId()
-             && !*g_window_flag ? g_window_flag : NULL;
+    c.flag = flag;
+    c.offscreen = flag && offscreen_blt(b);
     c.part = *b;
     c.orig = orig;
     c.result = DDHAL_DRIVER_NOTHANDLED;
@@ -999,7 +1193,7 @@ static DWORD impl_blt(void *data, CB1 orig)
         if (ops > 2048 && nx > 1 && ny > 1 && scale_keyed(b, ax, ay))
             return DDHAL_DRIVER_HANDLED;
         if (nx > 1 && ny > 1) {
-            DWORD budget = !g_contexts && (g_groups & NEW_QUEUE) && !(g56() & F56_PCI_LIST_OFF)
+            DWORD budget = native && (g_groups & NEW_QUEUE) && !(g56() & F56_PCI_LIST_OFF)
                          ? samples + samples / 2 : samples / 4;
             if (ops > budget)
                 return DDHAL_DRIVER_NOTHANDLED;
@@ -1121,13 +1315,14 @@ static DWORD impl_lock(void *data, CB1 orig)
 }
 
 /* Unlock oryginału obsługuje tylko powierzchnie FourCC kompensacji ruchu i zeruje bajt
- * G+0x88; układu nie dotyka, więc dla zwykłych powierzchni nie czekamy przed nim na naszą
- * operację (inaczej Unlock powierzchni B czekałby na blit do A). */
+ * G+0x88; układu nie dotyka, także przy kontekście D3D. Dla zwykłych powierzchni nie czekamy
+ * więc przed nim na naszą operację (inaczej Unlock powierzchni B czekałby na blit do A;
+ * w Tibii 7.6 Unlock po skalowaniu czekał 1,2 ms na jego koniec, docs/11). */
 static DWORD impl_unlock(void *data, CB1 orig)
 {
     DDHAL_UNLOCKDATA *u = data;
 
-    if (g_contexts || !u->lpDDSurface || special(u->lpDDSurface))
+    if (!u->lpDDSurface || special(u->lpDDSurface))
         return call_orig(orig, data);
     return orig(data);
 }
@@ -1144,11 +1339,16 @@ static DWORD impl_get_blt_status(void *data, CB1 orig)
 {
     GETBLTSTATUS *s = data;
 
-    if (g_contexts || !s->lpDDSurface)
+    /* Przy kontekście D3D (win2d) odpowiadamy sami, gdy oryginał nie ma nic w listach; jego
+     * GetBltStatus najpierw kończyłby nasze operacje (w Tibii 7.6 0,5 ms na klatkę, docs/11). */
+    if (!s->lpDDSurface
+        || (g_contexts && (!win2d_allowed() || (!g_pending && !orig_ring_empty()))))
         return call_orig(orig, data);
     s->ddRVal = DD_OK;
     if (s->dwFlags & DDGBS_ISBLTDONE) {
-        if (busy_with(vid(s->lpDDSurface)))
+        if (busy_with(vid(s->lpDDSurface))
+            || (g_contexts && !g_pending && ((rd(R_LIST) & LIST_BUSY)
+                                             || (rd(R_ENGINE) & ENG_ALL_IDLE) != ENG_ALL_IDLE)))
             s->ddRVal = DDERR_WASSTILLDRAWING;
     } else if (flippable(s->lpDDSurface) && !(rd(R_STATUS) & ST_FLIP_DONE)) {
         s->ddRVal = DDERR_WASSTILLDRAWING;  /* DDGBS_CANBLT przy oczekującym Flipie */
@@ -1550,7 +1750,7 @@ void new_pre_init(HMODULE original)
         w.enter(w.lock);
         locked = 1;
     }
-    new_quiesce();
+    orig_handoff();
     new_yield_icd();
     if (g_icd) {
         g_icd->list_free = 0;

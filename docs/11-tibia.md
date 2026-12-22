@@ -84,3 +84,91 @@ baselines. No login. Local samples in `work/t76` (pre, wide3).
 | 600×450 | 40.55 | 52.07 |
 | 640×480 | 65.62 | 65.93 |
 | 1012×737 | 3.55 | 23.38 |
+
+## Tibia 7.6 in game: D3D context and the queue (22 Dec 2026)
+
+**Launching.** `tools/tecra/tibia/t76run.sh` drives `T76GO.EXE` (`tools/tecra/bench/t76go.c`)
+on the Tecra. `start NAME` does the following:
+1. starts the YurOTS server if it is not running and waits for port 7171;
+2. starts the client and writes 192.168.1.82 into its memory (the four login server entries
+   at 0x5EFBC0) instead of using the IP changer;
+3. logs in with account 111111/tibia, picks the first character and takes menu and game
+   screenshots.
+
+Other commands:
+- `measure NAME [S]` reads FPS from the client's own counter (a double at 0x5F6DE8) plus
+  the HAL counters, broken down by `t76stats.py`;
+- `menu NAME [S]` does the same in the menu without logging in;
+- `stop` closes the client and clicks Exit in the Warning dialog;
+- `stopserver` closes the client and the server.
+
+The tool checks the client's code bytes before patching memory. Results go to
+`work/results/t76/`.
+
+**Diagnosis.** In game, Tibia creates one windowed D3D context (lighting, one
+`DrawPrimitives2` per frame), and with a context every Blt went to the original. In a window
+the original closes its list after each Blt and waits for the chip to go idle. A frame has
+about 1400 keyed 32×32 sprites, each preceded by SetColorKey. It also has one 480×352 →
+788×577 stretch, a 1020×717 copy to the screen with `IsClipped` (one rectangle) and two Locks.
+
+**Changes in `hal/newhal.c`** (maximized 1020×717 window, 1024×768×16 desktop):
+
+| Step | Game (FPS) | Menu (FPS) |
+| --- | ---: | ---: |
+| baseline HAL (commit 6baf89a) | 15.75 | 22.97 |
+| field +0x284 = 1 only during off-screen Blts | 19.62 | |
+| win2d: Blt through MMIO and the queue with a windowed context | 25.95 | |
+| Unlock without waiting for our operations | 26.30 | |
+| clipped Blt and GetBltStatus in our code | 26.41 | 30.23 |
+
+- **win2d** (`[new] win2d=1`, the default, read at the first context). Conditions: exactly
+  one D3D context, windowed and in the calling process, the `queue` group enabled and the
+  original's list ring empty. Then Blt goes through MMIO and the video-memory queue as it does
+  without D3D. Each copy and fill is followed by two 1×1 repeats, as the original does with
+  D3D. Every original callback first finishes our operations and disables the queue
+  (`orig_handoff`). If the original's ring is not empty, the original does that Blt and drains
+  its lists along the way. Certain from the code and tests; W2DTEST checks 2D → 3D ordering.
+- **SetColorKey and Unlock** on ordinary surfaces go to the original without waiting. The code
+  shows it only touches metadata there and never the chip (certain). Unlock fell from 617 µs to
+  0.4 µs.
+- **Blt with `IsClipped`.** The original ignores the clip fields and draws `rDest`. We draw each
+  list rectangle clipped to `rDest` separately, unscaled. Multiple rectangles are handled only
+  with `DDBLT_WAIT` and when the source is not the destination. Under win2d GetBltStatus
+  answers itself when the original's ring is empty: 1.9 µs instead of 457 µs.
+
+**Rejected: 1×1 repeats only when handing the chip to the original.** W2DTEST passed with no
+differences, but the Tecra froze completely while Tibia started and needed a hard reset.
+Probable cause: GDI draws through `.drv` without a HAL handoff, and `.drv` waits for an idle
+pattern in 0x2800 that may never come without the repeats (needs checking, which means more
+hangs). The repeats stay after every operation.
+
+**Frame after the changes** (38 ms; `TRIDEV_T_BLT` events, `tecractl.py trace`):
+
+| Stage | Time |
+| --- | ---: |
+| stretch 480×352 → 788×577, about 535 2D copies | 13.7 ms |
+| copy to the screen, 1020×717 | about 4.8 ms |
+| about 1400 sprites, about 8.4 µs of chip time per 32×32 copy (`ENGTEST` q) | about 11.8 ms |
+| `DrawPrimitives2` (lighting) | 2.35 ms |
+
+So the chip is busy about 32.6 ms of each 38 ms frame. The screen copy no longer waits, but the
+wait moved to the queue limit: `g_q_cost` resets only when the chip goes idle, so after about
+10 ms of chip work the CPU waits for a full drain. No queue progress register is known: at idle
+the 0x2F00 page has only 0x2F04, 0x2F08 and 0x2F40–0x2F50 non-zero (`MMIOSCAN`). Even perfect
+CPU/chip overlap would give at most about 30 FPS.
+
+**Next step: stretching with the 3D engine (to be investigated).** The narrow columns cost the
+most: about 309 copies 2–3 pixels wide by 352 rows. Texture slots have their own pitch
+(0x2D80–0x2D94, `docs/08`), so the game surface (pitch 960) can serve as a 512×512 texture
+without a copy. The stretch would then be one point-sampled quad. Tibia still calls a plain
+DirectDraw Blt; the 3D engine runs only inside the callback. Open questions:
+- whether the windowed original resends all of its state at the next `DrawPrimitives2`;
+- how to separate 2D and 3D work (the original uses the 1×1 repeats);
+- whether sampling matches HEL.
+
+**Test.** `W2DTEST.EXE result [frames]` reproduces Tibia's pattern:
+- a D3D context on a 480×352 surface, keyed sprites and D3D scenes in the middle of the series;
+- a stretch and a copy to a window partly covered by a small window (4 clip rectangles).
+
+It compares the game surface, the stretch and the window with a CPU reference and checks that
+the cover window is untouched. The final HAL showed 0 differences in 6 frames.

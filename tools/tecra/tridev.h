@@ -105,6 +105,12 @@ typedef struct TRIDEV_RING {
 #define TRIDEV_T_REGS       7u          /* rejestry stanu przy Lock i Flip (tylko przy zdarzeniach CALL):
                                            a = id | faza << 16 (0 wejście, 1 wyjście),
                                            b = [0x2120], c = [0x2370], d = [0x2800] */
+#define TRIDEV_T_BLT        8u          /* Blt trybu new (tylko przy zdarzeniach CALL), po wywołaniu,
+                                           dla celu >= 4096 pikseli albo z IsClipped:
+                                           a = IsClipped | skalowanie << 1 | kontekst D3D << 2
+                                           | nasze operacje w toku << 3 | wywołania oryginału << 8
+                                           | dwRectCnt << 16, b = cel szer. << 16 | wys.,
+                                           c = źródło szer. << 16 | wys., d = dwCaps celu */
 
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total
