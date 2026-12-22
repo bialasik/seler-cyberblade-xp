@@ -1227,3 +1227,103 @@ zostają dwa.
 | Serious Sam `ssrun.sh` 80 s | 48,7 fps | 49,6 fps, bez mrugania |
 
 Logi: `work/results/q3/tb2-*`, `tb3-*`, `work/results/ss/tb3`.
+
+## Menu Serious Sama: zaległość list w klatkach dorysowywanych (22.12.2026)
+
+Użytkownik: po wyjściu z dema klawiszem Esc menu było bardzo wolne, mysz prawie się nie
+ruszała; problem istniał od dawna. Pomiar: `tools/tecra/ss/ssmenu.sh` (gra od razu w menu,
+`Scripts\SSMenu.ini`: `sam_bAutoPlayDemos = 0`, 60 s, wpisy `TRIDGL.INI` na czas przebiegu
+z wiersza poleceń, liczba przestojów i rozkład klatek z logu ICD).
+
+**Objaw** (pewne): na 6072 klatki w 55 s 6026 trwało średnio 1,2 ms, a 44 od 0,1 do 1 s (razem
+39 s). 24 razy ICD zapisał „lista nie została pobrana w 1000 ms” (`xfer_wait`); po limicie
+lista przepadała. Przy `lazyfinish=0` albo `flip=0` przestojów brak, klatka równo ok. 15 ms.
+
+**Przyczyna** (pewne, z kodu i liczników): menu nie czyści koloru, więc każda klatka idzie
+przy `flip=1` jako dorysowywana: kopia celu na pokazywany bufor zamiast Flipu (na koniec
+„Flipów 0, kopii 6073”). W tej ścieżce przy `lazyfinish=1` ICD tylko uruchamiał listę, gdy
+układ akurat stał (`tgl_list_kick_idle`). Hamulca z kopii do okna (`present_list`: gdy od
+poprzedniej klatki nie uruchomiono nowej listy, czekamy na układ, `lf_throttle`) tu nie było.
+Menu kosztuje procesor ok. 1 ms, a układ ok. 15 ms na klatkę, więc procesor dopisywał do
+rosnącej listy dziesiątki klatek („przedłużeń listy” 144 264 przy 90 uruchomieniach list), aż
+do końca odcinka 3 MB. Układ miał wtedy ponad sekundę zaległej pracy: obraz i mysz z
+sekundowym opóźnieniem, `xfer_wait` przekraczał limit i klatki przepadały. W grze procesor jest
+wolniejszy niż układ, więc zaległość nie narasta.
+
+**Poprawka** (`gl/surf.c`): wspólny hamulec `present_throttle` / `present_kick` dla kopii do okna
+i klatek dorysowywanych przy Flipie. ICD wyprzedza układ najwyżej o klatkę.
+
+| Pomiar (pełny ekran 640×480, domyślne ustawienia) | Przed | Po |
+| --- | --- | --- |
+| Menu, `ssmenu.sh` 60 s | 44 klatki 0,1–1 s, 24 przekroczenia limitu | 0 przestojów, 14,9 ms na klatkę, najdłuższa 88 ms |
+| Intro i dema, `ssrun.sh` 80 s | 49,6 fps | 50,3 fps |
+
+Logi: `work/results/ss/menu1`, `menu-lf0`, `menu-fl0`, `menu-fix`, `demo-fix`.
+
+Quake 3 z poprawką bez zmian (`q3run.sh`, pełny ekran, `demo001`): 640×480 61,2 fps (ICD z
+v0.1.7: 61,6), 1024×768 29,7 fps (29,7).
+
+## Quake 3 za ciemny w pełnym ekranie: osierocony kontekst D3D (22.12.2026)
+
+Użytkownik: obraz Quake 3 w pełnym ekranie ciemny we wszystkich przebiegach, a dwa dni
+wcześniej (ten sam ICD, `PCIRetryOff` sprawdzony wcześniej) jasność była dobra. Z
+`+set r_ignorehwgamma 1` jasność dobra.
+
+**Jak Quake 3 ustawia jasność** (pewne, ze źródeł gry): w pełnym ekranie 16 bpp przy sprzętowej
+gammie i `r_overBrightBits 1` gra rysuje oświetlenie o połowę ciemniej (`identityLight` 0,5)
+i podwaja jasność rampą `SetDeviceGammaRamp` (wpis i → 2i). Napis „GAMMA: hardware w/ 0
+overbright bits” w konsoli powstaje, zanim gra policzy tę wartość, więc nie mówi nic o
+rzeczywistej. Zrzut ekranu gra przelicza tą samą rampą, dlatego zrzuty miały poprawną jasność.
+Jeśli układ nie stosuje rampy do obrazu, ekran jest dwa razy za ciemny.
+
+**Jak rampa dochodzi do obrazu** (pewne z kodu `.drv`, skutki zmierzone): eksport
+`GAMMARAMPCONTROL` zapisuje rampę do tablicy DAC (od początku powrotu pionowego, starsze bajty
+słów do 0x3C9). W trybach powyżej 8 bpp tablicę włącza SR99 bit 0. Z pomiaru: przy bicie 0 = 0
+obraz omija tablicę, a odczyt DAC daje młodsze 6 bitów zapisanych wartości (i & 63), czyli
+tablica pracuje jak 6-bitowa; przy bicie 0 = 1 odczyt daje pełne 8 bitów, a obraz idzie przez
+tablicę. `.drv` ustawia SR99 bit 0 przy każdej zmianie trybu, ale od razu go gasi, gdy w G jest
+zapalony bit 6 słowa +0x5A (albo bit 2 słowa +0x62).
+
+**Kto zapala G+0x5A bit 6** (pewne z kodu oryginalnego HAL-a): ContextCreate, gdy działa
+kolejka zapisów (G+0x5A bit 8) i listy komend (G+0x56 bit 18 = 0), a nie ma bitów 7 i 29. Ten
+sam warunek sprawdza ContextDestroy i rysowanie. Gasi go (razem z bitem 28, wyjątkiem dla gier
+LithTech) tylko ContextDestroy, gdy tablica kontekstów oryginału jest pusta. DestroyDDLocal
+oryginału, wołany przez Windows przy sprzątaniu po procesie, zwalnia tylko tablicę uchwytów
+powierzchni tego obiektu DirectDraw. Kontekstów nie niszczy i bitu nie gasi.
+
+**Przyczyna** (pewne, zmierzone): proces z kontekstem D3D zakończony bez ContextDestroy
+(Tibia zabita przy `t76run.sh stop`, przerwany W2DTEST) zostawiał G+0x5A bit 6 do restartu
+Windows. Liczniki HAL-a na Tecrze: 8 × ContextCreate, 7 × ContextDestroy. Na pulpicie bez
+żadnego programu D3D G+0x5A = 0x00850340. Quake 3 zmienia tryb na 640×480, `.drv` gasi SR99
+bit 0, a rampa gry (wpis 64 → 128, 128 → 255) trafia do DAC, ale obrazu nie zmienia. Dwa dni
+wcześniej Tibii z serwerem jeszcze nie uruchamialiśmy.
+
+**Poprawka** (`hal/newhal.c`, `impl_destroy_ddlocal`): gdy po DestroyDDLocal nie zostaje żaden
+żywy kontekst (nasz licznik spada do zera), HAL gasi G+0x5A bity 6 i 28, tak jak ContextDestroy
+oryginału przy pustej tablicy. Kontekstów oryginału nie niszczymy: ContextDestroy sięgałby do
+tablic powierzchni, które DirectDraw już zwolnił. Ich pamięć zostaje do restartu.
+
+| Sprawdzenie na Tecrze (`GAMMATST c`, próbki co 250 ms) | G+0x5A | SR99 | Obraz |
+| --- | --- | --- | --- |
+| przed poprawką, Quake 3 po zabitej Tibii | 0x00850340, w grze 0x08850140 | 00 | ciemny |
+| po poprawce, w trakcie W2DTEST | 0x08850140 | 01 | – |
+| po poprawce, W2DTEST zabity przez agenta | 0x00850300 | 01 | – |
+| po poprawce, Quake 3 | 0x00850300, w grze 0x08850100 | 01 (rampa 64 → 128) | jasny (użytkownik), 61,3 fps |
+
+**Narzędzie** `GAMMATST.EXE` (`tools/tecra/bench/gammatst.c`): bez argumentów odczyt rampy GDI,
+SR99, maski i tablicy DAC na pulpicie oraz próba rampy tożsamościowej. W trybie
+`GAMMATST plik c limit_s program [argumenty]` uruchamia program (np. Quake 3) i co 250 ms
+zapisuje każdą zmianę SR99, tablicy DAC i słów flag G (+0x56, +0x5A, +0x5E, +0x62, adres G z
+bloku `TridHalIcd`). Odczyt bierze Win16Mutex, więc działa też przy pełnym ekranie innego
+programu. Dwie pułapki, obie sprawdzone na Tecrze:
+- Odczyt tablicy DAC w czasie rysowania obrazu dawał przy włączonej tablicy białe kropki na
+  ciemnym ekranie wczytywania Quake 3 (dwa razy na dwa przebiegi). Na jasnym pulpicie ich nie
+  widać. Narzędzie czyta teraz tablicę od początku powrotu pionowego (0x3DA bit 3) i kropek nie
+  było.
+- Kolejne odczyty 0x3C6 przełączają port na ukryty rejestr trybu DAC (jedna próbka zwróciła 0x30
+  zamiast maski 0xFF). Zapis maski przez `.drv` w takiej chwili trafiłby w tryb kolorów. Tryb
+  `c` maski nie czyta, a pojedynczy odczyt na pulpicie zeruje licznik odczytem 0x3C8.
+
+Uwaga do pomiarów: `+set r_ignorehwgamma 1` w wierszu poleceń Quake 3 zostaje w `q3config.cfg`
+(zmienna zapamiętywana). Ustawienie gry wróciło do 0. Logi: `work/results/q3/gam-*.txt`,
+`GF-*.txt`.

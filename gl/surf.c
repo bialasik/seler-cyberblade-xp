@@ -882,6 +882,30 @@ void tgl_grid_dump(void)
 
 /* ------------------------------------------------------- wyświetlanie */
 
+/* lazyfinish: kopia poprzedniej klatki na ekran jeszcze nieuruchomiona (od niej nie było nowej
+ * listy), to czekamy na układ, żeby ICD był najwyżej klatkę przed nim. Wspólne dla kopii do
+ * okna (present_list) i klatek dorysowywanych przy Flipie (present_flip). Bez tego w klatkach
+ * dorysowywanych procesor dopisywał do jednej listy dziesiątki klatek, do końca odcinka: menu
+ * Serious Sama (ok. 1 ms procesora, 15 ms układu na klatkę) miało ponad sekundę zaległości,
+ * limity xfer_wait i utracone listy (docs/09). */
+static DWORD present_serial = ~0u;
+
+static void present_throttle(void)
+{
+    tgl_list_take();
+    if (tgl_cfg.lazyfinish && tgl_list.serial == present_serial && tgl_list.p != tgl_list.base) {
+        tgl_prof.lf_throttle++;
+        tgl_list_flush();
+    }
+}
+
+/* Koniec kopii na ekran przy lazyfinish: resztę uruchomi wątek (tgl_list_handoff). */
+static void present_kick(void)
+{
+    present_serial = tgl_list.serial;
+    tgl_list_kick_idle();
+}
+
 /*
  * Kopia na ekran w liście ICD (G5): prostokąty obcinania okna z obcinacza DirectDraw, każdy
  * kopiowany silnikiem 2D z bufora koloru do pamięci ekranu. SwapBuffers nie czeka wtedy
@@ -896,18 +920,11 @@ static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG 
     DWORD size = sizeof rd, fb, fbsize, poff, i, dst, src;
     RECT win;
 
-    static DWORD last_serial = ~0u;
-
     tgl_list_take();
     if (!tgl_cfg.lpresent || !tgl_list.ok || !v->hwok || v->kind != TGL_VRB_RGB565
         || g.ppf.dwRGBBitCount != 16 || !tgl_hw_fb(&fb, &fbsize))
         return 0;
-    /* lazyfinish: kopia poprzedniej klatki jeszcze nieuruchomiona (od niej nie było nowej
-     * listy), to czekamy na układ, żeby ICD był najwyżej klatkę przed nim. */
-    if (tgl_cfg.lazyfinish && tgl_list.serial == last_serial && tgl_list.p != tgl_list.base) {
-        tgl_prof.lf_throttle++;
-        tgl_list_flush();
-    }
+    present_throttle();
     pg = ((LPDDRAWI_DDRAWSURFACE_INT)g.primary)->lpLcl->lpGbl;
     poff = (DWORD)pg->fpVidMem - fb;
     if (poff >= fbsize || (poff & 15) || pg->lPitch <= 0 || (pg->lPitch & 15) || pg->lPitch > 0x3FF0
@@ -949,12 +966,10 @@ static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG 
             return 1;
         }
     }
-    if (tgl_cfg.lazyfinish) {
-        last_serial = tgl_list.serial;
-        tgl_list_kick_idle();               /* resztę uruchomi wątek (tgl_list_handoff) */
-    } else {
+    if (tgl_cfg.lazyfinish)
+        present_kick();
+    else
         tgl_list_flush();
-    }
     return 1;
 }
 
@@ -1156,6 +1171,7 @@ static int present_flip(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, HWND hwnd, POI
         /* Klatka dorysowywana: kopia celu na bufor pokazywany, cel bez zmian. */
         DWORD d = fl.disp < 0 ? fl.p_off : fl.off[fl.disp];
         hwtri_bg_flush(1);
+        present_throttle();
         if (tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok
             || !tgl_list_copy2d(TGL_SURF2D(d, v->pitch), 0, 0, TGL_SURF2D(v->hwoff, v->pitch), 0, 0,
                                 (int)w, (int)h))
@@ -1163,7 +1179,7 @@ static int present_flip(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, HWND hwnd, POI
         fl_copies++;
         fl.copied = 1;
         if (tgl_cfg.lazyfinish)
-            tgl_list_kick_idle();
+            present_kick();
         else
             tgl_list_flush();
         return 1;

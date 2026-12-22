@@ -340,8 +340,10 @@ Driver state is held in flag words, selected meanings (certain from code, names 
 | +0x56 bit 0 | Windows in background (full-screen DOS): do not touch chip |
 | +0x56 bit 2 | INT 10h and INT 2Fh hooks installed |
 | +0x56 bit 19 | 2D command list ready and in use |
+| +0x5A bit 6 | D3D context with the write queue (set by the HAL's ContextCreate, cleared by ContextDestroy when the context table is empty); while set, a `.drv` mode set clears SR99 bit 0 and the gamma ramp has no effect in hi-color (docs/09) |
 | +0x5A bit 9 | 256 KB area from 0x2F00–0x2F08 registers enabled |
 | +0x5A bit 27 | DirectDraw active (driver object exists) |
+| +0x5A bit 28 | LithTech game (HAL, by window class; cleared together with bit 6) |
 | +0x62 bit 4 | Windows 98 or later (version ≥ 4.10 from `GetVersionEx`) |
 | +0x62 bit 11 | DirectDraw has created driver object (counter in P) |
 | +0x62 bit 15 | system build number ≥ 0x403; Windows 98 qualifies. This bit controls whether wait functions check command list transfer |

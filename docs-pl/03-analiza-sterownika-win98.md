@@ -359,8 +359,10 @@ Stan sterownika trzymany w słowach flag, wybór (pewne z kodu, nazwy moje):
 | +0x56 bit 0 | Windows w tle (pełnoekranowy DOS): nie dotykać układu |
 | +0x56 bit 2 | przechwycenia INT 10h i INT 2Fh są założone |
 | +0x56 bit 19 | lista komend 2D gotowa i używana |
+| +0x5A bit 6 | kontekst D3D przy kolejce zapisów (zapala ContextCreate HAL-a, gasi ContextDestroy przy pustej tablicy kontekstów); przy nim zmiana trybu w `.drv` gasi SR99 bit 0 i rampa gammy nie działa w hi-color (docs/09) |
 | +0x5A bit 9 | obszar 256 KB z rejestrów 0x2F00–0x2F08 włączony |
 | +0x5A bit 27 | działa DirectDraw (obiekt sterownika istnieje) |
+| +0x5A bit 28 | gra LithTech (HAL po nazwie klasy okna, gasi razem z bitem 6) |
 | +0x62 bit 4 | Windows 98 lub nowszy (wersja ≥ 4.10 z `GetVersionEx`) |
 | +0x62 bit 11 | DirectDraw ma utworzony obiekt sterownika (licznik w P) |
 | +0x62 bit 15 | numer kompilacji systemu ≥ 0x403; Windows 98 to spełnia. Od tego bitu zależy, czy funkcje czekania sprawdzają transfer listy komend |

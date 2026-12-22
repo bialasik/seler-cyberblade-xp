@@ -672,3 +672,49 @@ Flip buffers: B (program), A, and C; target rotates through all. Next frame draw
 | Serious Sam `ssrun.sh` 80 s | 48.7 fps | 49.6 fps, no flicker |
 
 Logs: `work/results/q3/tb2-*`, `tb3-*`, `work/results/ss/tb3`.
+
+## Serious Sam menu: list backlog in incremental frames (22 Dec 2026)
+
+User report: after leaving the demo with Esc, the menu was extremely slow and the mouse barely moved; the problem had existed for a long time. Measurement: `tools/tecra/ss/ssmenu.sh` (game starts in the menu, `Scripts\SSMenu.ini`: `sam_bAutoPlayDemos = 0`, 60 s, `TRIDGL.INI` entries for the run from the command line, stall count and frame-time distribution from the ICD log).
+
+**Symptom** (certain): of 6072 frames in 55 s, 6026 averaged 1.2 ms and 44 took 0.1–1 s (39 s in total). The ICD logged "list not fetched in 1000 ms" (`xfer_wait`) 24 times; after the timeout the list was dropped. With `lazyfinish=0` or `flip=0` there were no stalls and frames were a steady ~15 ms.
+
+**Cause** (certain, from code and counters): the menu does not clear colour, so with `flip=1` every frame is an incremental frame: a copy of the target onto the displayed buffer instead of a Flip (at exit "Flips 0, copies 6073"). In this path with `lazyfinish=1` the ICD only started the list if the chip happened to be idle (`tgl_list_kick_idle`). The throttle used by the window copy (`present_list`: if no new list was started since the previous frame, wait for the chip, `lf_throttle`) was missing here. The menu costs the CPU about 1 ms and the chip about 15 ms per frame, so the CPU appended dozens of frames to the growing list ("list extensions" 144,264 with 90 list starts), up to the end of the 3 MB segment. The chip then had more than a second of queued work: picture and mouse lagged by a second, `xfer_wait` hit its limit and frames were lost. In gameplay the CPU is slower than the chip, so no backlog builds up.
+
+**Fix** (`gl/surf.c`): a shared throttle, `present_throttle` / `present_kick`, for the window copy and for incremental frames with Flip. The ICD stays at most one frame ahead of the chip.
+
+| Measurement (fullscreen 640×480, default settings) | Before | After |
+| --- | --- | --- |
+| Menu, `ssmenu.sh` 60 s | 44 frames of 0.1–1 s, 24 timeouts | 0 stalls, 14.9 ms per frame, longest 88 ms |
+| Intro and demos, `ssrun.sh` 80 s | 49.6 fps | 50.3 fps |
+
+Logs: `work/results/ss/menu1`, `menu-lf0`, `menu-fl0`, `menu-fix`, `demo-fix`.
+
+Quake 3 is unchanged with the fix (`q3run.sh`, fullscreen, `demo001`): 640×480 61.2 fps (ICD from v0.1.7: 61.6), 1024×768 29.7 fps (29.7).
+
+## Quake 3 too dark in fullscreen: orphaned D3D context (22 Dec 2026)
+
+User report: the fullscreen Quake 3 picture was dark in every run, while two days earlier (same ICD, `PCIRetryOff` already ruled out) brightness was fine. With `+set r_ignorehwgamma 1` brightness was fine.
+
+**How Quake 3 sets brightness** (certain, from the game source): in fullscreen 16 bpp with hardware gamma and `r_overBrightBits 1` the game draws lighting at half intensity (`identityLight` 0.5) and doubles brightness with a `SetDeviceGammaRamp` ramp (entry i → 2i). The console line "GAMMA: hardware w/ 0 overbright bits" is printed before the game computes this value, so it says nothing about the real one. Screenshots are corrected with the same ramp, which is why they had the right brightness. If the chip does not apply the ramp to the picture, the screen is twice too dark.
+
+**How the ramp reaches the picture** (certain from the `.drv` code, effects measured): the `GAMMARAMPCONTROL` export writes the ramp into the DAC table (from the start of vertical retrace, high bytes of the words to 0x3C9). In modes above 8 bpp the table is enabled by SR99 bit 0. Measured: with bit 0 = 0 the picture bypasses the table and a DAC readback gives the low 6 bits of the written values (i & 63), so the table works as a 6-bit one; with bit 0 = 1 the readback gives all 8 bits and the picture goes through the table. The `.drv` sets SR99 bit 0 on every mode set, but clears it straight away when G word +0x5A bit 6 (or word +0x62 bit 2) is set.
+
+**Who sets G+0x5A bit 6** (certain from the original HAL code): ContextCreate, when the write queue is active (G+0x5A bit 8) and command lists are in use (G+0x56 bit 18 = 0), and bits 7 and 29 are clear. ContextDestroy and drawing check the same condition. Only ContextDestroy clears it (together with bit 28, the LithTech game exception), and only when the original's context table is empty. The original's DestroyDDLocal, which Windows calls when cleaning up after a process, frees only that DirectDraw object's surface handle table. It neither destroys contexts nor clears the bit.
+
+**Cause** (certain, measured): a process with a D3D context that ended without ContextDestroy (Tibia killed by `t76run.sh stop`, an interrupted W2DTEST) left G+0x5A bit 6 set until Windows restarted. HAL counters on the Tecra: 8 × ContextCreate, 7 × ContextDestroy. On the desktop with no D3D program running, G+0x5A = 0x00850340. Quake 3 switches to 640×480, the `.drv` clears SR99 bit 0, and the game's ramp (entry 64 → 128, 128 → 255) lands in the DAC but does not change the picture. Two days earlier we had not yet run Tibia with its server.
+
+**Fix** (`hal/newhal.c`, `impl_destroy_ddlocal`): when no live context remains after DestroyDDLocal (our counter drops to zero), the HAL clears G+0x5A bits 6 and 28, as the original's ContextDestroy does with an empty table. We do not destroy the original's contexts: ContextDestroy would reach into surface tables that DirectDraw has already freed. Their memory stays allocated until restart.
+
+| Check on the Tecra (`GAMMATST c`, samples every 250 ms) | G+0x5A | SR99 | Picture |
+| --- | --- | --- | --- |
+| before the fix, Quake 3 after a killed Tibia | 0x00850340, in game 0x08850140 | 00 | dark |
+| after the fix, while W2DTEST runs | 0x08850140 | 01 | – |
+| after the fix, W2DTEST killed by the agent | 0x00850300 | 01 | – |
+| after the fix, Quake 3 | 0x00850300, in game 0x08850100 | 01 (ramp 64 → 128) | bright (user), 61.3 fps |
+
+**Tool** `GAMMATST.EXE` (`tools/tecra/bench/gammatst.c`): with no arguments it reads the GDI ramp, SR99, the pixel mask and the DAC table on the desktop and tries an identity ramp. In `GAMMATST file c limit_s program [arguments]` mode it starts the program (e.g. Quake 3) and every 250 ms logs each change of SR99, the DAC table and the G flag words (+0x56, +0x5A, +0x5E, +0x62, G address from the `TridHalIcd` block). Reads take the Win16Mutex, so they also work while another program runs fullscreen. Two pitfalls, both checked on the Tecra:
+- Reading the DAC table while the picture is being scanned out produced white dots on the dark Quake 3 loading screen when the table was enabled (twice in two runs). They are not visible on the bright desktop. The tool now reads the table from the start of vertical retrace (0x3DA bit 3), and the dots were gone.
+- Consecutive reads of 0x3C6 switch the port to the hidden DAC mode register (one sample returned 0x30 instead of the 0xFF mask). A mask write by the `.drv` at that moment would hit the colour mode. Mode `c` does not read the mask, and the single desktop read resets the counter by reading 0x3C8.
+
+Note for measurements: `+set r_ignorehwgamma 1` on the Quake 3 command line is saved to `q3config.cfg` (archived cvar). The game setting is back to 0. Logs: `work/results/q3/gam-*.txt`, `GF-*.txt`.

@@ -43,11 +43,18 @@
 #define G_MMIO    0x4C                      /* liniowy adres MMIO */
 #define G_FLAGS56 0x56                      /* bit 0: Windows w tle, bit 10: pamięć VGA u DOS-a,
                                                bit 18: oryginał bez list komend */
+#define G_FLAGS5A 0x5A                      /* bit 6: kontekst D3D przy kolejce zapisów (niżej) */
 #define G_FLAGS5E 0x5E                      /* bity 2 i 4: bity 17 i 16 słowa komendy 2D */
 #define G_FLAGS62 0x62                      /* bity 2-3: inna ścieżka Flipa; bit 26: CRTC w MMIO */
 #define G_BUSY    0x88                      /* bajt „silnik zajęty” (flaga dla VDD) */
 
 #define F56_BACKGROUND 0x00000001u
+/* G+0x5A bity 6 i 28: oryginał zapala je w ContextCreate (bit 6 przy włączonej kolejce zapisów,
+ * bit 28 dla gier LithTech), a gasi oba tylko w ContextDestroy, gdy jego tablica kontekstów jest
+ * pusta. Przy bicie 6 .drv przy każdej zmianie trybu wyłącza tablicę DAC w hi-color (SR99 bit 0),
+ * więc rampa SetDeviceGammaRamp nie działa (docs/09). */
+#define F5A_D3D_CTX    0x00000040u
+#define F5A_LITHTECH   0x10000000u
 #define F56_VGA_DOS    0x00000400u
 #define F56_NOVSYNC    0x00004000u
 #define F56_NO_CMDLIST 0x00040000u
@@ -726,8 +733,16 @@ typedef struct TridDestroyDDLocal {
 } TridDestroyDDLocal;
 
 /* Sprzątanie po procesie: konteksty tego obiektu DirectDraw, których nikt nie zniszczył,
- * zdejmujemy z licznika (oryginał niszczy je w tym callbacku). Gdy to były ostatnie, oryginał
- * wraca na MMIO tylko przy pustym pierścieniu list, jak po ContextDestroy. */
+ * zdejmujemy z licznika. Oryginał w tym callbacku zwalnia tylko tablicę uchwytów powierzchni;
+ * kontekstów nie niszczy i nie gasi bitów 6 i 28 G+0x5A, co robi wyłącznie ContextDestroy.
+ * Gdy to były ostatnie konteksty:
+ *  - oryginał wraca na MMIO tylko przy pustym pierścieniu list, jak po ContextDestroy;
+ *  - gasimy G+0x5A bity 6 i 28, jak ContextDestroy oryginału przy pustej tablicy. Bez tego po
+ *    zabitym procesie z D3D (Tibia, przerwany test) bit 6 zostawał do restartu Windows, a Quake 3
+ *    w pełnym ekranie 16 bpp był o połowę za ciemny: przy r_overBrightBits 1 rysuje ciemniej
+ *    i rozjaśnia rampą gammy, której .drv przy tym bicie nie włącza (docs/09).
+ * Pamięć osieroconych kontekstów oryginału zostaje (ContextDestroy sięgałby do tablic
+ * powierzchni, które DirectDraw już zwolnił). */
 static DWORD impl_destroy_ddlocal(void *data, CB1 orig)
 {
     TridDestroyDDLocal *d = data;
@@ -750,6 +765,7 @@ static DWORD impl_destroy_ddlocal(void *data, CB1 orig)
             if (orig_ring_empty())
                 orig_mmio(1);
             icd_lists();
+            *(volatile DWORD *)(g_G + G_FLAGS5A) &= ~(F5A_D3D_CTX | F5A_LITHTECH);
         }
         if (g_icd)
             g_icd->d3d_contexts = g_contexts;
