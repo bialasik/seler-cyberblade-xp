@@ -1,5 +1,5 @@
 /*
- * glide2x.dll: bezpośredni dostęp do obrazu (LFB). Za RetroGPU (MIT, LICENSE.RetroGPU:
+ * Bezpośredni dostęp do obrazu (LFB). Za RetroGPU (MIT, LICENSE.RetroGPU:
  * glide/src/lfb/lfb.c), bez skalowania i innych głębi koloru.
  *
  * Zapis 565 od góry i odczyt od góry dostają adres wprost w pamięci karty. Reszta pisze do bufora
@@ -134,7 +134,7 @@ static FxBool lock(GrLock_t type, GrBuffer_t buffer, GrLfbWriteMode_t mode, GrOr
     lk.mode = mode;
     lk.origin = origin;
     lk.pipe = pipe && write && !aux;
-    lk.shadow = origin == GR_ORIGIN_LOWER_LEFT || (aux && g2_wbuf())
+    lk.shadow = g2.v1 || origin == GR_ORIGIN_LOWER_LEFT || (aux && g2_wbuf())
              || (write && (lk.pipe || mode != (aux ? GR_LFBWRITEMODE_ZA16 : GR_LFBWRITEMODE_565)));
     info->size = sizeof *info;
     info->writeMode = mode;
@@ -145,7 +145,7 @@ static FxBool lock(GrLock_t type, GrBuffer_t buffer, GrLfbWriteMode_t mode, GrOr
         return FXTRUE;
     }
     stride = write && is32(mode) ? STRIDE32 : STRIDE16;
-    need = stride * (DWORD)g2.h;
+    need = (g2.v1 ? STRIDE32 : stride) * (DWORD)g2.h;    /* w glide.dll adres nie może się zmienić */
     if (need > shadow_size) {
         if (shadow)
             VirtualFree(shadow, 0, MEM_RELEASE);
@@ -217,7 +217,7 @@ static void pixel(DWORD src, WORD depth, WORD *px, WORD *z)
     int sa = (int)(src >> 24), k;
     DWORD out = src, d;
 
-    if (s->chroma && !((src ^ g2_argb(s->chromaval)) & 0xFFFFFF))
+    if (g2_keyon(s) && g2_keyed(src, g2_argb(s->chromaval), g2_keymax()))
         return;
     if (!pass(s->atest, (DWORD)sa, s->aref))
         return;
@@ -270,42 +270,96 @@ static DWORD decode(DWORD v, WORD *depth)
     }
 }
 
+/* Potok, który niczego nie zmienia, to zwykły zapis. */
+static int plain(void)
+{
+    const struct g2_state *s = &g2.s;
+
+    return !g2_keyon(s) && s->atest == GR_CMP_ALWAYS && s->zmode == GR_DEPTHBUFFER_DISABLE && s->rgbmask
+        && s->bsrc == GR_BLEND_ONE && s->bdst == GR_BLEND_ZERO
+        && s->cx0 <= 0 && s->cy0 <= 0 && s->cx1 >= g2.w && s->cy1 >= g2.h;
+}
+
+/* n pikseli w formacie lk.mode do wiersza dy (od góry) od kolumny x0. pat: piksele równe wzorkowi zostają. */
+static void put_row(const struct g2_surf *s, int aux, int dy, int x0, const BYTE *row, const BYTE *pat, int n, int pipe)
+{
+    const struct g2_state *st = &g2.s;
+    int w32 = is32(lk.mode), x, lo = 0, hi = n;
+    int zfmt = lk.mode == GR_LFBWRITEMODE_565_DEPTH || lk.mode == GR_LFBWRITEMODE_555_DEPTH
+            || lk.mode == GR_LFBWRITEMODE_1555_DEPTH;
+    WORD *d = (WORD *)(s->mem + (DWORD)dy * s->pitch) + x0;
+    WORD *z = g2.has_aux ? (WORD *)(g2.z.mem + (DWORD)dy * g2.z.pitch) + x0 : NULL;
+
+    if (pipe) {                         /* okno obcinania działa tylko w potoku */
+        int cy = st->origin == GR_ORIGIN_LOWER_LEFT ? g2.h - 1 - dy : dy;
+
+        if (cy < st->cy0 || cy >= st->cy1)
+            return;
+        lo = st->cx0 > x0 ? st->cx0 - x0 : 0;
+        hi = st->cx1 - x0 < n ? st->cx1 - x0 : n;
+    }
+    for (x = lo; x < hi; x++) {
+        DWORD v = w32 ? ((const DWORD *)row)[x] : ((const WORD *)row)[x], c;
+        WORD dep;
+
+        if (pat && v == (w32 ? ((const DWORD *)pat)[x] : ((const WORD *)pat)[x]))
+            continue;
+        if (aux || lk.mode == GR_LFBWRITEMODE_ZA16) {
+            d[x] = aux ? g2_depth_code((WORD)v) : (WORD)v;
+            continue;
+        }
+        c = decode(v, &dep);
+        if (pipe) {
+            pixel(c, dep, &d[x], z ? &z[x] : NULL);
+            continue;
+        }
+        d[x] = g2_565(c);
+        if (z && zfmt)
+            z[x] = g2_depth_code(dep);
+    }
+}
+
 static void write_back(void)
 {
     const struct g2_surf *s = surf(lk.buffer);
-    int aux = is_aux(lk.buffer), w32 = is32(lk.mode), x, y;
+    int aux = is_aux(lk.buffer), w32 = is32(lk.mode), pipe = lk.pipe && !plain(), y;
     DWORD stride = w32 ? STRIDE32 : STRIDE16;
 
     for (y = 0; y < g2.h; y++) {
-        int dy = lk.origin == GR_ORIGIN_LOWER_LEFT ? g2.h - 1 - y : y;
         const BYTE *row = shadow + (DWORD)y * stride;
-        const void *pat = w32 ? (const void *)srow32(y) : (const void *)srow16(y);
-        WORD *d = (WORD *)(s->mem + (DWORD)dy * s->pitch);
-        WORD *z = g2.has_aux ? (WORD *)(g2.z.mem + (DWORD)dy * g2.z.pitch) : NULL;
+        const BYTE *pat = w32 ? (const BYTE *)srow32(y) : (const BYTE *)srow16(y);
 
-        if (!memcmp(row, pat, (DWORD)g2.w * (w32 ? 4 : 2)))
-            continue;
-        for (x = 0; x < g2.w; x++) {
-            DWORD v = w32 ? ((const DWORD *)row)[x] : ((const WORD *)row)[x], c;
-            WORD dep;
-
-            if (v == (w32 ? ((const DWORD *)pat)[x] : ((const WORD *)pat)[x]))
-                continue;
-            if (aux) {
-                d[x] = g2_depth_code((WORD)v);
-                continue;
-            }
-            c = decode(v, &dep);
-            if (lk.pipe) {
-                pixel(c, dep, &d[x], z ? &z[x] : NULL);
-                continue;
-            }
-            d[x] = g2_565(c);
-            if (z && (lk.mode == GR_LFBWRITEMODE_565_DEPTH || lk.mode == GR_LFBWRITEMODE_555_DEPTH
-                      || lk.mode == GR_LFBWRITEMODE_1555_DEPTH))
-                z[x] = g2_depth_code(dep);
-        }
+        if (memcmp(row, pat, (DWORD)g2.w * (w32 ? 4 : 2)))
+            put_row(s, aux, lk.origin == GR_ORIGIN_LOWER_LEFT ? g2.h - 1 - y : y, 0, row, pat, g2.w, pipe);
     }
+}
+
+FxBool g2_lfb_region(GrBuffer_t dst, FxU32 x, FxU32 y, GrLfbWriteMode_t fmt, GrOriginLocation_t origin, FxU32 w,
+                     FxU32 h, FxBool pipe, FxI32 stride, const void *data)
+{
+    const struct g2_surf *s = surf(dst);
+    int aux = is_aux(dst), r;
+
+    if (!g2.open || !s || x + w > (FxU32)g2.w || y + h > (FxU32)g2.h)
+        return FXFALSE;
+    if (g2_tracing)
+        g2_trace_lfb();
+    if (lk.active)
+        grLfbUnlock(GR_LFB_WRITE_ONLY, lk.buffer);
+    g2_sync();
+    g2.zclean = 0;
+    lk.mode = fmt;
+    pipe = pipe && !aux && !plain();
+    for (r = 0; r < (int)h; r++) {
+        const BYTE *row = (const BYTE *)data + r * stride;
+        int dy = origin == GR_ORIGIN_LOWER_LEFT ? g2.h - 1 - ((int)y + r) : (int)y + r;
+
+        if (fmt == GR_LFBWRITEMODE_565 && !pipe && !aux)
+            memcpy(s->mem + (DWORD)dy * s->pitch + x * 2, row, w * 2);
+        else
+            put_row(s, aux, dy, (int)x, row, NULL, (int)w, pipe);
+    }
+    return FXTRUE;
 }
 
 FX_ENTRY(FxBool) grLfbLock(GrLock_t type, GrBuffer_t buffer, GrLfbWriteMode_t mode, GrOriginLocation_t origin,
@@ -350,48 +404,15 @@ FX_ENTRY(FxBool) grLfbReadRegion(GrBuffer_t src, FxU32 sx, FxU32 sy, FxU32 w, Fx
     return FXTRUE;
 }
 
+/* Formaty źródła mają te same numery co tryby zapisu. */
 FX_ENTRY(FxBool) grLfbWriteRegion(GrBuffer_t dst, FxU32 dx, FxU32 dy, GrLfbSrcFmt_t fmt, FxU32 w, FxU32 h,
                                   FxI32 stride, void *data)
 {
-    const struct g2_surf *s = surf(dst);
-    FxU32 x, y;
-
-    if (!g2.open || !s || dx + w > (FxU32)g2.w || dy + h > (FxU32)g2.h)
+    if (fmt > GR_LFB_SRC_FMT_ZA16) {
+        g2_once(40, "lfb: grLfbWriteRegion: format %d nieobsługiwany", (int)fmt);
         return FXFALSE;
-    if (g2_tracing)
-        g2_trace_lfb();
-    g2_sync();
-    g2.zclean = 0;
-    for (y = 0; y < h; y++) {
-        const BYTE *row = (const BYTE *)data + (int)y * stride;
-        const WORD *p = (const WORD *)row;
-        FxU32 r = g2.s.origin == GR_ORIGIN_LOWER_LEFT ? (FxU32)g2.h - 1 - (dy + y) : dy + y;
-        WORD *d = (WORD *)(s->mem + r * s->pitch) + dx;
-
-        switch (fmt) {
-        case GR_LFB_SRC_FMT_565:
-            memcpy(d, p, w * 2);
-            break;
-        case GR_LFB_SRC_FMT_555:
-        case GR_LFB_SRC_FMT_1555:
-            for (x = 0; x < w; x++)
-                d[x] = c555(p[x]);
-            break;
-        case GR_LFB_SRC_FMT_888:
-        case GR_LFB_SRC_FMT_8888:
-            for (x = 0; x < w; x++)
-                d[x] = g2_565(order(((const DWORD *)row)[x]));
-            break;
-        case GR_LFB_SRC_FMT_ZA16:
-            for (x = 0; x < w; x++)
-                d[x] = is_aux(dst) ? g2_depth_code(p[x]) : p[x];
-            break;
-        default:
-            g2_once(40, "lfb: grLfbWriteRegion: format %d nieobsługiwany", (int)fmt);
-            return FXFALSE;
-        }
     }
-    return FXTRUE;
+    return g2_lfb_region(dst, dx, dy, fmt, g2.s.origin, w, h, FXFALSE, stride, data);
 }
 
 FX_ENTRY(void) grLfbWriteColorFormat(GrColorFormat_t f) { lfb_cfmt = f; }

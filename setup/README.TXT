@@ -2,7 +2,7 @@ Seler Driver for Trident CyberBlade XP @VERSION@
 ================================================
 
 A faster Windows 98 driver for the Trident CyberBlade XP in the Toshiba Tecra 8200:
-hardware OpenGL (the original driver has software OpenGL only), Glide 2.x for games
+hardware OpenGL (the original driver has software OpenGL only), Glide for games
 written for 3dfx Voodoo cards, and faster DirectDraw/Direct3D.
 Source code: https://github.com/bialasik/seler-cyberblade-xp
 
@@ -13,6 +13,8 @@ T820VID8.EXE  original Toshiba Trident display driver 6.50.6046 for the Tecra 82
 TRID9910.DLL  DirectDraw/Direct3D HAL proxy; loads the original HAL as TRI9910O.DLL
 TRIDGL.DLL    hardware OpenGL driver (ICD) built on Mesa 7.8.2
 GLIDE2X.DLL   Glide 2.x library; games see a Voodoo 3
+GLIDE3X.DLL   the same for games that use Glide 3.x
+GLIDE.DLL     the same for the oldest games (Glide 2.1)
 TRIDCFG.DLL   "3D Driver" and "Glide" pages in Display Properties > Settings > Advanced
 MANUAL\       registry files and HAL.INI for a manual installation
 SHA256.TXT    SHA-256 checksums of the program files
@@ -28,15 +30,15 @@ Installation
 
 SETUP.EXE keeps the original HAL as C:\WINDOWS\SYSTEM\TRI9910O.DLL, replaces TRID9910.DLL
 at the next start, copies TRIDGL.DLL and TRIDCFG.DLL, creates C:\TRIDTEST\HAL.INI
-(mode=new) and registers the OpenGL driver and the pages. GLIDE2X.DLL goes to
+(mode=new) and registers the OpenGL driver and the pages. The three Glide libraries go to
 C:\WINDOWS\SYSTEM and to its SELER folder. The KnownDLLs registry key makes Windows load
-it from SELER, so a glide2x.dll that comes with a game is not used.
+them from SELER, so a glide2x.dll that comes with a game is not used.
 
 Settings: the "3D Driver" and "Glide" pages, or C:\TRIDTEST\TRIDGL.INI ([gl] section),
 C:\TRIDTEST\HAL.INI and C:\TRIDTEST\GLIDE.INI.
 
 Removing: run SETUP.EXE /u and restart Windows. The original Toshiba driver comes back, and
-so does a glide2x.dll that was in C:\WINDOWS\SYSTEM before.
+so do Glide libraries that were in C:\WINDOWS\SYSTEM before.
 
 Glide games
 -----------
@@ -44,8 +46,8 @@ Games made only for 3dfx cards find a Voodoo 3 and need no setup. Games that can
 OpenGL or Direct3D see no 3dfx card, so they pick those. To give such a game Glide, start it
 once, then open the "Glide" page, select the game and choose "Show Glide".
 If a game stops finding a 3dfx card after another game was installed, that game probably
-replaced GLIDE2X.DLL. Press "Repair library" on the "Glide" page.
-DOS games and games that need Glide 3.x (glide3x.dll) do not work yet.
+replaced a Glide library in C:\WINDOWS\SYSTEM. Press "Repair library" on the "Glide" page.
+DOS games for 3dfx cards do not work yet.
 
 License
 -------
@@ -53,7 +55,7 @@ T820VID8.EXE remains copyright Trident Microsystems and Toshiba. The Seler Drive
 MIT license excludes this file.
 
 Seler Driver: MIT license (LICENSE.TXT). OpenGL core: Mesa 7.8.2, MIT license,
-(c) Brian Paul and others. Parts of GLIDE2X.DLL: RetroGPU, MIT license, (c) The Nulph
-(RETROGPU.TXT). Trident, CyberBlade, Toshiba, Tecra, 3dfx, Voodoo and Glide are trademarks
+(c) Brian Paul and others. Parts of the Glide libraries: RetroGPU, MIT license, (c) The
+Nulph (RETROGPU.TXT). Trident, CyberBlade, Toshiba, Tecra, 3dfx, Voodoo and Glide are trademarks
 of their owners; this project is not affiliated with them. No warranty: back up your system
 first.

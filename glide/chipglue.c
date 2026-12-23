@@ -1,5 +1,5 @@
 /*
- * glide2x.dll: to, czego gl/hw.c oczekuje od biblioteki, do której jest dołączony.
+ * To, czego gl/hw.c oczekuje od biblioteki, do której jest dołączony.
  *
  * gl/hw.c (dostęp do układu, listy, właściciel silnika) kompilujemy bez zmian. Bufor list ma jeden
  * właściciel na cały system (blok "TridGlListOwner"), wspólny z ICD OpenGL.
@@ -34,6 +34,9 @@ void g2_log_open(void)
         return;
     logf = CreateFileA(G2_LOG, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
                        FILE_ATTRIBUTE_NORMAL, NULL);
+    if (logf == INVALID_HANDLE_VALUE)   /* gra ma w pamięci obie biblioteki, 2.x i 3.x */
+        logf = CreateFileA(G2_LOG2, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
 }
 
 void g2_log_close(void)

@@ -153,7 +153,8 @@ def compare(ref, got, tol, frac, edge, diff, ignore=()):
 # inaczej niż Voodoo wypadają tylko piksele o środku najwyżej 1/16 piksela od krawędzi (0,08%).
 # Tak samo ocenia RetroGPU karty S3, Radeon i NV30.
 # Wzorzec liczy sam test i zapisuje go jako następny obraz (t_tmu.c).
-PAIRS = {"t30", "t33", "t34", "t35", "t36", "t37", "t38", "t39", "t40"}
+PAIRS = {"t30", "t33", "t34", "t35", "t36", "t37", "t38", "t39", "t40",
+         "t50", "t51", "t52", "t53", "t54", "t55", "t57", "t58", "t60", "t61", "t62", "t63", "t64"}
 OURS = {"t04": {"edge": True},
         # Voodoo 1 nie liczy mgły ze współrzędnej Z, sterownik Voodoo 3 tak (dolne dwa paski)
         # gamma początkowa: Voodoo 1 ma 1,7, sterownik Voodoo 3 1,3
@@ -178,6 +179,9 @@ def job(a):
 def main(a):
     import multiprocessing
     refs, out, man = a[:3]
+    if any(x.startswith("--v3") for x in a):  # komórki DELTA0: w 3.x nie ma grConstantColorValue4
+        OURS["t13"] = {"frames": {"t13_0.png": {"ignore": [[324, 9, 426, 121], [114, 126, 216, 238]]}}}
+    a = [x for x in a if not x.startswith("--")]
     m = json.load(open(man))
     got = unpack(os.path.join(out, "ct.img"))
     jobs = []

@@ -360,7 +360,7 @@ static int post_ok(const struct g2_plan *p, DWORD cop, DWORD carg)
     const struct g2_state *s = &g2.s;
 
     return cop == OP_MOD && carg == (C1(S_TEX) | C2(S_DIFF)) && !p->sk && !s->cc.invert && !(s->fogmode & 0xFF)
-        && s->atest == GR_CMP_ALWAYS && !s->chroma && s->rgbmask
+        && s->atest == GR_CMP_ALWAYS && !g2_keyon(s) && s->rgbmask
         && ((s->bsrc == GR_BLEND_ONE && s->bdst == GR_BLEND_ZERO)
             || ((s->bsrc == GR_BLEND_DST_COLOR || s->bsrc == GR_BLEND_ZERO)
                 && (s->bdst == GR_BLEND_SRC_COLOR || s->bdst == GR_BLEND_ZERO)));

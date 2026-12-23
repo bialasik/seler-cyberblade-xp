@@ -1,7 +1,8 @@
 /*
  * CONFORM.EXE: testy zgodności RetroGPU (MIT) uruchamiane w Windows 98 na bibliotece Glide.
  *
- *   CONFORM.EXE tNN... [--glide=PLIK] [--out=KATALOG]
+ *   CONFORM.EXE tNN... [--glide=PLIK] [--out=KATALOG] [--v3 | --v3clip | --v1]
+ *   --v3, --v3clip: przez glide3x.dll (ct3.c), --v1: przez glide.dll (ct1.c)
  *
  * Wynik: KATALOG\CT.LOG i wszystkie obrazy w jednym pliku KATALOG\CT.IMG (RGB565, pakowane; czyta
  * go imgcmp.py). Wszystkie testy w jednym procesie, okno Glide otwierane w każdym od nowa. Program
@@ -10,13 +11,14 @@
  */
 #include "hx.h"
 #include "ct.h"
+#include "imgpack.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 hx_args_t hx_args = { 60, -1, 0, 0, 0, 0, "C:\\TRIDTEST\\GLIDE\\GLIDE2X.DLL", "C:\\TRIDTEST\\GLIDE", 0 };
 glapi_t gl;
-static int failures;
+static int failures, v3, v1;            /* v3 1, 2: przez glide3x.dll (ct3.c); v1: przez glide.dll (ct1.c) */
 
 static void out(const char *s)
 {
@@ -70,46 +72,20 @@ void hx_done(int code)
     ExitProcess((UINT)code);
 }
 
-/* Obraz do CT.IMG: "IM", numer testu (8 bajtów), klatka, szerokość, wysokość, bajtów danych; dane
- * słowami: 0x8000 | n i jeden piksel (powtórzenie) albo n i n pikseli. */
 static HANDLE img = INVALID_HANDLE_VALUE;
 static int frame;
 
 int hx_save_ppm(const char *name, int w, int h, const uint8_t *rgb)
 {
     static WORD px[640 * 480], pk[640 * 480 * 2];
-    struct { WORD m; char test[8]; WORD frame, w, h; DWORD bytes; } __attribute__((packed)) hd;
-    int n = w * h, i, k = 0;
-    DWORD got;
+    int n = w * h, i;
 
+    (void)name;
     if (n > 640 * 480 || img == INVALID_HANDLE_VALUE)
         return -1;
     for (i = 0; i < n; i++, rgb += 3)
         px[i] = (WORD)((rgb[0] >> 3) << 11 | (rgb[1] >> 2) << 5 | rgb[2] >> 3);
-    for (i = 0; i < n;) {
-        int j = i + 1, at;
-
-        while (j < n && j - i < 0x7FFF && px[j] == px[i]) j++;
-        if (j - i > 2) {
-            pk[k++] = (WORD)(0x8000 | (j - i));
-            pk[k++] = px[i];
-            i = j;
-            continue;
-        }
-        at = k++;
-        while (i < n && k - at - 1 < 0x7FFF && !(i + 2 < n && px[i] == px[i + 1] && px[i] == px[i + 2]))
-            pk[k++] = px[i++];
-        pk[at] = (WORD)(k - at - 1);
-    }
-    ZeroMemory(&hd, sizeof hd);
-    hd.m = 0x4D49;
-    lstrcpynA(hd.test, ct_name, sizeof hd.test);
-    hd.frame = (WORD)frame;
-    hd.w = (WORD)w;
-    hd.h = (WORD)h;
-    hd.bytes = (DWORD)k * 2;
-    WriteFile(img, &hd, sizeof hd, &got, NULL);
-    WriteFile(img, pk, hd.bytes, &got, NULL);
+    img_write(img, ct_name, frame, w, h, px, pk);
     hx_log("HX-IMG %s_%d %dx%d", ct_name, frame++, w, h);
     return 0;
 }
@@ -147,9 +123,15 @@ void hx_init(int argc, char **argv, const char *prog)
         if (!strncmp(argv[i], "--glide=", 8)) hx_args.glide = argv[i] + 8;
         else if (!strncmp(argv[i], "--out=", 6)) hx_args.out = argv[i] + 6;
         else if (!strncmp(argv[i], "--frames=", 9)) hx_args.frames = atoi(argv[i] + 9);
+        else if (!strncmp(argv[i], "--mix=", 6)) hx_args.mix = atoi(argv[i] + 6);
         else if (!strcmp(argv[i], "--modes")) hx_args.hang = 1;      /* pole bez innego użycia */
         else if (!strcmp(argv[i], "--bench")) hx_args.bench = 1;
+        else if (!strcmp(argv[i], "--v3")) v3 = 1;
+        else if (!strcmp(argv[i], "--v3clip")) v3 = 2;
+        else if (!strcmp(argv[i], "--v1")) v1 = 1;
     }
+    if (v3 || v1)
+        hx_args.glide = v1 ? "C:\\TRIDTEST\\GLIDE\\GLIDE.DLL" : "C:\\TRIDTEST\\GLIDE\\GLIDE3X.DLL";
     {
         char p[MAX_PATH];
 
@@ -177,6 +159,9 @@ static LONG WINAPI fault(EXCEPTION_POINTERS *e)
 /* x01: awaria z otwartym oknem Glide */
 void ct_bad_selector(void) { *(volatile int *)16 = 1; }
 
+int ct3_load(HMODULE m, int clipped);
+int ct1_load(HMODULE m);
+
 le_module *glbind_load(const char *path, int *missing, char *err, size_t errlen)
 {
     HMODULE m = LoadLibraryA(path);
@@ -187,6 +172,10 @@ le_module *glbind_load(const char *path, int *missing, char *err, size_t errlen)
         _snprintf(err, errlen - 1, "LoadLibrary: %lu", GetLastError());
         return NULL;
     }
+    if (v3 || v1) {
+        *missing = v1 ? ct1_load(m) : ct3_load(m, v3);
+        return (le_module *)m;
+    }
 #define F(name, bytes) p = GetProcAddress(m, "_" #name "@" #bytes); *(FARPROC *)&gl.name = p; \
     if (!p) { hx_log("HX-MISSING " #name); ++*missing; }
 #include "glapi.inc"
@@ -195,11 +184,14 @@ le_module *glbind_load(const char *path, int *missing, char *err, size_t errlen)
 }
 
 extern const ct_test ct_tmu_tests[];             /* t_tmu.c */
+extern const ct_test ct_v3_tests[];              /* ct3.c */
+extern const ct_test ct_v1_tests[];              /* ct1.c */
 
 static const ct_test *find(const char *name)
 {
     static const ct_test *const suites[] = { ct_tests, ct_tex_tests, ct_alpha_tests, ct_fog_tests, ct_lfb_tests,
-                                             ct_combine_tests, ct_bench_tests, ct_tmu_tests };
+                                             ct_combine_tests, ct_bench_tests, ct_tmu_tests,
+                                             ct_v3_tests, ct_v1_tests };
     unsigned i;
     const ct_test *t;
 

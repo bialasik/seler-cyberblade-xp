@@ -12,13 +12,14 @@
  *    runs), TRIDGL.DLL and TRIDCFG.DLL are copied (or replaced at start when in use),
  *    C:\TRIDTEST\HAL.INI gets mode=new when it has no mode, and the ICD and the "3D Driver"
  *    tab are registered.
- * 3. GLIDE2X.DLL goes to SYSTEM\SELER, and KnownDLLs makes Windows load it from there: before
- *    any copy in the game folder and out of reach of game installers. A second copy in the
- *    system folder is for programs that look for the file there; a library of another origin
- *    is kept as SELER\GLIDE2X.OLD and comes back when Seler Driver is removed.
+ * 3. GLIDE2X.DLL, GLIDE3X.DLL and GLIDE.DLL go to SYSTEM\SELER, and KnownDLLs makes Windows
+ *    load them from there: before any copy in the game folder and out of reach of game
+ *    installers. A second copy in the system folder is for programs that look for the file
+ *    there; a library of another origin is kept as SELER\NAME.OLD and comes back when Seler
+ *    Driver is removed.
  *
  * SETUP.EXE /u: restores the original HAL at the next start, removes the registry entries and
- * deletes TRIDGL.DLL, TRIDCFG.DLL and GLIDE2X.DLL (at the next start when in use).
+ * deletes TRIDGL.DLL, TRIDCFG.DLL and the Glide libraries (at the next start when in use).
  *
  * No C runtime (like the HAL and the tab): Win32 API only, memcpy/memset from hal/crt.c.
  */
@@ -123,7 +124,8 @@ static void remove_file(const char *name, const char *tempname)
  * new files away. */
 static void forget_removals(void)
 {
-    static const char *const name[] = { "SELERGL.OLD", "SELERCFG.OLD", "SELERG2X.OLD", "SELERG2Y.OLD" };
+    static const char *const name[] = { "SELERGL.OLD", "SELERCFG.OLD", "SELERG2X.OLD", "SELERG2Y.OLD",
+                                        "SELERG3X.OLD", "SELERG3Y.OLD", "SELERG1X.OLD", "SELERG1Y.OLD" };
     char p[MAX_PATH];
     unsigned i;
     for (i = 0; i < sizeof name / sizeof name[0]; i++) {
@@ -186,35 +188,64 @@ static void delete_value(HKEY root, const char *key, const char *name)
     }
 }
 
+/* File names for one Glide library; WININIT.EXE needs the temporary ones in 8.3 form. */
+struct glide_names {
+    const char *lib;                            /* KnownDLLs value, GLIDE2X */
+    char file[16], own[24], own_new[24], own_old[24], tmp[16], gone[16], own_gone[16];
+};
+
+static void glide_names(struct glide_names *n, int i)
+{
+    char c = "231"[i];                          /* order of k_glide_lib */
+    n->lib = k_glide_lib[i];
+    wsprintfA(n->file, "%s.DLL", n->lib);
+    wsprintfA(n->own, OWN_DIR "\\%s.DLL", n->lib);
+    wsprintfA(n->own_new, OWN_DIR "\\%s.NEW", n->lib);
+    wsprintfA(n->own_old, OWN_DIR "\\%s.OLD", n->lib);
+    wsprintfA(n->tmp, "SELERG%cX.DLL", c);
+    wsprintfA(n->gone, "SELERG%cX.OLD", c);     /* these two are in forget_removals too */
+    wsprintfA(n->own_gone, "SELERG%cY.OLD", c);
+}
+
 static int install_glide(void)
 {
     char plain[MAX_PATH], old[MAX_PATH];
+    struct glide_names n;
+    int i;
     path(old, g_sys, OWN_DIR);
     CreateDirectoryA(old, NULL);
-    path(old, g_sys, OWN_DIR "\\GLIDE2X.OLD");
-    path(plain, g_sys, "GLIDE2X.DLL");
-    if (file_has(plain, GLIDE_MARK) == 0 && !copy(plain, old))
-        return 0;
-    return install_file("GLIDE2X.DLL", OWN_DIR "\\GLIDE2X.DLL", OWN_DIR "\\GLIDE2X.NEW") &&
-           install_file("GLIDE2X.DLL", "GLIDE2X.DLL", "SELERG2X.DLL") &&
-           set_value(HKEY_LOCAL_MACHINE, KNOWN_KEY, "GLIDE2X", OWN_DIR "\\GLIDE2X.DLL");
+    for (i = 0; i < GLIDE_LIBS; i++) {
+        glide_names(&n, i);
+        path(old, g_sys, n.own_old);
+        path(plain, g_sys, n.file);
+        if ((file_has(plain, GLIDE_MARK) == 0 && !copy(plain, old)) ||
+            !install_file(n.file, n.own, n.own_new) || !install_file(n.file, n.file, n.tmp) ||
+            !set_value(HKEY_LOCAL_MACHINE, KNOWN_KEY, n.lib, n.own))
+            return 0;
+    }
+    return 1;
 }
 
 static void uninstall_glide(void)
 {
     char plain[MAX_PATH], old[MAX_PATH];
-    delete_value(HKEY_LOCAL_MACHINE, KNOWN_KEY, "GLIDE2X");
-    path(old, g_sys, OWN_DIR "\\GLIDE2X.OLD");
-    path(plain, g_sys, "GLIDE2X.DLL");
-    if (file_has(plain, GLIDE_MARK) == 1) {     /* otherwise a game has installed its own since */
-        if (!exists(old))
-            remove_file("GLIDE2X.DLL", "SELERG2X.OLD");
-        else if (!copy(old, plain) && at_restart(plain, old))
-            old[0] = 0;
+    struct glide_names n;
+    int i;
+    for (i = 0; i < GLIDE_LIBS; i++) {
+        glide_names(&n, i);
+        delete_value(HKEY_LOCAL_MACHINE, KNOWN_KEY, n.lib);
+        path(old, g_sys, n.own_old);
+        path(plain, g_sys, n.file);
+        if (file_has(plain, GLIDE_MARK) == 1) { /* otherwise a game has installed its own since */
+            if (!exists(old))
+                remove_file(n.file, n.gone);
+            else if (!copy(old, plain) && at_restart(plain, old))
+                old[0] = 0;
+        }
+        if (old[0])
+            DeleteFileA(old);
+        remove_file(n.own, n.own_gone);
     }
-    if (old[0])
-        DeleteFileA(old);
-    remove_file(OWN_DIR "\\GLIDE2X.DLL", "SELERG2Y.OLD");
     path(old, g_sys, OWN_DIR);
     RemoveDirectoryA(old);
 }
@@ -314,7 +345,7 @@ static int install(void)
         !install_file("TRIDCFG.DLL", "TRIDCFG.DLL", "SELERCFG.DLL"))
         return fail("Could not copy TRIDGL.DLL or TRIDCFG.DLL to the system folder.");
     if (!install_glide())
-        return fail("Could not install GLIDE2X.DLL.");
+        return fail("Could not install the Glide libraries.");
     CreateDirectoryA(TEST_DIR, NULL);
     {
         char mode[16];

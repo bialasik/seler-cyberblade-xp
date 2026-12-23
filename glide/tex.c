@@ -8,6 +8,7 @@
  *   P8                                       paleta układu
  *   RGB332, A8, AI44, YIQ422                 paleta układu wyliczona z formatu
  *   ARGB8332, AYIQ8422, AP88                 kopia rozwinięta do 8888 (osobne 2 MB, na żądanie)
+ *   każdy z kluczem koloru w TMU             tak samo (TEXCHROMA z Glide 3.x)
  * Wczytanie do miejsca, które układ może jeszcze czytać, idzie przez bufor pośredni i kopię 2D w liście
  * (g2_cb_copy), więc zachowuje kolejność z rysowaniem.
  */
@@ -23,6 +24,7 @@ static DWORD used[G2_TMUS][PAGES];              /* epoka ostatniej listy, która
 static DWORD wrote[G2_TMUS][PAGES];             /* numer ostatniego zapisu */
 static DWORD wserial;
 static BYTE *shadow[G2_TMUS];                   /* surowe bajty tekstur rozwijanych do 8888 */
+static int raw;                                 /* shadow dostaje wszystkie tekstury (klucz koloru w TMU) */
 static struct { DWORD waits, stages, stage_bytes, direct_bytes, expands, pals; } stat;
 
 /* Palety w kolejności układu (ABGR). serial: numer treści, 0 = nieustawiona. */
@@ -32,6 +34,7 @@ struct pal {
     DWORD c[256];
 };
 static struct pal vpal[G2_TMUS][PV_OWN], cpal[PV_N - PV_OWN];
+#define TABLES(t) vpal[g2.v3 ? 0 : (t)]         /* Glide 3.x ma jeden zestaw tablic */
 static DWORD pserial;
 static DWORD bank[2];                           /* serial palety w bankach układu */
 
@@ -277,6 +280,43 @@ static int narrow(GrLOD_t lod, GrAspectRatio_t aspect, GrTextureFormat_t fmt)
     return w * tex_bpp(fmt) < 4 && h > 1;
 }
 
+static BYTE *shadow_of(int t)
+{
+    if (!shadow[t])
+        shadow[t] = VirtualAlloc(NULL, G2_TMU_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    return shadow[t];
+}
+
+/* Klucz koloru w TMU: teksel z zakresu staje się zerem razem z alfą, jeszcze przed filtrem. Układ tego nie
+ * ma, więc taka tekstura idzie przez kopię 8888. Do niej trzeba surowych bajtów każdego formatu: wcześniej
+ * wgrane bierzemy z pamięci karty przy pierwszym włączeniu. */
+void g2_tex_key(GrChipID_t t, int on)
+{
+    int i;
+
+    if (!have(t) || !g2.open)
+        return;
+    if (on && !raw) {
+        g2_sync();
+        raw = 1;
+        for (i = 0; i < g2_cfg.tmus; i++)
+            if (shadow_of(i))
+                CopyMemory(shadow[i], g2.tm[i].mem, G2_TMU_BYTES);
+    }
+    tmu(t)->key = (BYTE)on;
+}
+
+void g2_tex_keyrange(GrChipID_t t, DWORD lo, DWORD hi)
+{
+    struct g2_tmu *m;
+
+    if (!have(t))
+        return;
+    m = tmu(t);
+    m->klo = lo;
+    m->khi = hi;
+}
+
 FX_ENTRY(void) grTexDownloadMipMapLevelPartial(GrChipID_t t, FxU32 addr, GrLOD_t lod, GrLOD_t large,
                                                GrAspectRatio_t aspect, GrTextureFormat_t fmt, FxU32 evenodd,
                                                void *data, int start, int end)
@@ -312,12 +352,8 @@ FX_ENTRY(void) grTexDownloadMipMapLevelPartial(GrChipID_t t, FxU32 addr, GrLOD_t
         src = wide;
         n = 2;
     }
-    if (expanded(fmt) || narrow(lod, aspect, fmt)) {
-        if (!shadow[t == GR_TMU1])
-            shadow[t == GR_TMU1] = VirtualAlloc(NULL, G2_TMU_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        if (shadow[t == GR_TMU1] && off + n <= G2_TMU_BYTES)
-            memcpy(shadow[t == GR_TMU1] + off, src, n);
-    }
+    if ((raw || expanded(fmt) || narrow(lod, aspect, fmt)) && shadow_of(t == GR_TMU1) && off + n <= G2_TMU_BYTES)
+        memcpy(shadow[t == GR_TMU1] + off, src, n);
     put(t == GR_TMU1, off, src, n);
 }
 
@@ -371,14 +407,18 @@ FX_ENTRY(void) grTexDownloadTablePartial(GrChipID_t t, GrTexTable_t type, void *
     struct pal *p;
     int i, ch = 0;
 
-    if (!have(t) || !data || type > GR_TEXTABLE_PALETTE)
+    if (!have(t) || !data || type > (g2.v3 ? G2_TABLE_6666 : GR_TEXTABLE_PALETTE))
         return;
-    if (type == GR_TEXTABLE_PALETTE) {
+    if (type >= GR_TEXTABLE_PALETTE) {
         const DWORD *s = data;
 
-        p = &vpal[t == GR_TMU1][PV_TABLE];
+        p = &TABLES(t == GR_TMU1)[PV_TABLE];
         for (i = start < 0 ? 0 : start; i <= end && i < 256; i++) {
-            DWORD c = 0xFF000000u | (s[i] & 0xFF00) | (s[i] >> 16 & 0xFF) | (s[i] & 0xFF) << 16;
+            DWORD v = s[i], c;
+
+            /* 6666: karta zostawia sześć starszych bitów każdej składowej, także alfy */
+            v = type == G2_TABLE_6666 ? (v & 0xFCFCFCFCu) | (v >> 6 & 0x03030303u) : v | 0xFF000000u;
+            c = (v & 0xFF00FF00u) | (v >> 16 & 0xFF) | (v & 0xFF) << 16;
 
             ch |= p->c[i] != c;
             p->c[i] = c;
@@ -386,7 +426,7 @@ FX_ENTRY(void) grTexDownloadTablePartial(GrChipID_t t, GrTexTable_t type, void *
     } else {
         const DWORD *k = (const DWORD *)((const GuNccTable *)data)->packed_data;
 
-        p = &vpal[t == GR_TMU1][type == GR_TEXTABLE_NCC1 ? PV_NCC1 : PV_NCC0];
+        p = &TABLES(t == GR_TMU1)[type == GR_TEXTABLE_NCC1 ? PV_NCC1 : PV_NCC0];
         for (i = 0; i < 256; i++) {
             int y = (int)(k[i >> 6] >> ((i >> 4 & 3) * 8) & 0xFF);
             DWORD I = k[4 + (i >> 2 & 3)], Q = k[8 + (i & 3)];
@@ -400,7 +440,7 @@ FX_ENTRY(void) grTexDownloadTablePartial(GrChipID_t t, GrTexTable_t type, void *
         p->serial = ++pserial;
         G2_DIRTY();
         if (g2_tracing)
-            g2_trace_pal(t == GR_TMU1, (int)(p - vpal[t == GR_TMU1]), p->c);
+            g2_trace_pal(t == GR_TMU1, (int)(p - TABLES(t == GR_TMU1)), p->c);
     }
 }
 
@@ -410,7 +450,7 @@ void g2_tex_trace_pals(void)
 
     for (t = 0; t < g2_cfg.tmus; t++)
         for (i = 0; i < PV_OWN; i++)
-            g2_trace_pal(t, i, vpal[t][i].c);
+            g2_trace_pal(t, i, TABLES(t)[i].c);
 }
 
 FX_ENTRY(void) grTexDownloadTable(GrChipID_t t, GrTexTable_t type, void *data)
@@ -422,9 +462,9 @@ static const struct pal *pal_of(const struct g2_tmu *m, int t)
 {
     switch (m->fmt) {
     case GR_TEXFMT_P_8: case GR_TEXFMT_AP_88:
-        return &vpal[t][PV_TABLE];
+        return &TABLES(t)[PV_TABLE];
     case GR_TEXFMT_YIQ_422: case GR_TEXFMT_AYIQ_8422:
-        return &vpal[t][m->ncc ? PV_NCC1 : PV_NCC0];
+        return &TABLES(t)[m->ncc ? PV_NCC1 : PV_NCC0];
     case GR_TEXFMT_RGB_332: case GR_TEXFMT_ARGB_8332:
         return &cpal[PV_332 - PV_OWN];
     case GR_TEXFMT_ALPHA_8:
@@ -440,27 +480,45 @@ static const struct pal *pal_of(const struct g2_tmu *m, int t)
 
 #define XN 64
 static struct {
-    BYTE live, t, lsmall, llarge, aspect, fmt, evenodd;
+    BYTE live, t, lsmall, llarge, aspect, fmt, evenodd, key;
     DWORD addr, ws, ps;                         /* zapis TMU i paleta, z których powstała */
+    DWORD klo, khi;
     DWORD off, end, epoch;
 } xc[XN];
 static DWORD xhead;
 static int xnext;
 
+static int up(DWORD v, int bits) { return (int)(v << (8 - bits) | v >> (2 * bits - 8)); }
+
+/* Teksel jako ARGB; paleta i rgba() mają kolejność ABGR. */
 static DWORD texel(const struct g2_tmu *m, const BYTE *s, const struct pal *p, int i)
 {
     DWORD v, c;
 
-    if (tex_bpp(m->fmt) == 1) {
-        v = s[i];
-        if (m->fmt == GR_TEXFMT_INTENSITY_8)
-            return 0xFF000000u | v * 0x10101u;
-        c = p->c[v];
-    } else {
-        v = ((const WORD *)s)[i];
-        c = (p->c[v & 0xFF] & 0xFFFFFF) | v >> 8 << 24;
+    v = tex_bpp(m->fmt) == 1 ? s[i] : ((const WORD *)s)[i];
+    switch (m->fmt) {
+    case GR_TEXFMT_INTENSITY_8:
+        c = 0xFF000000u | v * 0x10101u;
+        break;
+    case GR_TEXFMT_ALPHA_INTENSITY_88:
+        c = (v & 0xFF) * 0x10101u | v >> 8 << 24;
+        break;
+    case GR_TEXFMT_RGB_565:
+        c = rgba(up(v & 31, 5), up(v >> 5 & 63, 6), up(v >> 11, 5), 255);
+        break;
+    case GR_TEXFMT_ARGB_1555:
+        c = rgba(up(v & 31, 5), up(v >> 5 & 31, 5), up(v >> 10 & 31, 5), v >> 15 ? 255 : 0);
+        break;
+    case GR_TEXFMT_ARGB_4444:
+        c = rgba(up(v & 15, 4), up(v >> 4 & 15, 4), up(v >> 8 & 15, 4), up(v >> 12, 4));
+        break;
+    default:
+        c = p->c[v & 0xFF];
+        if (tex_bpp(m->fmt) == 2)
+            c = (c & 0xFFFFFF) | v >> 8 << 24;
+        c = (c & 0xFF00FF00u) | (c >> 16 & 0xFF) | (c & 0xFF) << 16;
     }
-    return (c & 0xFF00FF00u) | (c >> 16 & 0xFF) | (c & 0xFF) << 16;
+    return m->key && g2_keyed(c, m->klo, m->khi) ? 0 : c;
 }
 
 /* Numer wpisu z aktualną kopią tekstury m albo -1. */
@@ -478,7 +536,8 @@ static int expand(const struct g2_tmu *m, int t)
     for (i = 0; i < XN; i++)
         if (xc[i].live && xc[i].addr == m->addr && xc[i].t == t && xc[i].fmt == m->fmt && xc[i].llarge == m->llarge
             && xc[i].lsmall == m->lsmall && xc[i].aspect == m->aspect && xc[i].evenodd == m->evenodd
-            && xc[i].ws == ws && xc[i].ps == (p ? p->serial : 0))
+            && xc[i].ws == ws && xc[i].ps == (p ? p->serial : 0)
+            && xc[i].key == m->key && (!m->key || (xc[i].klo == m->klo && xc[i].khi == m->khi)))
             return i;
     for (l = m->llarge; l <= m->lsmall; l++) {
         tex_dims(l, m->aspect, &w, &h);
@@ -508,6 +567,9 @@ static int expand(const struct g2_tmu *m, int t)
     xc[x].addr = m->addr;
     xc[x].ws = ws;
     xc[x].ps = p ? p->serial : 0;
+    xc[x].key = m->key;
+    xc[x].klo = m->klo;
+    xc[x].khi = m->khi;
     xc[x].off = off;
     xc[x].end = off + need;
     xc[x].epoch = 0;
@@ -552,7 +614,7 @@ static int unit_info(struct unit *u, int t, int merge)
         return 1;
     }
     const_pals();
-    if (expanded(m->fmt) || narrow(m->llarge, m->aspect, m->fmt)) {
+    if (m->key || expanded(m->fmt) || narrow(m->llarge, m->aspect, m->fmt)) {
         u->x = expand(m, t);
         if (u->x < 0)
             return 0;
@@ -622,7 +684,9 @@ static DWORD filter(const struct g2_tmu *m, int merge, int nlev, DWORD *bias)
 
 static DWORD wrap(const struct g2_tmu *m)
 {
-    return (m->cs == GR_TEXTURECLAMP_CLAMP ? 3u : 1u) | (m->ct == GR_TEXTURECLAMP_CLAMP ? 3u : 1u) << 3;
+    static const BYTE code[3] = { [GR_TEXTURECLAMP_WRAP] = 1, [GR_TEXTURECLAMP_CLAMP] = 3, [G2_CLAMP_MIRROR] = 2 };
+
+    return code[m->cs > 2 ? 0 : m->cs] | (DWORD)code[m->ct > 2 ? 0 : m->ct] << 3;
 }
 
 /* Blok rejestrów tekstur w kolejności oryginału, jak build_tex_block w gl/hwtri.c. */

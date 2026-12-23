@@ -19,7 +19,7 @@ static void config(void)
     g2_cfg.log = GetPrivateProfileIntA("glide", "log", 0, G2_INI);
     g2_cfg.dither = GetPrivateProfileIntA("glide", "dither", 0, G2_INI);
     g2_cfg.vsync = GetPrivateProfileIntA("glide", "vsync", 1, G2_INI);
-    g2_cfg.gamma = GetPrivateProfileIntA("glide", "gamma", 130, G2_INI);
+    g2_cfg.gamma = GetPrivateProfileIntA("glide", "gamma", 0, G2_INI);     /* 0: jak w sterowniku 3dfx */
     g2_cfg.shot = GetPrivateProfileIntA("glide", "shot", 0, G2_INI);
     g2_cfg.trace = GetPrivateProfileIntA("glide", "trace", 0, G2_INI);
     g2_cfg.replay = GetPrivateProfileIntA("glide", "replay", 0, G2_INI);
@@ -43,6 +43,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD why, LPVOID res)
 {
     if (why == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
+#ifdef GLIDE3X
+        g2.v3 = 1;
+#endif
         config();
         if (!g2_visible(res != NULL)) {
             g2_log_close();
@@ -191,7 +194,7 @@ FX_ENTRY(void) grSstSelect(int which)
     g2_once(15, "grSstSelect(%d)", which);
 }
 
-static const struct { BYTE res; short w, h; } modes[] = {
+const struct g2_mode g2_modes[G2_MODES] = {
     { GR_RESOLUTION_320x200, 320, 200 }, { GR_RESOLUTION_320x240, 320, 240 }, { GR_RESOLUTION_400x256, 400, 256 },
     { GR_RESOLUTION_512x384, 512, 384 }, { GR_RESOLUTION_640x200, 640, 200 }, { GR_RESOLUTION_640x350, 640, 350 },
     { GR_RESOLUTION_640x400, 640, 400 }, { GR_RESOLUTION_640x480, 640, 480 }, { GR_RESOLUTION_800x600, 800, 600 },
@@ -211,10 +214,10 @@ FX_ENTRY(FxBool) grSstWinOpen(FxU32 hwnd, GrScreenResolution_t res, GrScreenRefr
         grGlideInit();
     if (g2.open)
         grSstWinClose();
-    for (i = 0; i < (int)(sizeof modes / sizeof modes[0]); i++)
-        if (modes[i].res == res) {
-            w = modes[i].w;
-            h = modes[i].h;
+    for (i = 0; i < G2_MODES; i++)
+        if (g2_modes[i].res == res) {
+            w = g2_modes[i].w;
+            h = g2_modes[i].h;
         }
     if (!w || !probe() || !g2_win_open((HWND)hwnd, w, h, ncol, naux))
         return FXFALSE;

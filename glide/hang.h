@@ -10,4 +10,5 @@ extern struct g2_hs {
     int hangs;                          /* zawieszenia od otwarcia okna albo od początku próby */
     int replaying, k;                   /* próba w toku i numer powtórzenia */
 } g2_hs;
+int g2_crtc(int idx, int a, int v);
 #endif

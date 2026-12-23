@@ -131,17 +131,20 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
   właściwości ekranu trzyma bibliotekę, więc przed podmianą trzeba je zamknąć.
 - Sprawdzone na Tecrze 19.12.2026: zakładka widoczna, napisy mieszczą się w polach.
 
-**Zakładka „Glide”** (`cfg/glidepg.c`, 23.12.2026) zapisuje `C:\TRIDTEST\GLIDE.INI`, które biblioteka
-czyta przy starcie gry. Zasady wyboru są w [43](43-plan-glide.md), sekcja 3.
+**Zakładka „Glide”** (`cfg/glidepg.c`, 23.12.2026) zapisuje `C:\TRIDTEST\GLIDE.INI`, które biblioteki
+`GLIDE2X.DLL`, `GLIDE3X.DLL` i `GLIDE.DLL` czytają przy starcie gry. Zasady wyboru są w
+[43](43-plan-glide.md), sekcja 3.
 
 - „Show a Voodoo 3 to”: `[glide] rules` 1 (gry bez OpenGL i Direct3D, domyślnie), 0 (wszystkie), 2 (żadna).
 - Lista „Games” pokazuje programy, które już szukały Glide (`[auto]`), i wybory użytkownika (`[games]`), z
   wynikiem i powodem. „Selected game”: Automatic, Show Glide, Hide Glide. „Add…” dodaje grę przed pierwszym
   startem, „Remove” usuwa oba wpisy, więc pliki gry zostaną sprawdzone od nowa.
 - Opcje: `vsync`, `bufs`, `dither`, `log` i początkowa gamma. „Defaults” nie rusza listy gier.
-- Napis przy przycisku „Defaults” mówi, czy biblioteka jest zainstalowana (wpis `KnownDLLs` i plik, na który
-  wskazuje). Gdy inny program podmienił `SYSTEM\GLIDE2X.DLL`, jest tam przycisk „Repair library”: wstawia naszą
-  bibliotekę z powrotem, a obcą odkłada jako `SYSTEM\SELER\GLIDE2X.OLD`.
+- Początkowa gamma: bez wpisu w `GLIDE.INI` liczą się zmienne środowiskowe sterownika 3dfx (`SST_GAMMA`,
+  `SST_RGAMMA`, `SST_GGAMMA`, `SST_BGAMMA`), a bez nich 1,3.
+- Napis przy przycisku „Defaults” mówi, czy biblioteki są zainstalowane (wpisy `KnownDLLs` i pliki, na które
+  wskazują). Gdy inny program podmienił którąś z nich w `SYSTEM`, jest tam przycisk „Repair library”: wstawia
+  naszą z powrotem, a obcą odkłada w `SYSTEM\SELER` z rozszerzeniem `.OLD`.
 - Okna obsługuje w próbach `cfg/tests/uidrive.c`: otwiera właściwości ekranu, naciska przyciski, robi zrzuty.
   Sprawdzone tak na Tecrze: każdy przełącznik, dodanie i usunięcie gry, „Defaults”, „Repair library” i zapis do
   pliku.

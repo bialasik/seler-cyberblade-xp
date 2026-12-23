@@ -94,6 +94,21 @@ static int idle(void)
         && !(tgl_hw_rd(TRIDICD_R_LIST) & TRIDICD_LIST_BUSY) && !(tgl_hw_rd(TRIDICD_R_STATUS) & TRIDICD_ST_QUEUED);
 }
 
+/* Próby w replay.c: bity a rejestru CR na wartość v; zwraca poprzednią zawartość. */
+int g2_crtc(int idx, int a, int v)
+{
+    const TRIDICD *s = blk();
+    int old;
+
+    if (!s || !s->mmio)
+        return -1;
+    *(volatile BYTE *)(s->mmio + 0x3D4) = (BYTE)idx;
+    old = *(volatile BYTE *)(s->mmio + 0x3D5);
+    if (a)
+        *(volatile BYTE *)(s->mmio + 0x3D5) = (BYTE)((old & ~a) | (v & a));
+    return old;
+}
+
 /* Bez Win16Mutex: kto ją teraz trzyma, najwyżej odpytuje stojący układ, więc rejestrów nie zapisuje. */
 static int reset(const TRIDICD *s)
 {
@@ -134,6 +149,10 @@ void g2_hang(void)
     if (!idle()) {                              /* inaczej zrobił to już drugi wątek */
         if (!g2_hs.hangs++ && !g2_hs.replaying)
             dump(s);
+        tgl_log("hang: 2120 %08lx 2370 %08lx 2800 %08lx, 2D: %08lx %08lx", tgl_hw_rd(0x2120), tgl_hw_rd(TRIDICD_R_LIST),
+                tgl_hw_rd(TRIDICD_R_ENGINE), tgl_hw_rd(0x2138), tgl_hw_rd(0x2140));
+        reset(s);                               /* po jednym resecie resztka starej listy zatrzymywała układ jeszcze */
+        Sleep(2);                               /* raz przy następnej (11 razy na 15), po dwóch ani razu na 44 */
         ok = reset(s);
         failed = ok ? 0 : failed + 1;
         g2_tex_banks_lost();                    /* resztę stanu każda lista wysyła od nowa */

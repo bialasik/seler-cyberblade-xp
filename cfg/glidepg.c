@@ -1,6 +1,6 @@
 /*
- * Strona „Glide”: które gry widzą Glide (docs-pl/43, sekcja 3) i opcje glide2x.dll. Wszystko jest w
- * C:\TRIDTEST\GLIDE.INI, które biblioteka czyta przy starcie gry; zapis dopiero przy „Zastosuj”.
+ * Strona „Glide”: które gry widzą Glide (docs-pl/43, sekcja 3) i opcje bibliotek Glide. Wszystko jest w
+ * C:\TRIDTEST\GLIDE.INI, które biblioteki czytają przy starcie gry; zapis dopiero przy „Zastosuj”.
  * Lista gier to [auto] (programy, które już szukały Glide, z powodem decyzji) i [games] (wybory).
  */
 #include "tridcfg.h"
@@ -319,10 +319,10 @@ static int same_file(const char *a, const char *b)
     return same;
 }
 
-/* Biblioteka: 0 brak wpisu z glide.reg albo pliku, na który wskazuje (ten trafia do own), 1 w porządku,
- * 2 w SYSTEM (plik sys) leży inny GLIDE2X.DLL. Biorą go gry, które ładują bibliotekę bez ".DLL" albo z pełną
+/* Biblioteka i: 0 brak wpisu z glide.reg albo pliku, na który wskazuje (ten trafia do own), 1 w porządku,
+ * 2 w SYSTEM (plik sys) leży inny plik tej nazwy. Biorą go gry, które ładują bibliotekę bez ".DLL" albo z pełną
  * ścieżką, bo KnownDLLs wtedy nie działa (Carmageddon 2), a instalatory gier potrafią ten plik nadpisać. */
-static int library(char *own, char *sys)
+static int library(int i, char *own, char *sys)
 {
     char v[64] = "";
     DWORD type, n = sizeof v - 1;
@@ -331,28 +331,30 @@ static int library(char *own, char *sys)
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "System\\CurrentControlSet\\Control\\SessionManager\\KnownDLLs", 0,
                       KEY_READ, &k))
         return 0;
-    if (RegQueryValueExA(k, "GLIDE2X", NULL, &type, (BYTE *)v, &n) || type != REG_SZ)
+    if (RegQueryValueExA(k, k_glide_lib[i], NULL, &type, (BYTE *)v, &n) || type != REG_SZ)
         v[0] = 0;
     RegCloseKey(k);
     if (!v[0] || !GetSystemDirectoryA(own, MAX_PATH - sizeof v - 1))
         return 0;
-    lstrcpyA(sys, own);
-    lstrcatA(sys, "\\GLIDE2X.DLL");
+    wsprintfA(sys, "%s\\%s.DLL", own, k_glide_lib[i]);
     lstrcatA(own, "\\");
     lstrcatA(own, v);
     return GetFileAttributesA(own) == 0xFFFFFFFFu ? 0 : same_file(own, sys) ? 1 : 2;
 }
 
-static const WCHAR k_replaced[] = L"Another program replaced GLIDE2X.DLL in the system folder, so some games find no "
-                                  L"3dfx card. Repair library puts ours back.";
+static const WCHAR k_replaced[] = L"Another program replaced a Glide library in the system folder, so some games find "
+                                  L"no 3dfx card. Repair library puts ours back.";
 
-/* Napis o stanie albo w jego miejscu przycisk naprawy; zwraca stan. */
+/* Napis o stanie albo w jego miejscu przycisk naprawy; zwraca stan najgorszej biblioteki. */
 static int show_library(HWND dlg)
 {
     char own[MAX_PATH], sys[MAX_PATH];
-    int st = library(own, sys);
+    int i, one, st = 1;
 
-    set_text(GetDlgItem(dlg, ID_STATE), st ? L"Library installed." : L"Not installed: run SETUP.EXE.");
+    for (i = 0; i < GLIDE_LIBS && st; i++)
+        if ((one = library(i, own, sys)) != 1)
+            st = one;
+    set_text(GetDlgItem(dlg, ID_STATE), st ? L"Libraries installed." : L"Not installed: run SETUP.EXE.");
     ShowWindow(GetDlgItem(dlg, ID_STATE), st == 2 ? SW_HIDE : SW_SHOW);
     ShowWindow(GetDlgItem(dlg, ID_REPAIR), st == 2 ? SW_SHOW : SW_HIDE);
     return st;
@@ -362,8 +364,11 @@ static int show_library(HWND dlg)
 static void repair(HWND dlg)
 {
     char own[MAX_PATH], sys[MAX_PATH], old[MAX_PATH];
+    int i;
 
-    if (library(own, sys) == 2) {
+    for (i = 0; i < GLIDE_LIBS; i++) {
+        if (library(i, own, sys) != 2)
+            continue;
         lstrcpyA(old, own);
         lstrcpyA(old + lstrlenA(old) - 3, "OLD");
         if (file_has(sys, GLIDE_MARK) == 0)
@@ -371,7 +376,7 @@ static void repair(HWND dlg)
         SetFileAttributesA(sys, FILE_ATTRIBUTE_NORMAL);
         CopyFileA(own, sys, FALSE);
     }
-    help(dlg, show_library(dlg) == 2 ? L"GLIDE2X.DLL is in use or write protected. Close the game and try again."
+    help(dlg, show_library(dlg) == 2 ? L"The library is in use or write protected. Close the game and try again."
                                      : L"Games find our card again.");
 }
 

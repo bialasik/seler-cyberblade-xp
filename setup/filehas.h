@@ -1,8 +1,11 @@
-/* Shared by SETUP.EXE and the "Glide" page (cfg/glidepg.c): is this file ours? */
+/* Shared by SETUP.EXE and the "Glide" page (cfg/glidepg.c): our Glide libraries, and is this file ours? */
 #ifndef FILEHAS_H
 #define FILEHAS_H
 
-#define GLIDE_MARK "tridtest\\glide.ini"        /* our glide2x.dll names its settings file */
+/* Each is NAME.DLL in SYSTEM\SELER and in SYSTEM, and the KnownDLLs value NAME. */
+#define GLIDE_LIBS 3
+static const char *const k_glide_lib[GLIDE_LIBS] = { "GLIDE2X", "GLIDE3X", "GLIDE" };
+#define GLIDE_MARK "tridtest\\glide.ini"        /* our libraries name their settings file */
 
 /* Does the file contain the text (ASCII, case ignored)? Our HAL proxy names
  * tri9910o.dll. 1 yes, 0 no, -1 no such file. */

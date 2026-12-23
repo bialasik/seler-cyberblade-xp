@@ -1,8 +1,10 @@
 REGEDIT4
 
-; GLIDE2X.DLL (glide/): Glide 2.x for games written for 3dfx Voodoo cards. Windows loads it from
-; C:\WINDOWS\SYSTEM\SELER, before any copy in the game folder. Game installers do not write there.
-; glide/unglide.reg removes the entry.
+; GLIDE2X.DLL, GLIDE3X.DLL and GLIDE.DLL (glide/): Glide for games written for 3dfx Voodoo cards.
+; Windows loads them from C:\WINDOWS\SYSTEM\SELER, before any copy in the game folder. Game
+; installers do not write there. glide/unglide.reg removes the entries.
 
 [HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\SessionManager\KnownDLLs]
 "GLIDE2X"="SELER\\GLIDE2X.DLL"
+"GLIDE3X"="SELER\\GLIDE3X.DLL"
+"GLIDE"="SELER\\GLIDE.DLL"

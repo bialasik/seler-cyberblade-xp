@@ -11,6 +11,7 @@ typedef struct {
     int frames, capture, bench, fail, hang, crash;
     const char *glide, *out;
     int noexit;
+    int mix;                    /* --mix=N: co wyłączyć albo zagęścić w t40 */
 } hx_args_t;
 extern hx_args_t hx_args;
 

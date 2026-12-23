@@ -103,10 +103,11 @@ Enabled and image-changing: `guard=1`, `bgdefer=1`, `alphaclip=2`, `texstrip=1`,
 - Tecra install: `TRIDCFG.DLL` to `C:\WINDOWS\SYSTEM`, `regedit /s TRIDCFG.REG`. Display Properties window holds library open, so close it before replacing.
 - Tested on Tecra 19.12.2026: tab visible, labels fit in fields.
 
-**“Glide” tab** (`cfg/glidepg.c`, 23.12.2026) writes `C:\TRIDTEST\GLIDE.INI`, which the library reads when a game starts. The visibility rules are in [43](43-glide-plan.md), section 3.
+**“Glide” tab** (`cfg/glidepg.c`, 23.12.2026) writes `C:\TRIDTEST\GLIDE.INI`, which the libraries `GLIDE2X.DLL`, `GLIDE3X.DLL` and `GLIDE.DLL` read when a game starts. The visibility rules are in [43](43-glide-plan.md), section 3.
 
 - “Show a Voodoo 3 to”: `[glide] rules` 1 (games without OpenGL and Direct3D, default), 0 (all), 2 (none).
 - The “Games” list shows programs that have looked for Glide (`[auto]`) and the user's choices (`[games]`), with the result and the reason. “Selected game”: Automatic, Show Glide, Hide Glide. “Add…” adds a game before its first start; “Remove” deletes both entries, so the game's files are checked again.
 - Options: `vsync`, `bufs`, `dither`, `log` and the start gamma. “Defaults” leaves the game list alone.
-- The text beside “Defaults” says whether the library is installed (the `KnownDLLs` entry and the file it points to). If another program has replaced `SYSTEM\GLIDE2X.DLL`, a “Repair library” button is there instead: it puts our library back and keeps the other one as `SYSTEM\SELER\GLIDE2X.OLD`.
+- Start gamma: without an entry in `GLIDE.INI`, the environment variables of the 3dfx driver count (`SST_GAMMA`, `SST_RGAMMA`, `SST_GGAMMA`, `SST_BGAMMA`), and without those it is 1.3.
+- The text beside “Defaults” says whether the libraries are installed (the `KnownDLLs` entries and the files they point to). If another program has replaced one of them in `SYSTEM`, a “Repair library” button is there instead: it puts ours back and keeps the other one in `SYSTEM\SELER` with the extension `.OLD`.
 - `cfg/tests/uidrive.c` operates the windows in tests: it opens Display Properties, presses buttons and takes screenshots. Tested this way on the Tecra: every switch, adding and removing a game, “Defaults”, “Repair library” and the saved file.

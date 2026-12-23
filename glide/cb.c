@@ -48,9 +48,12 @@ static struct {
     int rhw;                    /* 1/w dla układu: -1 z wierzchołka, 0 albo 1 z tmuvtx */
     int nost;                   /* gra nie podaje współrzędnych: układ czyta teksel 0 */
     int rewrap;                 /* bit 2·i: s, bit 2·i+1: t jednostki i się zawija */
+    int mirror;                 /* te same bity: zawijanie lustrzane, okres to dwa powtórzenia */
     int post;                   /* tyle trójkątów czeka najwyżej na drugie przejście, 0: nie ma go */
     int npost;
     int after2d;                /* w liście jest operacja 2D, a po niej jeszcze żaden trójkąt (settle) */
+    int tri, tri_vw, tri_w;     /* w liście jest trójkąt, a po nim jeszcze żadna operacja 2D (room_2d): jego słowa na */
+    DWORD tri_cmd;              /* wierzchołek, szerokość celu i komenda */
 } cb;
 
 /* Drugie przejście: x, y, z, 1/w i kolor wierzchołków dokładnie tak, jak poszły w pierwszym. */
@@ -238,7 +241,7 @@ static void eval(void)
         en |= EN_FOG;
         if (s->fogmode & GR_FOG_ADD2)           /* bez koloru mgły: (1 − f)·kolor */
             r[S2C0C] = 0;
-        if (cb.fog == GR_FOG_WITH_TABLE)
+        if (cb.fog == GR_FOG_WITH_TABLE || cb.fog == G2_FOG_COORD)
             g2_fog_knots();
     }
     if (pl->spec_add)
@@ -248,9 +251,9 @@ static void eval(void)
     /* klucz koloru */
     r[S2D18] = r[S2D1C] = 0;
     c = g2_argb(s->chromaval) & 0xFFFFFF;
-    if (s->chroma && cb.units && s->cc.other == GR_COMBINE_OTHER_TEXTURE) {
+    if (g2_keyon(s) && cb.units && s->cc.other == GR_COMBINE_OTHER_TEXTURE) {
         en |= EN_KEY;
-        r[S2D18] = c | 0xFF000000u;
+        r[S2D18] = g2_keymax() | 0xFF000000u;
         r[S2D1C] = c;
     }
 
@@ -270,7 +273,7 @@ static void eval(void)
     if (y1 > g2.h) y1 = g2.h;
     /* Klucz porównuje kolor other: przy stałej odpada wszystko albo nic. */
     cb.skip = x1 <= x0 || y1 <= y0 || (!s->rgbmask && !zw && !cb.zpass)
-           || (s->chroma && s->cc.other == GR_COMBINE_OTHER_CONSTANT && (g2_argb(s->konst) & 0xFFFFFF) == c);
+           || (g2_keyon(s) && s->cc.other == GR_COMBINE_OTHER_CONSTANT && g2_keyed(g2_argb(s->konst), c, g2_keymax()));
     if (cb.skip)
         return;
     r[S2C80] = 0x8000u | (DWORD)y1 | (DWORD)y0 << 16;
@@ -284,7 +287,7 @@ static void eval(void)
     cb.cullsign = s->cull == GR_CULL_NEGATIVE ? -1 : s->cull == GR_CULL_POSITIVE ? 1 : 0;
     cb.needw = cb.units || cb.wbuf || cb.fog == GR_FOG_WITH_TABLE;
     cb.nost = !g2.t[0].iter && !g2.t[1].iter;
-    cb.rewrap = 0;
+    cb.rewrap = cb.mirror = 0;
     for (i = 0; i < cb.units; i++) {
         static const BYTE sd[2] = { GR_STWHINT_ST_DIFF_TMU0, GR_STWHINT_ST_DIFF_TMU1 };
         static const BYTE wd[2] = { GR_STWHINT_W_DIFF_TMU0, GR_STWHINT_W_DIFF_TMU1 };
@@ -296,8 +299,10 @@ static void eval(void)
         /* Bez podpowiedzi TMU 1 bierze współrzędne TMU 0, a 1/w wspólne z wierzchołka. */
         cb.st_tmu[i] = m == 1 && (s->stwhint & sd[1]) ? 1 : 0;
         cb.w_tmu[i] = m < 2 && (s->stwhint & wd[m]) ? m : -1;
-        cb.rewrap |= (g2.t[m].cs == GR_TEXTURECLAMP_WRAP ? 1 : 0) << 2 * i
-                   | (g2.t[m].ct == GR_TEXTURECLAMP_WRAP ? 2 : 0) << 2 * i;
+        cb.rewrap |= (g2.t[m].cs != GR_TEXTURECLAMP_CLAMP ? 1 : 0) << 2 * i
+                   | (g2.t[m].ct != GR_TEXTURECLAMP_CLAMP ? 2 : 0) << 2 * i;
+        cb.mirror |= (g2.t[m].cs == G2_CLAMP_MIRROR ? 1 : 0) << 2 * i
+                   | (g2.t[m].ct == G2_CLAMP_MIRROR ? 2 : 0) << 2 * i;
     }
     /* Układ ma jedno 1/w dla tekstur i bufora W. */
     cb.rhw = cb.units ? cb.w_tmu[0] : -1;
@@ -310,17 +315,12 @@ static void eval(void)
     cb.vw = 5 + (cb.spec ? 1 : 0) + 2 * cb.units;
 }
 
-/* Pierwszy trójkąt po operacji 2D układ wstrzymuje do jej końca, ale zapisów stanu, które idą za nim, już
- * nie. Taki trójkąt rysuje się więc z cudzym stanem, a zmiana liczby jednostek tekstur (0x2D00) zatrzymuje
- * układ (pewne, replay.c, docs-pl/43). Następny trójkąt czeka natomiast na poprzedni. Dlatego po 2D idzie
- * najpierw jeden za prawą krawędzią okna obcinania: nie ma czego narysować ani zepsuć. */
-static DWORD *settle(DWORD *p, DWORD cmd, int vw, int w)
+/* Trójkąt za prawą krawędzią okna obcinania: nie ma czego narysować ani zepsuć. Oddziela trójkąty gry od operacji
+ * 2D z tej samej listy, przed nimi (room_2d) i po nich (settle). Puste słowa tego nie robią. */
+static DWORD *off_tri(DWORD *p, DWORD cmd, int vw, int w)
 {
     int i, k;
 
-    if (!cb.after2d)
-        return p;
-    cb.after2d = 0;
     *p++ = cmd;
     for (i = 0; i < 3; i++) {
         *(float *)p++ = (float)w + (i == 1 ? 10.f : 8.f);
@@ -331,6 +331,21 @@ static DWORD *settle(DWORD *p, DWORD cmd, int vw, int w)
             *p++ = 0;
     }
     return p;
+}
+
+/* Pierwszy trójkąt po operacji 2D układ wstrzymuje do jej końca, ale zapisów stanu, które idą za nim, już
+ * nie. Taki trójkąt rysuje się więc z cudzym stanem, a zmiana liczby jednostek tekstur (0x2D00) zatrzymuje
+ * układ (pewne, replay.c, docs-pl/43). Następny trójkąt czeka natomiast na poprzedni. */
+static DWORD *settle(DWORD *p, DWORD cmd, int vw, int w)
+{
+    cb.tri = 1;
+    cb.tri_cmd = cmd;
+    cb.tri_vw = vw;
+    cb.tri_w = w;
+    if (!cb.after2d)
+        return p;
+    cb.after2d = 0;
+    return off_tri(p, cmd, vw, w);
 }
 
 static DWORD *emit(DWORD *p)
@@ -489,7 +504,7 @@ static void coords(struct xy *q, const GrVertex *const v[3])
             continue;
         if (a > 1e9f || a < -1e9f)
             continue;
-        b = (float)f2i(a);
+        b = cb.mirror >> k & 1 ? 2.f * (float)f2i(a * 0.5f) : (float)f2i(a);
         q[0].st[k] -= b;
         q[1].st[k] -= b;
         q[2].st[k] -= b;
@@ -581,24 +596,29 @@ static void tri(const GrVertex *a, const GrVertex *b, const GrVertex *c)
     g2.tris++;
 }
 
-/* Część wielokąta po stronie 1/w >= lev (keep 1) albo <= lev (keep 0). Punkt na krawędzi liczymy zawsze
- * od mniejszego 1/w, więc sąsiednie trójkąty dostają ten sam. */
-static int cut(GrVertex *o, const GrVertex *in, int n, float lev, int keep)
+/* Pole wierzchołka, według którego tniemy trójkąt: 1/w albo współrzędna mgły (numer liczby w GrVertex). */
+enum { V_FOG = 2, V_OOW = 8 };
+#define FIELD(v, k) (((const float *)(v))[k])
+
+/* Część wielokąta po stronie pole >= lev (keep 1) albo <= lev (keep 0). Punkt na krawędzi liczymy zawsze
+ * od mniejszej wartości, więc sąsiednie trójkąty dostają ten sam. */
+static int cut(GrVertex *o, const GrVertex *in, int n, int by, float lev, int keep)
 {
     int i, k, m = 0;
 
     for (i = 0; i < n; i++) {
         const GrVertex *a = &in[i], *b = &in[i + 1 < n ? i + 1 : 0];
+        float va = FIELD(a, by), vb = FIELD(b, by);
 
-        if (keep ? a->oow >= lev : a->oow <= lev)
+        if (keep ? va >= lev : va <= lev)
             o[m++] = *a;
-        if ((a->oow < lev && b->oow > lev) || (a->oow > lev && b->oow < lev)) {
-            const float *lo = (const float *)(a->oow < b->oow ? a : b), *hi = (const float *)(a->oow < b->oow ? b : a);
-            float t = (lev - (a->oow < b->oow ? a : b)->oow) / (a->oow < b->oow ? b->oow - a->oow : a->oow - b->oow);
+        if ((va < lev && vb > lev) || (va > lev && vb < lev)) {
+            const float *lo = (const float *)(va < vb ? a : b), *hi = (const float *)(va < vb ? b : a);
+            float t = (lev - lo[by]) / (hi[by] - lo[by]);
 
             for (k = 0; k < (int)(sizeof(GrVertex) / sizeof(float)); k++)
                 ((float *)&o[m])[k] = lo[k] + (hi[k] - lo[k]) * t;
-            o[m++].oow = lev;
+            ((float *)&o[m++])[by] = lev;
         }
     }
     return m;
@@ -719,8 +739,8 @@ static void zpass(const GrVertex *a, const GrVertex *b, const GrVertex *c)
         lo = a->oow < b->oow ? a->oow : b->oow;
         lo = lo < c->oow ? lo : c->oow;
         for (lev = 1.f; lev > lo && lev > 1.f / 65536.f && n >= 3; lev *= 0.5f) {
-            m = cut(part, p, n, lev, 1);
-            n = cut(r, p, n, lev, 0);
+            m = cut(part, p, n, V_OOW, lev, 1);
+            n = cut(r, p, n, V_OOW, lev, 0);
             t = p;
             p = r;
             r = t;
@@ -817,7 +837,7 @@ void g2_cb_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c)
     c = wrap_w(&o[2], c);
     color_tri(a, b, c);
     if (cb.zpass) {
-        if (g2.s.atest != GR_CMP_ALWAYS || g2.s.chroma)
+        if (g2.s.atest != GR_CMP_ALWAYS || g2_keyon(&g2.s))
             g2_once(4, "cb: krok głębi pomija test alfa i klucz koloru");
         zpass(a, b, c);
     }
@@ -825,8 +845,9 @@ void g2_cb_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c)
 
 static void color_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c)
 {
-    if (cb.fog == GR_FOG_WITH_TABLE) {
-        int sa = g2_fog_seg(a->oow), sb = g2_fog_seg(b->oow), sc = g2_fog_seg(c->oow), s, e, i, n, m;
+    if (cb.fog == GR_FOG_WITH_TABLE || cb.fog == G2_FOG_COORD) {
+        int by = cb.fog == G2_FOG_COORD ? V_FOG : V_OOW;
+        int sa = g2_fog_seg(FIELD(a, by)), sb = g2_fog_seg(FIELD(b, by)), sc = g2_fog_seg(FIELD(c, by)), s, e, i, n, m;
 
         if (sa != sb || sa != sc) {
             GrVertex buf[2][8], part[8];
@@ -844,8 +865,8 @@ static void color_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c)
                 if (s < e) {
                     float lev = g2_fog_knot(s);
 
-                    m = cut(part, p, n, lev, 1);
-                    n = cut(r, p, n, lev, 0);
+                    m = cut(part, p, n, by, lev, 1);
+                    n = cut(r, p, n, by, lev, 0);
                     t = p;
                     p = r;
                     r = t;
@@ -864,14 +885,21 @@ static void color_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c)
 
 /* ------------------------------------------------------------ czyszczenie */
 
-/* Miejsce na operację 2D. Na wcześniejsze trójkąty z tej samej listy układ czeka sam (pewne, replay.c), a o
- * następnych pamięta settle. Dwie puste kopie 1x1, które dopisuje oryginał, nie są wtedy potrzebne. */
+/* Miejsce na operację 2D. Układ zaczyna ją po trójkątach z tej samej listy, ale prosto za ostatnim z nich potrafi
+ * na niej stanąć, gdy procesor pisze w tym czasie do pamięci karty (nowe tekstury w buforze pośrednim): bez trójkąta
+ * poza ekranem raz na ok. 100 list, z nim ani razu na 433 tysiące (pewne, replay.c). O trójkątach po operacji
+ * pamięta settle. Dwie puste kopie 1x1, które dopisuje oryginał, nie są wtedy potrzebne. */
 static int room_2d(void)
 {
     if (tgl_kq)
         tgl_list_take_slow();
+    if ((tgl_list_room(64) != TGL_HW_OK || !tgl_list.ok) && (!tgl_list_open() || tgl_list_room(64) != TGL_HW_OK))
+        return 0;
+    if (cb.tri && !tgl_list.fresh)
+        tgl_list.p = off_tri(tgl_list.p, cb.tri_cmd, cb.tri_vw, cb.tri_w);
+    cb.tri = 0;
     cb.after2d = need_state = 1;
-    return (tgl_list_room(16) == TGL_HW_OK && tgl_list.ok) || (tgl_list_open() && tgl_list_room(16) == TGL_HW_OK);
+    return 1;
 }
 
 int g2_cb_copy(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h)

@@ -29,11 +29,13 @@ static struct {
     int scaled;                 /* gra rysuje w innej rozdzielczości: klatka rozciągana do pres[] */
     struct g2_surf pres[2];
     int pback;                  /* pres[], do którego trafi następna klatka */
+    int vga;                    /* na ekranie jest pulpit (g2_win_passthru) */
 } w;
 
 static HMODULE ddlib;
 static int shots;                  /* zapisane klatki (shot=N) w całym procesie */
 static WORD old_ramp[3][256];       /* rampa sprzed grSstWinOpen */
+static WORD cur_ramp[3][256];
 static int have_ramp;
 
 static HRESULT WINAPI zbuf_cb(LPDDPIXELFORMAT pf, LPVOID ctx)
@@ -353,21 +355,33 @@ static int ramp(WORD r[3][256], int set)
 /* Rampa jak na Voodoo: (i/255)^(1/gamma). GDI zapisuje ją do DAC w czasie powrotu pionowego. */
 void g2_win_gamma(float gamma)
 {
-    WORD r[3][256];
+    FxU32 v[256];
     int i;
 
     if (gamma == g2.gamma || !w.dd)
         return;
+    for (i = 0; i < 256; i++)
+        v[i] = (FxU32)(pow(i / 255.0, 1.0 / gamma) * 255.0 + 0.5);
+    g2_win_ramp(256, v, v, v);
+    g2.gamma = gamma;
+}
+
+void g2_win_ramp(DWORD n, const FxU32 *r, const FxU32 *g, const FxU32 *b)
+{
+    const FxU32 *c[3] = { r, g, b };
+    DWORD i;
+    int k;
+
+    if (!w.dd)
+        return;
     if (!have_ramp)
         have_ramp = ramp(old_ramp, 0);
-    for (i = 0; i < 256; i++) {
-        int v = (int)(pow(i / 255.0, 1.0 / gamma) * 255.0 + 0.5);
-
-        r[0][i] = r[1][i] = r[2][i] = (WORD)(v * 257);
-    }
-    if (!ramp(r, 1))
-        g2_once(12, "win: SetDeviceGammaRamp odmówiło gammy %d/100", (int)(gamma * 100));
-    g2.gamma = gamma;
+    for (k = 0; k < 3; k++)
+        for (i = 0; i < n && i < 256; i++)
+            cur_ramp[k][i] = (WORD)((c[k][i] > 255 ? 255 : c[k][i]) * 257);
+    if (!ramp(cur_ramp, 1))
+        g2_once(12, "win: SetDeviceGammaRamp odmówiło");
+    g2.gamma = -1.f;                            /* rampa własna gry */
 }
 
 static void gamma_restore(void)
@@ -385,15 +399,60 @@ static void stretch(const struct g2_surf *s)
     w.pback = !w.pback;
 }
 
+/* Jasność ze zmiennych sterownika 3dfx: ustawia je .bat gry (Pandemonium: SST_RGAMMA=1.0). */
+static float env_gamma(const char *name, float def)
+{
+    char b[16];
+    DWORD n = GetEnvironmentVariableA(name, b, sizeof b);
+    float v = n && n < sizeof b ? (float)atof(b) : 0;
+
+    return v >= 0.1f && v <= 10.f ? v : def;
+}
+
+static void first_gamma(void)
+{
+    static const char *const name[3] = { "SST_RGAMMA", "SST_GGAMMA", "SST_BGAMMA" };
+    float all = env_gamma("SST_GAMMA", 1.3f), c[3];
+    FxU32 v[3][256];
+    int k, i;
+
+    for (k = 0; k < 3; k++)
+        c[k] = env_gamma(name[k], all);
+    if (g2_cfg.gamma || (c[0] == c[1] && c[1] == c[2])) {
+        g2_win_gamma(!g2_cfg.gamma ? c[0] : g2_cfg.gamma < 10 ? 0.1f : (float)g2_cfg.gamma / 100.f);
+        return;
+    }
+    for (k = 0; k < 3; k++)
+        for (i = 0; i < 256; i++)
+            v[k][i] = (FxU32)(pow(i / 255.0, 1.0 / c[k]) * 255.0 + 0.5);
+    g2_win_ramp(256, v[0], v[1], v[2]);
+}
+
 /* Pierwszy obraz: wołane po wyczyszczeniu buforów. */
 void g2_win_show(void)
 {
-    g2_win_gamma((float)(g2_cfg.gamma < 10 ? 10 : g2_cfg.gamma) / 100.f);
+    first_gamma();
     if (w.scaled)
         stretch(&g2.cb[g2.front]);
     g2_sync();
     tgl_hw_set_start(w.scaled ? w.pres[!w.pback].off : g2.cb[g2.front].off);
     g2.t0 = GetTickCount();
+}
+
+/* Karta Voodoo 1 przepuszcza obraz zwykłej karty, gdy gra o to poprosi: pokazuje tak okna i menu Windows.
+ * Nasz odpowiednik to początek obrazu na powierzchni GDI, w tym samym trybie ekranu. */
+void g2_win_passthru(int ours)
+{
+    if (!w.hw || w.vga == !ours)
+        return;
+    tgl_log("win: na ekranie %s", ours ? "obraz gry" : "pulpit");
+    g2_sync();
+    w.vga = !ours;
+    if (w.own)
+        ShowWindow(w.own, ours ? SW_SHOWNA : SW_HIDE);
+    if (have_ramp)
+        ramp(ours ? cur_ramp : old_ramp, 1);
+    tgl_hw_set_start(w.vga ? w.p_off : w.scaled ? w.pres[!w.pback].off : g2.cb[g2.front].off);
 }
 
 static void vsync(int on)
@@ -501,10 +560,12 @@ void g2_win_swap(int interval, int bufs)
     if (tgl_list.serial == w.serial && tgl_list.p != tgl_list.base)
         tgl_list_flush();
     tgl_flip_bufs = w.scaled ? 2 : bufs;
-    tgl_list_flip_after(w.scaled ? w.pres[!w.pback].off : g2.cb[g2.back].off);
+    if (!w.vga)
+        tgl_list_flip_after(w.scaled ? w.pres[!w.pback].off : g2.cb[g2.back].off);
     w.serial = tgl_list.serial;
     tgl_list_kick_idle();
-    tgl_flip_watch();
+    if (!w.vga)
+        tgl_flip_watch();
     tgl_prof_frame();
     tgl_list_handoff();
     w.last = tgl_tsc();

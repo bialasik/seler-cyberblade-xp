@@ -43,20 +43,27 @@ def state(d):
         i += 1
     s.fogmode, s.zbias, s.chromaval, s.fogcolor, s.x0, s.y0, s.x1, s.y1 = struct.unpack_from("<HhII4h", d, i)
     s.fog = d[i + 20:i + 84]
+    s.keymax, s.crange = struct.unpack_from("<IB", d, i + 84) if len(d) >= i + 89 else (0, 0)
     return s
 
 
 def tmu(d):
     t = Obj()
-    v = TMU.unpack(d)
+    v = TMU.unpack_from(d)
     t.addr, t.bias = v[0], v[-1]
     for n, x in zip(T_NAMES, v[1:-1]):
         setattr(t, n, x)
+    t.key = struct.unpack_from("<II", d, 28) if len(d) >= 37 and d[36] else None     # TEXCHROMA
     return t
 
 
 def clamp(v):
     return 0 if v < 0 else 255 if v > 255 else v
+
+
+def wrap(i, n, mode):
+    """mode: 0 powtarzanie, 1 brzeg, 2 powtarzanie z odbiciem (Glide 3.x)."""
+    return min(max(i, 0), n - 1) if mode == 1 else i % n if not mode or not i // n & 1 else n - 1 - i % n
 
 
 def wcode(oow):
@@ -126,7 +133,7 @@ class Voodoo:
 
     def level(self, u, t, lod):
         """Teksele poziomu jako lista (r, g, b, a) oraz szerokość i wysokość w pamięci."""
-        key = (u, t.addr, t.llarge, t.aspect, t.fmt, t.evenodd, t.ncc, lod)
+        key = (u, t.addr, t.llarge, t.aspect, t.fmt, t.evenodd, t.ncc, lod, t.key)
         r = self.cache.get(key)
         if r:
             return r
@@ -165,6 +172,8 @@ class Voodoo:
                 c = (q & 255, q >> 8 & 255, q >> 16 & 255, v >> 8 if bpp == 2 else 255)
             else:
                 c = (255, 0, 255, 255)
+            if t.key and all(t.key[0] >> b & 255 <= x <= t.key[1] >> b & 255 for x, b in zip(c, (16, 8, 0))):
+                c = (0, 0, 0, 0)
             out.append(tuple(map(float, c)))
         r = self.cache[key] = (out, sw, w, h)
         return r
@@ -182,8 +191,7 @@ class Voodoo:
         x, y = s / (1 << q), v / (1 << q)
 
         def at(i, j):
-            i = min(max(i, 0), w - 1) if t.cs else i % w
-            j = min(max(j, 0), h - 1) if t.ct else j % h
+            i, j = wrap(i, w, t.cs), wrap(j, h, t.ct)
             return px[j * sw + i]
         if near:
             return at(int(math.floor(x)), int(math.floor(y)))
@@ -220,15 +228,18 @@ class Voodoo:
         f, fac, lo, ot, inv = s.cc
         cl = k if lo == 1 else it
         co = (it, o, k)[ot] if ot < 3 else (0.0,) * 4
-        if s.chroma and tuple(int(x + .5) for x in co[:3]) == self.argb(s.chromaval)[:3]:
-            return None
+        if s.chroma or s.crange:
+            lo, hi = self.argb(s.chromaval), self.argb(s.keymax if s.crange else s.chromaval)
+            if all(a <= int(x + .5) <= b for x, a, b in zip(co, lo[:3], hi[:3])):
+                return None
         return [combine(f, fac, inv, cl[n], al, co[n], ao, o[3], o[n]) for n in range(3)] + [a], o
 
-    def fog(self, s, c, oow, ia):
+    def fog(self, s, c, oow, ia, coord):
         m = s.fogmode & 255
         if m == 1:
             f = ia
-        elif m == 2:
+        elif m in (2, 4):                       # 4: współrzędna mgły zamiast 1/w (Glide 3.x)
+            oow = coord if m == 4 else oow
             w = 1 / oow if oow > 0 else 65535.0
             tw = lambda i: 2.0 ** (3 + (i >> 2)) / (8 - (i & 3))
             i = 0
@@ -268,7 +279,7 @@ class Voodoo:
         j0, j1 = lo(max(min(ay, by, cy), y0), ys[0]), min(len(ys), lo(min(max(ay, by, cy), y1), ys[0]) + 1)
         plane = lambda n: [p[n] if p[n] == p[n] else 0.0 for p in v]    # NaN: pole, którego gra nie ustawiła
         zmode, cmpz, W = s.zmode, CMP[s.zfunc & 7], len(xs)
-        ww, zz, rr, gg, bb, aa = (plane(n) for n in (8, 6, 3, 4, 5, 7))
+        ww, zz, rr, gg, bb, aa, fc = (plane(n) for n in (8, 6, 3, 4, 5, 7, 2))
         hint = s.stwhint
         tx = [(plane(9), plane(10), plane(11) if hint & 2 else ww)]
         tx.append((plane(12), plane(13), plane(14) if hint & 8 else tx[0][2]) if hint & 16
@@ -319,7 +330,7 @@ class Voodoo:
                 c, tex = r
                 if not CMP[s.atest & 7](int(c[3] + .5), s.aref):
                     continue
-                c = self.fog(s, c, oow, it[3])
+                c = self.fog(s, c, oow, it[3], mix(fc))
                 dst = self.col[n]
                 sa = c[3] / 255
 

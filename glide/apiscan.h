@@ -1,6 +1,6 @@
 /*
  * Szukanie śladów Direct3D i OpenGL w plikach gry (docs-pl/43, sekcja 3). Bez Windows, żeby dało się
- * sprawdzić na Macu.
+ * sprawdzić na Macu (tests/scan.c).
  */
 #ifndef APISCAN_H
 #define APISCAN_H
@@ -9,7 +9,9 @@
 
 #define SCAN_OVERLAP 16                 /* tyle bajtów trzeba powtórzyć między kawałkami pliku */
 
-enum { API_NONE, API_D3D, API_OPENGL };
+/* API_IID: identyfikator interfejsu Direct3D. Biblioteka dxguid wnosi do programu wszystkie naraz, także do gry,
+ * która bierze z niej tylko klawiaturę, więc liczy się dopiero z odwołaniem w kodzie (api_refs). */
+enum { API_NONE, API_D3D, API_OPENGL, API_IID };
 
 /* Identyfikatory interfejsów z publicznego d3d.h: IDirect3D, 2, 3, 7 i urządzenie HAL. */
 static const unsigned char k_iid[][16] = {
@@ -29,12 +31,14 @@ static int scan_nocase(const unsigned char *p, const char *lower, int n)
     return 1;
 }
 
-/* Ślad w n bajtach od p. Napis i identyfikator mają najwyżej 16 bajtów. */
-static int api_scan(const unsigned char *p, unsigned n)
+/* Pierwszy ślad w n bajtach od p, począwszy od *at; miejsce zostaje w *at. Napis i identyfikator mają
+ * najwyżej 16 bajtów. */
+static int api_scan(const unsigned char *p, unsigned n, unsigned *at)
 {
     unsigned i, k;
 
-    for (i = 0; i + 12 <= n; i++) {
+    for (i = *at; i + 12 <= n; i++) {
+        *at = i;
         switch (p[i]) {
         case 'o': case 'O':
             if (scan_nocase(p + i, "opengl32", 8))      /* Quake 2 ma nazwę bez .dll */
@@ -51,11 +55,40 @@ static int api_scan(const unsigned char *p, unsigned n)
                 return API_OPENGL;
             for (k = 0; k < sizeof k_iid / sizeof k_iid[0]; k++)
                 if (!memcmp(p + i, k_iid[k], 16))
-                    return API_D3D;
+                    return API_IID;
             break;
         }
     }
     return API_NONE;
+}
+
+static unsigned api_u32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
+
+/* Miejsce w pliku -> adres w pamięci według nagłówka PE (n bajtów od początku pliku); 0: to nie PE. */
+static unsigned api_va(const unsigned char *h, unsigned n, unsigned off)
+{
+    unsigned pe, k, s;
+
+    if (n < 64 || h[0] != 'M' || h[1] != 'Z' || (pe = api_u32(h + 60)) > n - 64 || memcmp(h + pe, "PE\0", 4))
+        return 0;
+    s = pe + 24 + (h[pe + 20] | h[pe + 21] << 8);
+    for (k = h[pe + 6] | h[pe + 7] << 8; k && s + 40 <= n; k--, s += 40)
+        if (off - api_u32(h + s + 20) < api_u32(h + s + 16))
+            return api_u32(h + pe + 52) + api_u32(h + s + 12) + off - api_u32(h + s + 20);
+    return 0;
+}
+
+/* Czy w n bajtach od p jest któryś z adresów, czyli rozkaz albo tabela, które sięgają po identyfikator? */
+static int api_refs(const unsigned char *p, unsigned n, const unsigned *va, int count)
+{
+    unsigned i;
+    int k;
+
+    for (i = 0; i + 4 <= n; i++)
+        for (k = 0; k < count; k++)
+            if (p[i] == (unsigned char)va[k] && api_u32(p + i) == va[k])
+                return 1;
+    return 0;
 }
 
 /*

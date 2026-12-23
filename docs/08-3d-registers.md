@@ -64,7 +64,7 @@ A vertex is x, y (floats in target pixels), then words in order z, rhw, color, s
 
 Established from original path B code (compare indices with previous triangle) and checked in ICD: `GLBENCH` images using this encoding are pixel-identical; Quake 3 differs from sending full triangles by the same amount as two unchanged runs (random game effects). [KS](30-tnl-command-retention-and-rejection.md) confirmed command and S2 slot behavior across lists after F5 synchronization and target-state writes. Not all state changes or engine takeover by another context were tested.
 
-**2D operations before a triangle (certain, 23 Dec 2026).** The chip holds the first triangle after a copy or a fill until the 2D engine is done, but it carries out the register writes behind that triangle at once. The triangle then gets the wrong state, and a change of bit 7 in 0x2D00 stops the chip. The second triangle does wait for the first one, so after 2D operations it is enough to send a triangle outside the clip window first, with the same state ([43](43-glide-plan.md)). A 2D operation itself waits for earlier triangles in the same list.
+**2D operations before a triangle (certain, 23 Dec 2026).** The chip holds the first triangle after a copy or a fill until the 2D engine is done, but it carries out the register writes behind that triangle at once. The triangle then gets the wrong state, and a change of bit 7 in 0x2D00 stops the chip. The second triangle does wait for the first one, so after 2D operations it is enough to send a triangle outside the clip window first, with the same state ([43](43-glide-plan.md)). A 2D operation itself waits for earlier triangles in the same list, but right behind a triangle the chip can stop on it when the CPU writes to the card's memory at the same time. Only the same kind of triangle outside the window before the operation, or the end of the list, prevents that; empty words do not.
 
 **Culling.** For D3D CULL_CCW (default), original uses the chip: sets 0x2C04 bit 27 and command bit 16. CULL_CW is done on CPU (triangle omitted from list). The chip likely rejects only one orientation; the other can be obtained by swapping vertex order (to be checked).
 
@@ -134,6 +134,8 @@ Established from original path B code (compare indices with previous triangle) a
 Bit 5 enables the texture color key (certain, `GLDPROBE k`, 2026-12-23): a texel whose every component lies between 0x2D1C (lower bound) and 0x2D18 (upper bound), both ARGB 8888 and inclusive, is not drawn. Its Z write is skipped too (certain, test `t33` in `glide/tests`). The depth buffer itself can also be bound as a 565 texture. The chip expands 565 texels by bit replication, with alpha 0xFF. With linear filtering, dropped texels leave no halo. For palettes the comparison follows the palette lookup; an exact color did not match (low bits differ), but alpha 0 in the palette entry with the range 0x00000000–0x00FFFFFF works.
 
 ## Alpha test and blending
+
+**Small overlapping triangles right after each other (probable, 23 Dec 2026).** The same list of random triangles, replayed on a clean image, gives 1 to 14 different pixels in about half of the runs (`rchk` in `glide/replay.c`). The colour differences lie where the first rows of a blended triangle meet the last rows of the previous one: the chip then sometimes reads the colour from before it. Z behaves the same way. It does not show in games or in the test images.
 
 **0x2C34:** bits 29–31 = alpha-test function, bits 16–23 = reference value (certain). **0x2C30, 0x2C38:** zero in all runs.
 

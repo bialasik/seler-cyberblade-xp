@@ -1,6 +1,8 @@
 REGEDIT4
 
-; Removes the entry of glide/glide.reg: games use the glide2x.dll in their own folder again.
+; Removes the entries of glide/glide.reg: games use the Glide libraries in their own folder again.
 
 [HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\SessionManager\KnownDLLs]
 "GLIDE2X"=-
+"GLIDE3X"=-
+"GLIDE"=-

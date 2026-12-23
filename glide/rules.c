@@ -7,7 +7,8 @@
  *   [glide] rules=1      dla pozostałych: 1 według plików gry, 0 widoczne zawsze, 2 ukryte zawsze
  *   [auto]  ścieżka=0 …  wynik dla rules=1 i powód, zapisany raz; usunięcie wiersza powtarza szukanie
  * Według plików gry widzi Glide program, który importuje je na stałe, ma „3dfx”, „glide” albo „voodoo”
- * w nazwie albo nie ma obok siebie Direct3D ani OpenGL.
+ * w nazwie albo nie ma obok siebie Direct3D ani OpenGL. Sam identyfikator Direct3D bez odwołania w kodzie
+ * nie liczy się (apiscan.h).
  */
 #include "g2.h"
 #include "apiscan.h"
@@ -15,6 +16,7 @@
 #define SCAN_FILE_MAX (32u << 20)
 #define SCAN_ALL_MAX  (96u << 20)
 #define SCAN_BLOCK    65536u
+#define MAX_IID       16
 
 static struct {
     BYTE *buf;
@@ -23,25 +25,58 @@ static struct {
     char where[MAX_PATH];
 } sc;
 
-static void scan_file(const char *path)
+/* Plik kawałkami. *ids >= 0: szukanie śladów, miejsca identyfikatorów trafiają do iid. *ids < 0: szukanie
+ * odwołań do -*ids adresów z iid. */
+static int scan_blocks(HANDLE f, unsigned *iid, int *ids)
 {
-    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     DWORD keep = 0, done = 0, n;
+    int r = API_NONE;
 
-    if (f == INVALID_HANDLE_VALUE)
-        return;
+    SetFilePointer(f, 0, NULL, FILE_BEGIN);
     while (done < SCAN_FILE_MAX && sc.total < SCAN_ALL_MAX
            && ReadFile(f, sc.buf + keep, SCAN_BLOCK, &n, NULL) && n) {
+        unsigned at = 0;
+
         done += n;
         sc.total += n;
         n += keep;
-        if ((sc.api = api_scan(sc.buf, n)) != API_NONE) {
-            lstrcpynA(sc.where, path, sizeof sc.where);
+        if (*ids < 0)
+            r = api_refs(sc.buf, n, iid, -*ids) ? API_D3D : API_NONE;
+        else
+            for (; (r = api_scan(sc.buf, n, &at)) == API_IID; at++)
+                if (*ids < MAX_IID)
+                    iid[(*ids)++] = done - n + at;
+        if (r != API_NONE)
             break;
-        }
         keep = n < SCAN_OVERLAP ? n : SCAN_OVERLAP;
         MoveMemory(sc.buf, sc.buf + n - keep, keep);
     }
+    return r;
+}
+
+static void scan_file(const char *path)
+{
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    unsigned iid[MAX_IID];
+    int ids = 0, k;
+    DWORD n;
+
+    if (f == INVALID_HANDLE_VALUE)
+        return;
+    sc.api = scan_blocks(f, iid, &ids);
+    if (!sc.api && ids) {
+        SetFilePointer(f, 0, NULL, FILE_BEGIN);
+        n = 0;
+        ReadFile(f, sc.buf, 4096, &n, NULL);
+        for (k = 0; k < ids; k++)
+            if (!(iid[k] = api_va(sc.buf, n, iid[k])))
+                sc.api = API_D3D;               /* poza sekcjami albo nie PE: bez sprawdzania */
+        ids = -ids;
+        if (!sc.api)
+            sc.api = scan_blocks(f, iid, &ids);
+    }
+    if (sc.api)
+        lstrcpynA(sc.where, path, sizeof sc.where);
     CloseHandle(f);
 }
 

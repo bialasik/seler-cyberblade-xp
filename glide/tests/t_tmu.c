@@ -801,7 +801,9 @@ static void t39(void)
 
 /* t40: podmiany tekstur jak w grze, której nie mieści się komplet (Opposing Force: ponad 100 na klatkę), wciśnięte
  * między trójkąty w losowych stanach, przez --frames=N sekund (domyślnie 60). Układ ma to przeżyć: bez „hang:” w
- * GLIDE.LOG. Obraz 0: zwykła scena (jak w t39) po tej próbie, 1: przed nią. */
+ * GLIDE.LOG. Obraz 0: zwykła scena (jak w t39) po tej próbie, 1: przed nią.
+ * --mix: 1 bez zamiany buforów, 2 zamiana zawsze od razu, 4 zawsze z czekaniem na odświeżenie, 8 najwyżej dwa małe
+ * trójkąty na podmianę, 16 bez zapisu obrazu przez LFB, 32 bez zmian palety, 64 bez czyszczenia. */
 static void t40_state(void)
 {
     DWORD r = rnd();
@@ -844,7 +846,7 @@ static void t40(void)
     GrTexInfo cur[2], plain;
     FxU32 at[2] = { 0, 0 };
     DWORD t0, t, last, up = 0, tri = 0, frames = 0, kb = 0;
-    int i, k, n, stood = 0, sec = hx_args.frames;
+    int i, k, n, stood = 0, sec = hx_args.frames, mix = hx_args.mix;
 
     if (ct_open(2, 1) < 0) return;
     rnd_s = 40;
@@ -880,9 +882,10 @@ static void t40(void)
             }
             gl.grColorMask(FXTRUE, FXFALSE);
             gl.grDepthMask(FXTRUE);
-            gl.grBufferClear(rnd(), 0, GR_WDEPTHVALUE_FARTHEST);
+            if (!(mix & 64))
+                gl.grBufferClear(rnd(), 0, GR_WDEPTHVALUE_FARTHEST);
             for (n = 0; n < 160; n++) {
-                int m = (int)(rnd() & 1), tris = 1 + (int)(rnd() % 24);
+                int m = (int)(rnd() & 1), tris = 1 + (int)(rnd() % (mix & 8 ? 2 : 24));
 
                 if (rnd() % 8 < 6) {            /* nowa treść pod adresem sprzed chwili albo losowym */
                     GrTexInfo *c = &cur[m];
@@ -901,16 +904,16 @@ static void t40(void)
                     up++;
                     kb += (DWORD)i >> 8;
                 }
-                if (!(rnd() & 7)) {
+                if (!(rnd() & 7) && !(mix & 32)) {
                     for (i = 0; i < 256; i++) pal[i] = rnd() * 0x10001u;
                     gl.grTexDownloadTable(m, GR_TEXTABLE_PALETTE, pal);
                 }
                 gl.grTexSource(m, at[m], GR_MIPMAPLEVELMASK_BOTH, &cur[m]);
                 t40_state();
-                if (!(rnd() & 127))
+                if (!(rnd() & 127) && !(mix & 16))
                     gl.grLfbWriteRegion(GR_BUFFER_BACKBUFFER, rnd() % 500, rnd() % 380, GR_LFB_SRC_FMT_565, 64, 32, 128, tx);
                 for (tri += (DWORD)tris; tris > 0; tris--) {
-                    float x = (float)(rnd() % 640), y = (float)(rnd() % 480), sz = tris & 7 ? 60.f : 400.f;
+                    float x = (float)(rnd() % 640), y = (float)(rnd() % 480), sz = mix & 8 ? 20.f : tris & 7 ? 60.f : 400.f;
                     GrVertex v[3];
 
                     for (i = 0; i < 3; i++) {
@@ -925,7 +928,8 @@ static void t40(void)
                     gl.grDrawTriangle(&v[0], &v[1], &v[2]);
                 }
             }
-            gl.grBufferSwap(rnd() & 1);
+            if (!(mix & 1))
+                gl.grBufferSwap(mix & 2 ? 0 : mix & 4 ? 1 : rnd() & 1);
             frames++;
         }
     }

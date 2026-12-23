@@ -21,6 +21,7 @@
 
 #define G2_INI TGL_DIR "\\GLIDE.INI"
 #define G2_LOG TGL_DIR "\\GLIDE.LOG"
+#define G2_LOG2 TGL_DIR "\\GLIDE3.LOG"
 
 #define G2_BUFS 3
 #define G2_TMUS 2
@@ -56,6 +57,8 @@ struct g2_state {
     DWORD chromaval, fogcolor;
     short cx0, cy0, cx1, cy1;   /* okno obcinania */
     BYTE fog[GR_FOG_TABLE_SIZE];
+    DWORD chromamax;            /* klucz koloru: górna granica zakresu, gdy crange (Glide 3.x) */
+    BYTE crange;
 };
 
 /* Stan jednej jednostki tekstur (TMU). */
@@ -68,10 +71,14 @@ struct g2_tmu {
     BYTE rf, rfac, af, afac, rinv, ainv;    /* grTexCombine */
     BYTE iter;                  /* kombiner używa tekstury: gra podaje współrzędne */
     float bias;
+    DWORD klo, khi;             /* klucz koloru w TMU (TEXCHROMA z Glide 3.x): teksele od klo do khi, ARGB, */
+    BYTE key;                   /* znikają, gdy key; nowe pola tylko na końcu, voodoo.py zna przesunięcia */
 };
 
 struct g2_ctx {
     int inited, open;
+    int v3;                     /* glide3x.dll: jedna paleta dla obu TMU (tex.c), reszta w glide3.c */
+    int v1;                     /* glide.dll: stały adres i wiersz 1024 pikseli w lfb.c, reszta w glide1.c */
     int w, h;                   /* rozdzielczość gry */
     int nbuf, has_aux;
     int front, back;            /* indeksy cb[] */
@@ -144,6 +151,8 @@ void g2_win_close(void);
 void g2_win_show(void);
 void g2_win_swap(int interval, int bufs);       /* bufs: ile buforów krąży, 2 albo 3 */
 void g2_win_gamma(float gamma);                 /* rampa DAC */
+void g2_win_passthru(int ours);                 /* 0: ekran Windows, 1: obraz gry */
+void g2_win_ramp(DWORD n, const FxU32 *r, const FxU32 *g, const FxU32 *b);  /* pierwsze n wpisów, 0-255 */
 void g2_win_detach(void);                       /* DLL_PROCESS_DETACH bez grSstWinClose */
 int  g2_win_extra(struct g2_surf *s, int w, int h, const char *what);
 void g2_win_poke(int create);                   /* diagnostyka: DirectDraw w trakcie listy */
@@ -157,6 +166,8 @@ void g2_cb_clear(int x0, int y0, int x1, int y1, int color, DWORD c565, int dept
 int  g2_cb_copy(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h);    /* kopia 2D w liście */
 void g2_cb_carry(void);                         /* poprzednia klatka gry do tylnego bufora (g2.carry) */
 void g2_cb_stretch(const struct g2_surf *d, int dw, int dh, const struct g2_surf *s, int sw, int sh, int smooth);
+FxBool g2_lfb_region(GrBuffer_t dst, FxU32 x, FxU32 y, GrLfbWriteMode_t fmt, GrOriginLocation_t origin, FxU32 w,
+                     FxU32 h, FxBool pipe, FxI32 stride, const void *data);    /* pipe: przez potok pikseli */
 void g2_sync(void);                             /* wszystko narysowane, procesor może pisać */
 void g2_cb_post(void);                          /* zaległe drugie przejście (cb.c) */
 WORD g2_depth_code(FxU16 v);                    /* wartość głębi Glide -> nasz bufor i z powrotem */
@@ -168,8 +179,14 @@ int  g2_fog_seg(float oow);                     /* odcinek, w którym mgła jest
 float g2_fog_knot(int seg);                     /* 1/w na granicy odcinków seg i seg + 1 */
 float g2_oow_bias(float oow, int bias);   /* 1/w po przesunięciu kodu bufora W */
 
+/* tex.c */
+void g2_tex_key(GrChipID_t t, int on);          /* TEXCHROMA: klucz koloru w TMU */
+void g2_tex_keyrange(GrChipID_t t, DWORD lo, DWORD hi);     /* i jego zakres, ARGB */
+
 /* api.c */
 void g2_state_defaults(void);
+#define G2_MODES 16
+extern const struct g2_mode { BYTE res; short w, h; } g2_modes[G2_MODES];
 DWORD g2_argb(GrColor_t c);                     /* kolor w formacie gry -> ARGB */
 GrColor_t g2_from_argb(DWORD argb);
 static inline WORD g2_565(DWORD c)
@@ -188,6 +205,25 @@ static inline DWORD g2_fbits(float f)
     u.f = f;
     return u.d;
 }
+/* Mgła z tablicy według osobnej współrzędnej wierzchołka (Glide 3.x, FOGCOORD), którą niesie GrVertex.z;
+ * w Glide 2.x to pole jest nieużywane. */
+#define G2_FOG_COORD 4
+#define G2_CLAMP_MIRROR 2                       /* grTexClampMode: lustrzane zawijanie (TEXMIRROR) */
+#define G2_TABLE_6666 3                         /* grTexDownloadTable: paleta z alfą (PALETTE6666) */
 #define G2_DIRTY() (g2.dirty = 1)
+
+/* Klucz koloru: każda składowa c między lo a hi (bez zakresu lo == hi). */
+static inline int g2_keyed(DWORD c, DWORD lo, DWORD hi)
+{
+    int i;
+
+    for (i = 0; i < 24; i += 8)
+        if ((c >> i & 0xFF) < (lo >> i & 0xFF) || (c >> i & 0xFF) > (hi >> i & 0xFF))
+            return 0;
+    return 1;
+}
+static inline DWORD g2_keymax(void) { return g2_argb(g2.s.crange ? g2.s.chromamax : g2.s.chromaval); }
+/* Zakres (Glide 3.x) działa sam, bez grChromakeyMode. */
+static inline int g2_keyon(const struct g2_state *s) { return s->chroma | s->crange; }
 
 #endif

@@ -103,6 +103,7 @@ DWORD g2_fog_vertex(const GrVertex *v, int source)
     case GR_FOG_WITH_ITERATED_ALPHA: f = (int)v->a; break;
     case GR_FOG_WITH_ITERATED_Z:     f = (int)(v->ooz * (1.f / 256.f)); break;
     case GR_FOG_WITH_TABLE:          f = table_at(v->oow); break;
+    case G2_FOG_COORD:               f = table_at(v->z); break;
     default: return 0;
     }
     return (DWORD)(f < 0 ? 0 : f > 255 ? 255 : f);

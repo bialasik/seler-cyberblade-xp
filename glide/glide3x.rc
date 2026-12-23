@@ -1,0 +1,26 @@
+/* Version of glide3x.dll, above every 3.x library (see glide2x.rc). */
+1 VERSIONINFO
+FILEVERSION 3,99,0,1
+PRODUCTVERSION 3,99,0,1
+FILEOS 0x4
+FILETYPE 0x2
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904E4"
+        BEGIN
+            VALUE "CompanyName", "Seler Driver"
+            VALUE "FileDescription", "Glide 3.x compatible library for Trident CyberBlade XP"
+            VALUE "FileVersion", "3.99.0.1"
+            VALUE "InternalName", "glide3x.dll"
+            VALUE "LegalCopyright", "MIT license"
+            VALUE "OriginalFilename", "glide3x.dll"
+            VALUE "ProductName", "Seler Driver"
+            VALUE "ProductVersion", "3.99.0.1"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1252
+    END
+END

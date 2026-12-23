@@ -95,7 +95,8 @@ Nie badano wszystkich zmian stanu ani przejęcia silnika przez inny kontekst.
 końca pracy silnika 2D, ale zapisy rejestrów za tym trójkątem wykonuje od razu. Trójkąt dostaje wtedy cudzy stan, a
 zmiana bitu 7 rejestru 0x2D00 zatrzymuje układ. Drugi trójkąt czeka już na pierwszy, więc po operacjach 2D wystarczy
 najpierw wysłać trójkąt poza oknem obcinania z tym samym stanem ([43](43-plan-glide.md)). Operacja 2D sama czeka na
-wcześniejsze trójkąty z tej samej listy.
+wcześniejsze trójkąty z tej samej listy, ale prosto za trójkątem układ potrafi na niej stanąć, gdy procesor pisze w tym
+czasie do pamięci karty. Pomaga tylko taki sam trójkąt poza oknem przed operacją albo koniec listy, puste słowa nie.
 
 **Culling.** D3D CULL_CCW (domyślny) oryginał robi w układzie: zapala 0x2C04 bit 27 i bit 16
 komendy. CULL_CW robi na CPU (trójkąt nie trafia do listy). Najpewniej układ odrzuca tylko jedną
@@ -181,6 +182,11 @@ teksele nie zostawiają obwódki. Dla palety porównanie jest po jej odczycie; d
 (różnica w najmłodszych bitach), działa za to alfa 0 we wpisie palety i zakres 0x00000000–0x00FFFFFF.
 
 ## Test alfa i mieszanie
+
+**Nakładające się małe trójkąty tuż po sobie (prawdopodobne, 23.12.2026).** Ta sama lista losowych trójkątów, odtwarzana
+na czystym obrazie, daje w ok. połowie przebiegów od 1 do 14 innych pikseli (`rchk` w `glide/replay.c`). Różnice koloru
+leżą tam, gdzie pierwsze wiersze trójkąta z mieszaniem trafiają na ostatnie wiersze poprzedniego: układ czyta wtedy
+czasem kolor sprzed niego. Dla Z jest tak samo. W grach i w obrazach testowych tego nie widać.
 
 **0x2C34**: bity 29–31 = funkcja testu alfa, bity 16–23 = wartość odniesienia (pewne).
 **0x2C30, 0x2C38**: zero we wszystkich przebiegach.
