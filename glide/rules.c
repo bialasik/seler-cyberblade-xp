@@ -5,6 +5,7 @@
  * GLIDE.INI:
  *   [glide] rules=0      Glide widoczne dla wszystkich programów
  *   [games] gra.exe=1    1 widoczne, 0 ukryte; kluczem jest nazwa programu albo pełna ścieżka
+ *   Program z „3dfx”, „glide” albo „voodoo” w nazwie widzi Glide zawsze.
  *   [auto]  ścieżka=0 …  wynik przeszukania plików gry, zapisany raz; usunięcie wiersza powtarza je
  */
 #include "g2.h"
@@ -74,6 +75,23 @@ static void scan_dir(const char *dir, int depth)
     }
 }
 
+/* Osobny program dla kart 3dfx (Carma2_3Dfx.exe obok Carma2_D3D.exe): silnik wybrano, uruchamiając go,
+ * a innego w środku nie ma. */
+static int named_for_glide(const char *name)
+{
+    static const char *const w[] = { "3dfx", "glide", "voodoo" };
+    char low[MAX_PATH];
+    int i, k, n;
+
+    lstrcpynA(low, name, sizeof low);
+    CharLowerA(low);
+    for (i = 0; i < 3; i++)
+        for (n = lstrlenA(w[i]), k = 0; k + n <= lstrlenA(low); k++)
+            if (!memcmp(low + k, w[i], n))
+                return 1;
+    return 0;
+}
+
 /* fixed: gra importuje bibliotekę na stałe, więc bez niej w ogóle się nie uruchomi. */
 int g2_visible(int fixed)
 {
@@ -98,6 +116,10 @@ int g2_visible(int fixed)
     }
     if (fixed) {
         tgl_log("rules: %s: widoczne, import na stałe", exe);
+        return 1;
+    }
+    if (named_for_glide(name)) {
+        tgl_log("rules: %s: widoczne, osobny program dla 3dfx", exe);
         return 1;
     }
     r = GetPrivateProfileIntA("auto", exe, -1, G2_INI);

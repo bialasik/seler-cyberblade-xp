@@ -75,6 +75,8 @@ struct g2_ctx {
     int w, h;                   /* rozdzielczość gry */
     int nbuf, has_aux;
     int front, back;            /* indeksy cb[] */
+    int spare;                  /* trzeci bufor dołożony grze, która chciała dwóch (opcja bufs) */
+    int carry;                  /* 1 + bufor, którego obraz back ma dostać przed użyciem; 0: nic (cb.c) */
     int target;                 /* bufor, do którego rysujemy: indeks cb[] */
     int target_front;           /* grRenderBuffer(FRONT) */
     GrColorFormat_t cfmt;
@@ -100,10 +102,12 @@ struct g2_cfg {
     int vsync;                  /* 1 (domyślnie): według grBufferSwap, 0: nigdy nie czeka */
     int gamma;                  /* początkowa gamma razy 100; sterownik Voodoo 3 ma 1,3 */
     int shot;                   /* N > 0: co N-ta klatka do C:\\TRIDTEST\\GLSHOT.IMG (najwyżej 12) */
-    int trace;                  /* N > 0: stan i trójkąty klatki N do logu (cb.c) */
+    int trace;                  /* N > 0: klatka N do GLTRACE.BIN (trace.c) */
     int replay, rmode;          /* N > 0: zapisana lista N razy przy pierwszej zamianie (hang.c) */
     int stop;                   /* N > 0: pomiar klatek 100..N, wynik do logu i koniec gry */
-    int bufs;                   /* 3: trzeci bufor koloru także wtedy, gdy gra chce dwóch */
+    int from;                   /* pierwsza klatka pomiaru (stop), domyślnie 100 */
+    int listmax;                /* największy krok listy w KB (cb.c, step_room), domyślnie 16 */
+    int bufs;                   /* 3 (domyślnie): trzeci bufor koloru także wtedy, gdy gra chce dwóch */
     int scale;                  /* 1: małe tryby zawsze rozciągane do 640x480 (domyślnie: tryb .drv) */
     int tmus;                   /* zgłaszana liczba TMU: 2 (domyślnie) albo 1 */
 };
@@ -119,6 +123,17 @@ void g2_hang(void);                             /* lista stoi: zapis do pliku i 
 
 void g2_replay(int count, int mode);            /* diagnostyka: odtwarzanie zapisanej listy */
 
+/* Zapis klatki trace=N (trace.c); rekordy tylko przy g2_tracing. */
+extern int g2_tracing;
+void g2_trace_frame(void);
+void g2_trace_end(void);
+void g2_trace_state(void);
+void g2_trace_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c);
+void g2_trace_clear(int x0, int y0, int x1, int y1, int color, DWORD c565, int depth, DWORD zval);
+void g2_trace_tex(int t, DWORD off, const void *src, DWORD n);
+void g2_trace_pal(int t, int which, const DWORD *c);
+void g2_trace_lfb(void);
+
 /* rules.c */
 int  g2_visible(int fixed);                     /* 0: gra ma Direct3D albo OpenGL, ukryj Glide */
 
@@ -126,7 +141,7 @@ int  g2_visible(int fixed);                     /* 0: gra ma Direct3D albo OpenG
 int  g2_win_open(HWND hwnd, int w, int h, int nbuf, int naux);
 void g2_win_close(void);
 void g2_win_show(void);
-void g2_win_swap(int interval);
+void g2_win_swap(int interval, int bufs);       /* bufs: ile buforów krąży, 2 albo 3 */
 void g2_win_gamma(float gamma);                 /* rampa DAC */
 void g2_win_detach(void);                       /* DLL_PROCESS_DETACH bez grSstWinClose */
 int  g2_win_extra(struct g2_surf *s, int w, int h, const char *what);
@@ -139,8 +154,10 @@ void g2_cb_reset(void);                         /* nowe okno: rejestry nieznane 
 void g2_cb_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c);
 void g2_cb_clear(int x0, int y0, int x1, int y1, int color, DWORD c565, int depth, DWORD zval);
 void g2_cb_2d(void);                            /* przed kopią lub wypełnieniem 2D w liście */
-void g2_cb_stretch(const struct g2_surf *d, int dw, int dh, const struct g2_surf *s, int sw, int sh);
+void g2_cb_carry(void);                         /* poprzednia klatka gry do tylnego bufora (g2.carry) */
+void g2_cb_stretch(const struct g2_surf *d, int dw, int dh, const struct g2_surf *s, int sw, int sh, int smooth);
 void g2_sync(void);                             /* wszystko narysowane, procesor może pisać */
+void g2_cb_post(void);                          /* zaległe drugie przejście (cb.c) */
 WORD g2_depth_code(FxU16 v);                    /* wartość głębi Glide -> nasz bufor i z powrotem */
 
 /* guutil.c: mgła i kody bufora W (z RetroGPU) */

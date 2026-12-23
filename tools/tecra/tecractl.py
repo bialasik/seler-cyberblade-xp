@@ -384,6 +384,44 @@ def cmd_put(conf, args):
     return 0
 
 
+def cmd_putdir(conf, args):
+    """Cały katalog jednym połączeniem: brakujące podkatalogi zakłada, istniejące pliki nadpisuje."""
+    if not os.path.isdir(args.local):
+        raise AgentError("%s nie jest katalogiem" % args.local)
+    todo = []
+    for root, dirs, files in os.walk(args.local):
+        dirs[:] = [] if args.top else sorted(dirs)
+        rel = os.path.relpath(root, args.local)
+        rdir = args.remote if rel == "." else args.remote + "\\" + rel.replace(os.sep, "\\")
+        todo.append((rdir, [os.path.join(root, f) for f in sorted(files)]))
+    sess = connect(conf, args)
+    t, count, size = time.time(), 0, 0
+    for rdir, files in todo:
+        try:
+            sess.call("MKDIR", rdir)
+        except AgentError:
+            sess.call("LIST", rdir)     # już jest; gdy nie, to jest prawdziwy błąd
+        for f in files:
+            with open(f, "rb") as h:
+                data = h.read()
+            sess.call("PUT", rdir + "\\" + os.path.basename(f), data=data, timeout=120)
+            count += 1
+            size += len(data)
+    say("PUTDIR %s -> %s: plików %d, katalogów %d, %d B w %.1f s" % (
+        args.local, args.remote, count, len(todo), size, time.time() - t))
+    sess.close()
+    return 0
+
+
+def cmd_rm(conf, args):
+    sess = connect(conf, args)
+    for x in args.remote:
+        sess.call("DEL", x)
+    say("DEL: OK" if len(args.remote) == 1 else "DEL: OK, plików %d" % len(args.remote))
+    sess.close()
+    return 0
+
+
 def cmd_get(conf, args):
     sess = connect(conf, args)
     _, data = sess.call("GET", args.remote, timeout=120)
@@ -964,11 +1002,15 @@ def main(argv):
     s = sub.add_parser("put", help="wyślij plik")
     s.add_argument("local")
     s.add_argument("remote")
+    s = sub.add_parser("putdir", help="wyślij cały katalog jednym połączeniem")
+    s.add_argument("--top", action="store_true", help="bez podkatalogów")
+    s.add_argument("local")
+    s.add_argument("remote")
     s = sub.add_parser("get", help="pobierz plik")
     s.add_argument("remote")
     s.add_argument("local")
-    s = sub.add_parser("rm")
-    s.add_argument("remote")
+    s = sub.add_parser("rm", help="usuń pliki (jednym połączeniem)")
+    s.add_argument("remote", nargs="+")
     s = sub.add_parser("mkdir")
     s.add_argument("remote")
     s = sub.add_parser("cp", help="kopia na Tecrze")
@@ -1035,8 +1077,8 @@ def main(argv):
         p.error("run: brak wiersza polecenia")
     handlers = {
         "serve-agent": cmd_serve_agent, "wait": cmd_wait, "ping": cmd_ping, "info": cmd_info,
-        "ls": cmd_ls, "put": cmd_put, "get": cmd_get,
-        "rm": simple("DEL", "remote"), "mkdir": simple("MKDIR", "remote"),
+        "ls": cmd_ls, "put": cmd_put, "putdir": cmd_putdir, "get": cmd_get,
+        "rm": cmd_rm, "mkdir": simple("MKDIR", "remote"),
         "cp": simple("COPY", "src", "dst"), "replace": simple("REPLACE", "dst", "src"),
         "run": cmd_run, "stats": cmd_stats, "hal-events": cmd_hal_events, "hal-mode": simple("HALMODE", "mode"), "hal-new": cmd_hal_new, "mark": simple("MARK", "state"),
         "stream": cmd_stream, "reboot": cmd_reboot, "setup-orig": cmd_setup_orig,

@@ -312,6 +312,186 @@ static void t33(void)
     ct_close();
 }
 
+/* t35: kombinery TMU z trzecim stopniem (docs-pl/43): wypukłości T1 − T0 + alfa, także razy kolor i plus
+ * stała, mieszanie razy kolor na tym, co leży w buforze (2·dst·src), alfa local jako kolor, a w ostatnim
+ * polu dalsza warstwa zasłonięta bliższą. Obraz 0: układ, 1: wzorzec ze wzoru. */
+static void t35(void)
+{
+    enum { TEX, ITER, KONST, PLUS };
+    static const struct { BYTE rf, rfac, cc, depth, back, varied; } m[8] = {
+        { F(SCALE_OTHER_MINUS_LOCAL_ADD_LOCAL_ALPHA), A(ONE), TEX, 0, 0, 0 },
+        { F(SCALE_OTHER_MINUS_LOCAL_ADD_LOCAL_ALPHA), A(ONE), ITER, 0, 0, 0 },
+        { F(SCALE_OTHER_MINUS_LOCAL_ADD_LOCAL_ALPHA), A(ONE), KONST, 1, 0, 0 },
+        { F(SCALE_OTHER_MINUS_LOCAL_ADD_LOCAL_ALPHA), A(ONE), PLUS, 1, 0, 0 },
+        { F(BLEND), A(OTHER_ALPHA), ITER, 1, 1, 1 },
+        { F(SCALE_OTHER_ADD_LOCAL_ALPHA), A(ONE), TEX, 0, 0, 1 },
+        { F(LOCAL_ALPHA), A(NONE), TEX, 0, 0, 1 },
+        { F(BLEND), A(OTHER_ALPHA), ITER, 1, 0, 1 },
+    };
+    static WORD tx[3][64];
+    static uint8_t rgb[640 * 480 * 3];
+    GrTexInfo ti;
+    int t, x, y, i, k, q, layer;
+
+#define I0(x, y) ((((x) * 5 + (y) * 3) & 7) * 24 + 40)
+#define I1(x, y) ((((x) * 3 + (y) * 5) & 7) * 22 + 60)
+#define A0(x, y) ((x) * 30 + 10)
+#define A1(x, y) ((y) * 36)
+    if (ct_open(2, 1) < 0) return;
+    ti.smallLod = ti.largeLod = GR_LOD_8;
+    ti.aspectRatio = GR_ASPECT_1x1;
+    ti.format = GR_TEXFMT_ALPHA_INTENSITY_88;
+    for (y = 0; y < 8; y++)
+        for (x = 0; x < 8; x++) {
+            tx[0][y * 8 + x] = (WORD)(128 << 8 | I0(x, y));
+            tx[1][y * 8 + x] = (WORD)(A0(x, y) << 8 | I0(x, y));
+            tx[2][y * 8 + x] = (WORD)(A1(x, y) << 8 | I1(x, y));
+        }
+    for (t = 0; t < 3; t++) {
+        ti.data = tx[t];
+        gl.grTexDownloadMipMap(t == 2, 0x4000 * (t + 1), GR_MIPMAPLEVELMASK_BOTH, &ti);
+    }
+    gl.grTexSource(GR_TMU1, 0xC000, GR_MIPMAPLEVELMASK_BOTH, &ti);
+    gl.grTexCombine(GR_TMU1, F(LOCAL), A(NONE), F(LOCAL), A(NONE), FXFALSE, FXFALSE);
+    gl.grHints(GR_HINT_STWHINT, 0);
+    gl.grAlphaCombine(F(LOCAL), A(NONE), GR_COMBINE_LOCAL_CONSTANT, GR_COMBINE_OTHER_NONE, FXFALSE);
+    gl.grConstantColorValue(0x40C08040u);
+    gl.grDepthBufferFunction(GR_CMP_LEQUAL);
+    gl.grDepthBufferMode(GR_DEPTHBUFFER_WBUFFER);
+    gl.grDepthMask(FXTRUE);
+    gl.grBufferClear(0, 0, GR_WDEPTHVALUE_FARTHEST);
+    memset(rgb, 0, sizeof rgb);
+    for (k = 0; k < 8; k++)
+        for (layer = m[k].back ? 0 : 1; layer < (k == 7 ? 3 : 2); layer++) {
+            GrVertex v[4];
+            int x0 = 8 + k % 4 * 158, y0 = 8 + k / 4 * 232, pass;
+
+            /* warstwa 0: szare tło, 1: właściwa, 2: dalsza, której nie widać */
+            gl.grDepthBufferMode(m[k].depth ? GR_DEPTHBUFFER_WBUFFER : GR_DEPTHBUFFER_DISABLE);
+            gl.grDepthMask(m[k].depth ? FXTRUE : FXFALSE);
+            gl.grTexSource(GR_TMU0, m[k].varied ? 0x8000 : 0x4000, GR_MIPMAPLEVELMASK_BOTH, &ti);
+            gl.grTexCombine(GR_TMU0, m[k].rf, m[k].rfac, F(LOCAL), A(NONE), FXFALSE, FXFALSE);
+            pass = layer && m[k].back;
+            gl.grAlphaBlendFunction(pass ? GR_BLEND_DST_COLOR : GR_BLEND_ONE, pass ? GR_BLEND_SRC_COLOR : GR_BLEND_ZERO,
+                                    GR_BLEND_ONE, GR_BLEND_ZERO);
+            if (!layer)
+                gl.grColorCombine(F(LOCAL), A(NONE), GR_COMBINE_LOCAL_ITERATED, GR_COMBINE_OTHER_NONE, FXFALSE);
+            else if (m[k].cc == PLUS)
+                gl.grColorCombine(F(SCALE_OTHER_ADD_LOCAL_ALPHA), A(ONE), GR_COMBINE_LOCAL_CONSTANT, GR_COMBINE_OTHER_TEXTURE, FXFALSE);
+            else
+                gl.grColorCombine(F(SCALE_OTHER), m[k].cc == TEX ? A(ONE) : A(LOCAL),
+                                  m[k].cc == KONST ? GR_COMBINE_LOCAL_CONSTANT : GR_COMBINE_LOCAL_ITERATED,
+                                  GR_COMBINE_OTHER_TEXTURE, FXFALSE);
+            for (i = 0; i < 4; i++) {
+                int r = i == 1 || i == 2, d = i >= 2;
+                float w = layer == 2 ? 1.f / 32.f : 1.f / 8.f;
+
+                ct_vtx(&v[i], (float)(x0 + 128 * r), (float)(y0 + 128 * d), layer ? r ? 255 : 64 : 160,
+                       layer ? d ? 255 : 128 : 160, layer ? 200 : 160, 255);
+                v[i].oow = v[i].tmuvtx[0].oow = v[i].tmuvtx[1].oow = w;
+                v[i].tmuvtx[0].sow = v[i].tmuvtx[1].sow = 256.f * r * w;
+                v[i].tmuvtx[0].tow = v[i].tmuvtx[1].tow = 256.f * d * w;
+            }
+            gl.grDrawTriangle(&v[0], &v[1], &v[2]);
+            gl.grDrawTriangle(&v[0], &v[2], &v[3]);
+            for (y = 0; layer == 1 && y < 128; y++)
+                for (x = 0; x < 128; x++) {
+                    int tx0 = x >> 4, ty = y >> 4, it[3], c, b;
+                    int l = I0(tx0, ty), la = m[k].varied ? A0(tx0, ty) : 128, o = I1(tx0, ty), oa = A1(tx0, ty);
+                    static const int kc[3] = { 0xC0, 0x80, 0x40 };
+
+                    it[0] = 64 + (2 * x + 1) * 191 / 256;
+                    it[1] = 128 + (2 * y + 1) * 127 / 256;
+                    it[2] = 200;
+                    if (m[k].rf == F(BLEND))
+                        c = (oa * o + (255 - oa) * l) / 255;
+                    else
+                        c = m[k].rf == F(LOCAL_ALPHA) ? la : m[k].rf == F(SCALE_OTHER_ADD_LOCAL_ALPHA) ? o + la : o - l + la;
+                    c = c < 0 ? 0 : c > 255 ? 255 : c;
+                    for (q = 0; q < 3; q++) {
+                        b = m[k].cc == ITER ? c * it[q] / 255 : m[k].cc == KONST ? c * kc[q] / 255 : m[k].cc == PLUS ? c + 0x40 : c;
+                        if (m[k].back)
+                            b = 2 * b * 160 / 255;
+                        rgb[3 * ((y0 + y) * 640 + x0 + x) + q] = (uint8_t)(b > 255 ? 255 : b);
+                    }
+                }
+        }
+    ct_capture(GR_BUFFER_BACKBUFFER);
+    hx_save_ppm("wzorzec", 640, 480, rgb);
+    gl.grDepthBufferMode(GR_DEPTHBUFFER_DISABLE);
+    gl.grDepthMask(FXFALSE);
+    gl.grAlphaBlendFunction(GR_BLEND_ONE, GR_BLEND_ZERO, GR_BLEND_ONE, GR_BLEND_ZERO);
+    ct_close();
+}
+
+/* t36: test alfa z teksturą o stałej alfie, filtr dwuliniowy (5 wierszy formatów) i najbliższy (kolejne 5).
+ * Kolumny: funkcja, wartość odniesienia, alfa. Wartość 128 mają dokładnie tylko formaty z 8 bitami alfy. */
+static void t36(void)
+{
+    static const BYTE m[22][3] = {
+        { GR_CMP_EQUAL, 255, 255 }, { GR_CMP_NOTEQUAL, 255, 255 }, { GR_CMP_GEQUAL, 255, 255 }, { GR_CMP_LESS, 255, 255 },
+        { GR_CMP_GREATER, 254, 255 }, { GR_CMP_LEQUAL, 254, 255 }, { GR_CMP_EQUAL, 0, 0 }, { GR_CMP_NOTEQUAL, 0, 0 },
+        { GR_CMP_GREATER, 0, 0 }, { GR_CMP_GEQUAL, 1, 0 }, { GR_CMP_LEQUAL, 0, 0 }, { GR_CMP_LESS, 1, 0 },
+        { GR_CMP_GREATER, 128, 255 }, { GR_CMP_GEQUAL, 128, 0 }, { GR_CMP_GREATER, 0, 255 }, { GR_CMP_LEQUAL, 255, 255 },
+        { GR_CMP_GEQUAL, 128, 128 }, { GR_CMP_GREATER, 128, 128 }, { GR_CMP_LEQUAL, 128, 128 }, { GR_CMP_LESS, 128, 128 },
+        { GR_CMP_EQUAL, 128, 128 }, { GR_CMP_NOTEQUAL, 128, 128 },
+    };
+    static const BYTE fmts[5] = { GR_TEXFMT_AP_88, GR_TEXFMT_ALPHA_INTENSITY_88, GR_TEXFMT_ALPHA_8, GR_TEXFMT_ARGB_4444, GR_TEXFMT_ARGB_1555 };
+    static uint8_t rgb[640 * 480 * 3];
+    static WORD tx[3][64];
+    GuTexPalette pal;
+    GrTexInfo ti;
+    int f, k, i, x, y;
+
+    if (ct_open(2, 1) < 0) return;
+    for (i = 0; i < 256; i++) pal.data[i] = 0xFFFFFF;
+    gl.grTexDownloadTable(GR_TMU0, GR_TEXTABLE_PALETTE, &pal);
+    ti.smallLod = ti.largeLod = GR_LOD_8;
+    ti.aspectRatio = GR_ASPECT_1x1;
+    gl.grColorCombine(F(LOCAL), A(NONE), GR_COMBINE_LOCAL_CONSTANT, GR_COMBINE_OTHER_NONE, FXFALSE);
+    gl.grConstantColorValue(0xFFFFFFFFu);
+    gl.grAlphaCombine(F(SCALE_OTHER), A(ONE), GR_COMBINE_LOCAL_NONE, GR_COMBINE_OTHER_TEXTURE, FXFALSE);
+    gl.grTexCombine(GR_TMU0, F(LOCAL), A(NONE), F(LOCAL), A(NONE), FXFALSE, FXFALSE);
+    memset(rgb, 0, sizeof rgb);
+    for (f = 0; f < 10; f++)
+        for (k = 0; k < (f % 5 < 2 ? 22 : 16); k++) {
+            int fmt = fmts[f % 5], a = m[k][2], x0 = 2 + 29 * k, y0 = 3 + 47 * f, r = m[k][1], ok, n = f * 22 + k;
+            GrTextureFilterMode_t fl = f < 5 ? GR_TEXTUREFILTER_BILINEAR : GR_TEXTUREFILTER_POINT_SAMPLED;
+            GrVertex q[4];
+
+            for (i = 0; i < 64; i++)
+                if (fmt == GR_TEXFMT_ALPHA_8) ((BYTE *)tx[0])[i] = (BYTE)a;
+                else tx[0][i] = (WORD)(fmt == GR_TEXFMT_ARGB_4444 ? a >> 4 << 12 : fmt == GR_TEXFMT_ARGB_1555 ? a >> 7 << 15 : a << 8);
+            ti.format = fmt;
+            ti.data = tx[0];
+            gl.grTexDownloadMipMap(GR_TMU0, 0x4000 + 0x100 * n, GR_MIPMAPLEVELMASK_BOTH, &ti);
+            gl.grTexSource(GR_TMU0, 0x4000 + 0x100 * n, GR_MIPMAPLEVELMASK_BOTH, &ti);
+            gl.grTexFilterMode(GR_TMU0, fl, fl);
+            gl.grAlphaTestFunction(m[k][0]);
+            gl.grAlphaTestReferenceValue((GrAlpha_t)r);
+            for (i = 0; i < 4; i++) {
+                int right = i == 1 || i == 2, d = i >= 2;
+                float w = d ? 1.f / 9.f : 1.f / 7.f;
+
+                ct_vtx(&q[i], (float)(x0 + 26 * right), (float)(y0 + 44 * d), 255, 255, 255, 255);
+                q[i].oow = q[i].tmuvtx[0].oow = w;
+                q[i].tmuvtx[0].sow = (13.f + 187.f * right) * w;
+                q[i].tmuvtx[0].tow = (7.f + 171.f * d) * w;
+            }
+            gl.grDrawTriangle(&q[0], &q[1], &q[2]);
+            gl.grDrawTriangle(&q[0], &q[2], &q[3]);
+            ok = m[k][0] == GR_CMP_EQUAL ? a == r : m[k][0] == GR_CMP_NOTEQUAL ? a != r : m[k][0] == GR_CMP_LESS ? a < r
+               : m[k][0] == GR_CMP_LEQUAL ? a <= r : m[k][0] == GR_CMP_GREATER ? a > r : a >= r;
+            for (y = 0; ok && y < 44; y++)
+                for (x = 0; x < 26 * 3; x++)
+                    rgb[3 * ((y0 + y) * 640 + x0) + x] = 255;
+        }
+    ct_capture(GR_BUFFER_BACKBUFFER);
+    hx_save_ppm("wzorzec", 640, 480, rgb);
+    gl.grAlphaTestFunction(GR_CMP_ALWAYS);
+    ct_close();
+}
+
 /* t34: pola wierzchołka, których stan nie używa, mogą zawierać śmieci (Uprising w trybie W nie wypełnia
  * ooz). Obraz 0 ze śmieciami, 1 z zerami: mają być takie same, a układ nie może stanąć. Stan jak w grze:
  * bufor W, klucz koloru, mieszanie, wąskie trójkąty, tekstury ładowane w trakcie rysowania. */
@@ -377,8 +557,134 @@ static void t34(void)
     ct_close();
 }
 
+/* t37: gra z dwoma buforami widzi po zamianie w tylnym swoją poprzednią klatkę, także gdy biblioteka
+ * dołożyła trzeci (bufs=3). Losowe klatki: prostokąty, czyszczenie całości i części, sama głębia, LFB,
+ * rysowanie do przedniego, klatki puste, zamiany z czekaniem i bez. Obrazy 0 i 2: bufor tylny i przedni,
+ * 1 i 3: to samo z modelu. */
+static void t37(void)
+{
+    static uint8_t m[2][640 * 480 * 3];
+    static WORD px[128 * 96];
+    int f, n, i, x, y, b = 1;
+
+    if (ct_open(2, 1) < 0) return;
+    gl.grColorCombine(F(LOCAL), A(NONE), GR_COMBINE_LOCAL_CONSTANT, GR_COMBINE_OTHER_NONE, FXFALSE);
+    gl.grDepthBufferMode(GR_DEPTHBUFFER_ZBUFFER);
+    gl.grDepthBufferFunction(GR_CMP_ALWAYS);
+    memset(m, 0, sizeof m);
+    rnd_s = 7;
+    for (f = 0; f < 90; f++) {
+        for (n = (int)(rnd() % 4); n > 0; n--) {
+            DWORD r = rnd() & 31, g = rnd() & 63, l = rnd() & 31;
+            DWORD c = (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (l << 3 | l >> 2);
+            int x0 = (int)(rnd() % 500), y0 = (int)(rnd() % 380), op = (int)(rnd() % 8), t = b;
+            int x1 = x0 + 1 + (int)(rnd() % (DWORD)(640 - x0)), y1 = y0 + 1 + (int)(rnd() % (DWORD)(480 - y0));
+
+            if (op == 0) {
+                x0 = y0 = 0, x1 = 640, y1 = 480;
+                gl.grBufferClear(c, 0, 0xFFFF);
+            } else if (op == 1) {
+                gl.grClipWindow((FxU32)x0, (FxU32)y0, (FxU32)x1, (FxU32)y1);
+                gl.grBufferClear(c, 0, 0xFFFF);
+                gl.grClipWindow(0, 0, 640, 480);
+            } else if (op == 2) {
+                x1 = x0 + 128, y1 = y0 + 96;
+                for (i = 0; i < 128 * 96; i++) px[i] = (WORD)(r << 11 | g << 5 | l);
+                gl.grLfbWriteRegion(GR_BUFFER_BACKBUFFER, (FxU32)x0, (FxU32)y0, GR_LFB_SRC_FMT_565, 128, 96, 256, px);
+            } else if (op == 3) {
+                gl.grColorMask(FXFALSE, FXFALSE);
+                gl.grBufferClear(c, 0, 0xFFFF);
+                gl.grColorMask(FXTRUE, FXFALSE);
+                x1 = x0;
+            } else {
+                GrVertex v[4];
+
+                if (op == 4) {
+                    gl.grRenderBuffer(GR_BUFFER_FRONTBUFFER);
+                    t = !b;
+                }
+                gl.grConstantColorValue(c);
+                for (i = 0; i < 4; i++)
+                    ct_vtx(&v[i], (float)(i == 1 || i == 2 ? x1 : x0), (float)(i >= 2 ? y1 : y0), 0, 0, 0, 255);
+                gl.grDrawTriangle(&v[0], &v[1], &v[2]);
+                gl.grDrawTriangle(&v[0], &v[2], &v[3]);
+                gl.grRenderBuffer(GR_BUFFER_BACKBUFFER);
+            }
+            for (y = y0; y < y1; y++)
+                for (x = x0; x < x1; x++) {
+                    uint8_t *d = &m[t][3 * (y * 640 + x)];
+                    d[0] = (uint8_t)(c >> 16), d[1] = (uint8_t)(c >> 8), d[2] = (uint8_t)c;
+                }
+        }
+        gl.grBufferSwap(rnd() % 3 ? 1 : 0);
+        b = !b;
+    }
+    ct_capture(GR_BUFFER_BACKBUFFER);
+    hx_save_ppm("tylny", 640, 480, m[b]);
+    ct_capture(GR_BUFFER_FRONTBUFFER);
+    hx_save_ppm("przedni", 640, 480, m[!b]);
+    ct_close();
+}
+
+/* t38: tekstura podmieniana pod tym samym adresem tuż przed trójkątem, który jej używa, przy zajętym
+ * układzie. Kolumny: rozmiar 256, 128, 64 i 32. Pole z innym kolorem niż we wzorcu to teksele wzięte, zanim
+ * nowa treść dotarła do pamięci TMU. Trzy obrazy z różnych chwil. */
+static void t38(void)
+{
+    static const BYTE lod[4] = { GR_LOD_256, GR_LOD_128, GR_LOD_64, GR_LOD_32 };
+    static uint8_t rgb[640 * 480 * 3];
+    static WORD tx[256 * 256];
+    GrTexInfo ti;
+    int f, k, i, x, y;
+
+    if (ct_open(2, 0) < 0) return;
+    ti.aspectRatio = GR_ASPECT_1x1;
+    ti.format = GR_TEXFMT_RGB_565;
+    ti.data = tx;
+    gl.grTexCombineFunction(GR_TMU0, GR_TEXTURECOMBINE_DECAL);
+    gl.grColorCombine(F(SCALE_OTHER), A(ONE), GR_COMBINE_LOCAL_NONE, GR_COMBINE_OTHER_TEXTURE, FXFALSE);
+    for (f = 0; f < 60; f++) {
+        gl.grBufferClear(0, 0, 0);
+        for (k = 0; k < 16; k++) {
+            int s = k % 4, n = 256 >> s, x0 = 160 * s, y0 = 120 * (k / 4);
+            WORD c = (WORD)((f * 16 + k) * 0x2B51 ^ 0x5A5A);
+            GrVertex v[4];
+
+            for (i = 0; i < n * n; i++) tx[i] = c;
+            ti.smallLod = ti.largeLod = lod[s];
+            gl.grTexDownloadMipMap(GR_TMU0, 0x40000u * (FxU32)s, GR_MIPMAPLEVELMASK_BOTH, &ti);
+            gl.grTexSource(GR_TMU0, 0x40000u * (FxU32)s, GR_MIPMAPLEVELMASK_BOTH, &ti);
+            for (i = 0; i < 4; i++) {
+                int r = i == 1 || i == 2, d = i >= 2;
+
+                ct_vtx(&v[i], (float)(x0 + 160 * r), (float)(y0 + 120 * d), 255, 255, 255, 255);
+                v[i].tmuvtx[0].sow = (float)(256 * r);
+                v[i].tmuvtx[0].tow = (float)(256 * d);
+            }
+            gl.grDrawTriangle(&v[0], &v[1], &v[2]);
+            gl.grDrawTriangle(&v[0], &v[2], &v[3]);
+            for (y = y0; y < y0 + 120; y++)
+                for (x = x0; x < x0 + 160; x++) {
+                    uint8_t *d = &rgb[3 * (y * 640 + x)];
+                    d[0] = (uint8_t)((c >> 8 & 0xF8) | c >> 13), d[1] = (uint8_t)((c >> 3 & 0xFC) | (c >> 9 & 3));
+                    d[2] = (uint8_t)(c << 3 | (c >> 2 & 7));
+                }
+        }
+        if (f % 20 == 19) {
+            ct_capture(GR_BUFFER_BACKBUFFER);
+            hx_save_ppm("wzorzec", 640, 480, rgb);
+        }
+        gl.grBufferSwap(0);
+    }
+    ct_close();
+}
+
 const ct_test ct_tmu_tests[] = {
+    { "t38", t38, "texture replaced right before use" },
+    { "t37", t37, "double buffer contract with a third buffer" },
     { "t34", t34, "unused vertex fields" },
+    { "t35", t35, "TMU combine with a third stage" },
+    { "t36", t36, "alpha test on filtered texture alpha" },
     { "t33", t33, "clear under cockpit" },
     { "t32", t32, "scaled resolutions" },
     { "t30", t30, "two TMU combine" },

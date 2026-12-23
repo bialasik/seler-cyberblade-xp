@@ -244,6 +244,8 @@ static void put(int t, DWORD off, const BYTE *src, DWORD n)
         return;
     p0 = off >> PAGE_SH;
     p1 = (off + n - 1) >> PAGE_SH;
+    if (g2_tracing)
+        g2_trace_tex(t, off, src, n);
     wserial++;
     for (p = p0; p <= p1; p++) {
         b |= busy(used[t][p]);
@@ -399,7 +401,18 @@ FX_ENTRY(void) grTexDownloadTablePartial(GrChipID_t t, GrTexTable_t type, void *
     if (ch || !p->serial) {
         p->serial = ++pserial;
         G2_DIRTY();
+        if (g2_tracing)
+            g2_trace_pal(t == GR_TMU1, (int)(p - vpal[t == GR_TMU1]), p->c);
     }
+}
+
+void g2_tex_trace_pals(void)
+{
+    int t, i;
+
+    for (t = 0; t < g2_cfg.tmus; t++)
+        for (i = 0; i < PV_OWN; i++)
+            g2_trace_pal(t, i, vpal[t][i].c);
 }
 
 FX_ENTRY(void) grTexDownloadTable(GrChipID_t t, GrTexTable_t type, void *data)

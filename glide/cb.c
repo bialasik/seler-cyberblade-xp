@@ -40,13 +40,21 @@ static struct {
     DWORD zkey;
     float yflip;                /* początek u dołu: y = yflip − y */
     int flip;
+    int flat;                   /* kolory stałe w całym stanie: fdiff, fspec */
+    DWORD fdiff, fspec;
     int cullsign;               /* trójkąt z polem tego znaku odpada (0: rysujemy oba) */
     float us[2], vs[2];         /* skala współrzędnych tekstur: 1/256 razy proporcje */
     int st_tmu[2], w_tmu[2];    /* z którego tmuvtx współrzędne i 1/w */
     int rhw;                    /* 1/w dla układu: -1 z wierzchołka, 0 albo 1 z tmuvtx */
     int nost;                   /* gra nie podaje współrzędnych: układ czyta teksel 0 */
     int rewrap;                 /* bit 2·i: s, bit 2·i+1: t jednostki i się zawija */
+    int post;                   /* tyle trójkątów czeka najwyżej na drugie przejście, 0: nie ma go */
+    int npost;
 } cb;
+
+/* Drugie przejście: x, y, z, 1/w i kolor wierzchołków dokładnie tak, jak poszły w pierwszym. */
+#define POST_MAX 128
+static DWORD post_v[POST_MAX][3][5];
 
 void g2_cb_reset(void)
 {
@@ -58,6 +66,7 @@ void g2_cb_reset(void)
 
 void g2_sync(void)
 {
+    g2_cb_post();
     if (tgl_list.ok)
         tgl_list_sync();
 }
@@ -107,6 +116,27 @@ static void zrep(void)
         g2_once(5, "cb: zmiana trybu Z na W albo odwrotnie w trakcie klatki");
 }
 
+/* Filtr dwuliniowy układu ucina ułamki w obu krokach: stała alfa 255 dochodzi do testu jako 253–255, a
+ * dokładnie przechodzą tylko wartości z zerową młodszą tetradą (docs/08). Próg przesuwamy o tę stratę,
+ * żeby teksel równy progowi dał ten sam wynik co na Voodoo (np. „równe 255” dla wyciętych drzew). */
+static DWORD alpha_test(int f, int ref, int loss)
+{
+    int t = ref, lo;
+
+    if (loss && !(ref == 255 && (f == GR_CMP_GREATER || f == GR_CMP_LEQUAL))) {
+        if (f == GR_CMP_GREATER || f == GR_CMP_LEQUAL) {        /* a > r to a >= r + 1 */
+            f = f == GR_CMP_GREATER ? GR_CMP_GEQUAL : GR_CMP_LESS;
+            t++;
+        } else if (ref == 255)                                  /* powyżej 255 nic nie ma */
+            f = f == GR_CMP_EQUAL ? GR_CMP_GEQUAL : f == GR_CMP_NOTEQUAL ? GR_CMP_LESS : f;
+        lo = t & ~15;
+        if (f != GR_CMP_EQUAL && f != GR_CMP_NOTEQUAL)
+            lo += (t & 15) != 0;
+        t = t - loss > lo ? t - loss : lo;
+    }
+    return (DWORD)f << 29 | (DWORD)t << 16;
+}
+
 static void eval(void)
 {
     static const BYTE rev[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };      /* mniejsze <-> większe */
@@ -116,6 +146,9 @@ static void eval(void)
     const struct g2_surf *t = &g2.cb[g2.target];
     int x0 = s->cx0, x1 = s->cx1, y0 = s->cy0, y1 = s->cy1, i, zt, zw, func;
 
+    g2_cb_post();
+    if (!g2.target_front)
+        g2_cb_carry();
     g2.dirty = 0;
     zrep();
     g2_comb_eval();
@@ -129,6 +162,10 @@ static void eval(void)
             en |= cb.units == 2 ? EN_TEX0 | EN_TEX1 : EN_TEX0;
     }
     cb.iter = pl->dk == DK_ITER && pl->ak == DK_ITER && !pl->sk;
+    if ((cb.flat = !cb.iter && g2_comb_flat()) != 0) {
+        static const GrVertex zero;
+        g2_comb_vertex(&zero, &cb.fdiff, &cb.fspec);
+    }
 
     /* głębia */
     cb.zconst = s->zmode == GR_DEPTHBUFFER_ZBUFFER_COMPARE_TO_BIAS
@@ -171,7 +208,7 @@ static void eval(void)
     r[S2C34] = 0xE0000000u;
     if (s->atest != GR_CMP_ALWAYS) {
         en |= EN_ATEST;
-        r[S2C34] = (DWORD)(s->atest & 7) << 29 | (DWORD)s->aref << 16;
+        r[S2C34] = alpha_test(s->atest & 7, s->aref, pl->aloss);
     }
     r[S2C3C] = 0x41000000u;
     if (!(s->bsrc == GR_BLEND_ONE && s->bdst == GR_BLEND_ZERO)) {
@@ -241,6 +278,8 @@ static void eval(void)
     r[S2C04] = en;
     r[S2C30] = r[S2C38] = 0;
 
+    /* Bez zapisu głębi zasłonięte warstwy przechodzą oba kroki, więc trójkąty muszą iść pojedynczo. */
+    cb.post = !pl->post || cb.units != 2 ? 0 : zt && zw ? POST_MAX : 1;
     cb.cullsign = s->cull == GR_CULL_NEGATIVE ? -1 : s->cull == GR_CULL_POSITIVE ? 1 : 0;
     cb.needw = cb.units || cb.wbuf || cb.fog == GR_FOG_WITH_TABLE;
     cb.nost = !g2.t[0].iter && !g2.t[1].iter;
@@ -316,14 +355,29 @@ void g2_cb_tex_changed(void)
  * stanu próg wraca (soft). */
 static DWORD *soft;
 
+/* Uruchomienie listy to kilkanaście odczytów rejestrów (ok. 10 us procesora). Gdy układ przy nim stoi,
+ * procesor nie nadąża i drobne listy tylko go spowalniają: krok rośnie do listmax KB. Gdy układ pracuje,
+ * wraca krok najmniejszy, żeby koniec jego pracy zauważyć od razu (docs-pl/43, Carmageddon 2). */
+static int step_room(DWORD words)
+{
+    DWORD run = tgl_list.serial, ext = tgl_prof.extend;
+    int r = tgl_list_room(words);
+
+    if (tgl_prof.extend != ext)
+        tgl_cfg.listkb = 1;
+    else if (tgl_list.serial != run && tgl_cfg.listkb < g2_cfg.listmax)
+        tgl_cfg.listkb *= 2;
+    return r;
+}
+
 static int room(DWORD words)
 {
     int r;
 
     soft = NULL;
     if (words <= 200)
-        return tgl_list_room(words);
-    r = tgl_list_room(100);
+        return step_room(words);
+    r = step_room(100);
     if (r != TGL_HW_OK)
         return r;
     soft = tgl_list.end;
@@ -439,6 +493,8 @@ static inline DWORD *vertex(DWORD *p, const GrVertex *v, const struct xy *q)
     *(float *)(p + 3) = w;
     if (cb.iter)
         d = color(v);
+    else if (cb.flat)
+        d = cb.fdiff, sp = cb.fspec;
     else
         g2_comb_vertex(v, &d, &sp);
     p[4] = d;
@@ -479,6 +535,21 @@ static void tri(const GrVertex *a, const GrVertex *b, const GrVertex *c)
     if (!p)
         return;
     *p++ = cb.cmd;
+    if (cb.post) {
+        DWORD t[3][16], *d = post_v[cb.npost][0];
+        int i;
+
+        for (i = 0; i < 3; i++, d += 5) {
+            vertex(t[i], v[i], &q[i]);
+            CopyMemory(p + i * cb.vw, t[i], (size_t)cb.vw * 4);
+            CopyMemory(d, t[i], 20);
+        }
+        tgl_list.p = p + 3 * cb.vw;
+        g2.tris++;
+        if ((t[0][4] & t[1][4] & t[2][4] & 0xFFFFFF) != 0xFFFFFF && ++cb.npost >= cb.post)
+            g2_cb_post();
+        return;
+    }
     p = vertex(p, a, &q[0]);
     p = vertex(p, b, &q[1]);
     p = vertex(p, c, &q[2]);
@@ -638,39 +709,50 @@ static void zpass(const GrVertex *a, const GrVertex *b, const GrVertex *c)
 
 static void color_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c);
 
-#define TRACING (g2_cfg.trace && g2.frame == (DWORD)g2_cfg.trace)
-
-/* Klatka trace=N w logu: S stan (po zmianie), T trójkąt (x, y w pikselach, 1/w razy 10^6, z). */
-static void trace_state(void)
+/* Drugie przejście: bufor razy kolor wierzchołków zebranych trójkątów (g2_plan.post). Tam, gdzie pierwsze
+ * zapisało głębię, rysuje tylko na niej. cb.regs to jeszcze stan pierwszego. */
+void g2_cb_post(void)
 {
-    const struct g2_state *s = &g2.s;
-    int i;
+    DWORD r[NREG], *p;
+    int i, k, full, n = cb.npost;
 
-    tgl_log("S cc %d/%d/%d/%d/%d ac %d/%d/%d/%d/%d konst %08x bl %d,%d at %d/%d z %d/%d/%d bias %d cull %d org %d mask %d ck %d/%08x",
-            s->cc.func, s->cc.factor, s->cc.local, s->cc.other, s->cc.invert,
-            s->ac.func, s->ac.factor, s->ac.local, s->ac.other, s->ac.invert, s->konst, s->bsrc, s->bdst,
-            s->atest, s->aref, s->zmode, s->zfunc, s->zmask, s->zbias, s->cull, s->origin, s->rgbmask,
-            s->chroma, s->chromaval);
-    tgl_log("S  fog %x/%08x clip %d,%d-%d,%d target %d skip %d wbuf %d zrep %d zpass %d zkey %x", s->fogmode, s->fogcolor,
-            s->cx0, s->cy0, s->cx1, s->cy1, g2.target, cb.skip, cb.wbuf, g2.zrep, cb.zpass, cb.zkey);
-    for (i = 0; i < G2_TMUS; i++)
-        tgl_log("S  t%d %x lod %d-%d asp %d fmt %d min %d mag %d c %d,%d mip %d rgb %d/%d a %d/%d valid %d", i, g2.t[i].addr,
-                g2.t[i].lsmall, g2.t[i].llarge, g2.t[i].aspect, g2.t[i].fmt, g2.t[i].minf, g2.t[i].magf, g2.t[i].cs,
-                g2.t[i].ct, g2.t[i].mip, g2.t[i].rf, g2.t[i].rfac, g2.t[i].af, g2.t[i].afac, g2.t[i].valid);
-}
+    if (!n)
+        return;
+    cb.npost = 0;
+    if (tgl_kq)
+        tgl_list_take_slow();
+    room(2 * NREG + 8 + 16 * (DWORD)n);
+    soft = NULL;
+    if (!tgl_list.ok)
+        return;
+    memcpy(r, cb.regs, sizeof r);
+    r[S2C04] = EN_BASE | EN_BLEND | (r[S2C04] & (EN_ZTEST | EN_DITHER));
+    if (cb.post > 1)
+        r[S2C28] = (r[S2C28] & 0x1FFFFFFFu) | (DWORD)GR_CMP_EQUAL << 29;
+    r[S2C3C] = blend(GR_BLEND_ZERO, 1) << 16 | blend(GR_BLEND_SRC_COLOR, 0);
+    p = tgl_list.p;
+    full = tgl_list.fresh || tgl_list.owner != &cb;
+    if (tgl_list.owner != &cb && !tgl_list.fresh)
+        g2_tex_banks_lost();
+    for (i = 0; i < NREG; i++)
+        if (full || cb.sent[i] != r[i]) {
+            *p++ = REG(st_reg[i]);
+            *p++ = cb.sent[i] = r[i];
+        }
+    if (full)
+        cb.sent_ntb = 0;
+    *p++ = cb.sent_fmt = 0xFFC3E020u;
+    for (i = 0; i < n; i++) {
+        const DWORD *s = post_v[i][0];
 
-static void trace_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c)
-{
-#define V(v) (int)v->x, (int)v->y, (int)(v->oow * 1e6f), (int)v->ooz
-    if (g2.s.zmode > GR_DEPTHBUFFER_WBUFFER) {
-        const DWORD *d = (const DWORD *)a;
-        tgl_log("V x %08x %08x z %08x rgb %08x %08x %08x ooz %08x a %08x oow %08x st %08x %08x %08x", d[0], d[1], d[2], d[3],
-                d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11]);
+        *p++ = 0xFFE88081u;
+        for (k = 0; k < 15; k++)
+            *p++ = s[k];
     }
-    tgl_log("T %d,%d,%d,%d %d,%d,%d,%d %d,%d,%d,%d rgba %d %d %d %d st %d %d %d", V(a), V(b), V(c),
-            (int)a->r, (int)a->g, (int)a->b, (int)a->a, (int)(a->tmuvtx[0].sow * 1e3f), (int)(a->tmuvtx[0].tow * 1e3f),
-            (int)(a->tmuvtx[0].oow * 1e6f));
-#undef V
+    tgl_list.p = p;
+    tgl_list.fresh = 0;
+    tgl_list.owner = &cb;
+    need_state = 1;
 }
 
 /* Licznik 1/w w Voodoo ma 16 bitów części całkowitej, więc 65536 zawija się do zera, czyli do najdalszej
@@ -697,10 +779,10 @@ void g2_cb_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c)
         eval();
         need_state = 1;
     }
-    if (TRACING) {
+    if (g2_tracing) {
         if (st)
-            trace_state();
-        trace_tri(a, b, c);
+            g2_trace_state();
+        g2_trace_tri(a, b, c);
     }
     if (cb.skip || !g2.open)
         return;
@@ -796,7 +878,7 @@ static int fill(const struct g2_surf *s, int x, int y, int w, int h, DWORD v)
 /* Cała klatka gry rozciągnięta na ekran jednym trójkątem z filtrem dwuliniowym (rejestry jak scale3d
  * w hal/newhal.c). Środki skrajnych pikseli trafiają w środki skrajnych tekseli, więc filtr nie sięga
  * poza obraz. */
-void g2_cb_stretch(const struct g2_surf *d, int dw, int dh, const struct g2_surf *s, int sw, int sh)
+void g2_cb_stretch(const struct g2_surf *d, int dw, int dh, const struct g2_surf *s, int sw, int sh, int smooth)
 {
     DWORD lw = 1, lh = 1, *p, i;
     float kx = (float)(sw - 1) / (float)(dw - 1), ky = (float)(sh - 1) / (float)(dh - 1), u[2], v[2];
@@ -833,7 +915,7 @@ void g2_cb_stretch(const struct g2_surf *d, int dw, int dh, const struct g2_surf
     R(0x2DB0, (lh << 12 | 1u << lh) << 16);
     R(0x2DC8, lw << 28 | lh << 20 | 0xFFu);
     R(0x2DD4, (4096u >> lw) << 16 | 4096u >> lh);
-    R(0x2D30, 0x92400u);
+    R(0x2D30, smooth ? 0x92400u : 0);
 #undef R
     *p++ = 0xFFC3E020u | 0x0C00u;
     *p++ = 0xFFE88081u;
@@ -847,8 +929,22 @@ void g2_cb_stretch(const struct g2_surf *d, int dw, int dh, const struct g2_surf
         *(float *)p++ = v[i == 2];
     }
     tgl_list.p = p;
+    tgl_list.fresh = 0;                         /* 2D po tym trójkącie dopiero w nowej liście (g2_cb_2d) */
     tgl_list.owner = NULL;                      /* następny trójkąt wysyła cały stan */
     cb.sent_ntb = 0;
+}
+
+/* Gra z dwoma buforami oczekuje po zamianie w tylnym swojej poprzedniej klatki. Gdy krążą trzy, dostaje ją
+ * skopiowaną, zanim użyje bufora; pełne czyszczenie kopię znosi. Kopiuje silnik 3D, bo na koniec tak dużej
+ * kopii 2D trójkąty z tej samej listy nie czekają: stara klatka przykrywała początek nowej (Uprising). */
+void g2_cb_carry(void)
+{
+    int from = g2.carry - 1;
+
+    if (from < 0)
+        return;
+    g2.carry = 0;
+    g2_cb_stretch(&g2.cb[g2.back], g2.w, g2.h, &g2.cb[from], g2.w, g2.h, 0);
 }
 
 void g2_cb_clear(int x0, int y0, int x1, int y1, int color, DWORD c565, int depth, DWORD zval)
@@ -857,10 +953,16 @@ void g2_cb_clear(int x0, int y0, int x1, int y1, int color, DWORD c565, int dept
     if (y0 < 0) y0 = 0;
     if (x1 > g2.w) x1 = g2.w;
     if (y1 > g2.h) y1 = g2.h;
-    if (TRACING)
-        tgl_log("C %d,%d-%d,%d kolor %d %04x głębia %d %04x", x0, y0, x1, y1, color, c565, depth, zval);
+    if (g2_tracing)
+        g2_trace_clear(x0, y0, x1, y1, color, c565, depth, zval);
     if (x1 <= x0 || y1 <= y0)
         return;
+    g2_cb_post();
+    if (color && !g2.target_front) {
+        if (!x0 && !y0 && x1 == g2.w && y1 == g2.h)
+            g2.carry = 0;
+        g2_cb_carry();
+    }
     if (color)
         fill(&g2.cb[g2.target], x0, y0, x1 - x0, y1 - y0, c565);
     if (depth && g2.has_aux) {

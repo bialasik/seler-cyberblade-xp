@@ -13,6 +13,7 @@
 #define OP_SEL2   0x0C00
 #define OP_MOD    0x0010
 #define OP_ADD    0x0504
+#define OP_ADDS   0x0544        /* arg1 + arg2 − 1/2 */
 #define OP_SUB    0x0084
 #define OP_BLDA   0x0CA0        /* arg1·Da + arg2·(1 − Da), Da: alfa wierzchołka */
 #define OP_BLTA   0x0CA8        /* arg1·Ta + arg2·(1 − Ta) */
@@ -131,6 +132,12 @@ other:
     return 1;
 }
 
+/* Czy operacja koloru czyta alfę rozproszoną: postacie z by_alpha. */
+static int reads_da(DWORD op, DWORD arg)
+{
+    return op == OP_BLDA || (arg & (C1(3) | C1A)) == (C1(S_DIFF) | C1A) || (arg & (C2(3) | C2A)) == (C2(S_DIFF) | C2A);
+}
+
 /* Kolor. Zwraca 1, gdy potrzebna tekstura, a 2, gdy sam stopień układu bez tekstury. */
 static int color(struct g2_plan *p, int ia, DWORD *op, DWORD *arg)
 {
@@ -166,10 +173,11 @@ static int color(struct g2_plan *p, int ia, DWORD *op, DWORD *arg)
                 approx("kolor T - L ze współczynnikiem", c);
             *op = OP_SUB;
             p->dk = DK_L;
-        } else if (cl || y) {
-            p->sk = SK_A;
-        } else if (one) {
-            *op = OP_SEL1;
+        } else {
+            if (cl || y)
+                p->sk = SK_A;
+            if (one)
+                *op = OP_SEL1;
         }
         p->spec_add = p->sk != SK_NONE;
         return 1;
@@ -267,10 +275,12 @@ static int alpha(struct g2_plan *p, DWORD *op, DWORD *arg)
 }
 
 /* Kombiner TMU 0: wynik z local (tekstura TMU 0) i other (wynik TMU 1). MUL z dopełnieniem albo z alfą
- * local w kolorze; pozostałe wymagają gołych tekstur na wejściu drugiego stopnia. */
-enum { TO_LOCAL, TO_OTHER, TO_MUL, TO_ADD, TO_SUB, TO_SMOOTH, TO_BLA, TO_BOA, TO_LOD, TO_OOA, TO_CONST };
-#define TF_N 1
-#define TF_A 2
+ * local w kolorze; pozostałe wymagają gołych tekstur na wejściu drugiego stopnia. BUMP: other − local +
+ * alfa local, wypukłości z dwóch przesuniętych kopii mapy wysokości. */
+enum { TO_LOCAL, TO_OTHER, TO_MUL, TO_ADD, TO_SUB, TO_SMOOTH, TO_BLA, TO_BOA, TO_BUMP, TO_LOD, TO_OOA, TO_CONST };
+#define TF_N 1          /* współczynnik odwrócony */
+#define TF_A 2          /* alfa local zamiast koloru */
+#define TF_X 4          /* tylko w przybliżeniu */
 
 static int tmu_kind(int func, int fac, int inv, int alpha, int *fl)
 {
@@ -289,12 +299,34 @@ static int tmu_kind(int func, int fac, int inv, int alpha, int *fl)
             return TO_OOA;
         if ((fac & 7) == GR_COMBINE_FACTOR_LOCAL_ALPHA && !alpha)
             *fl |= TF_A;
+        if (!(fac & 7) || (fac & 7) > GR_COMBINE_FACTOR_LOCAL_ALPHA)
+            *fl |= TF_X;
         return TO_MUL;
+    case GR_COMBINE_FUNCTION_LOCAL:
+        return TO_LOCAL;
+    case GR_COMBINE_FUNCTION_LOCAL_ALPHA:
+        *fl = alpha ? 0 : TF_A;
+        return TO_LOCAL;
     case GR_COMBINE_FUNCTION_SCALE_OTHER_ADD_LOCAL:
     case GR_COMBINE_FUNCTION_SCALE_OTHER_ADD_LOCAL_ALPHA:
-        return fac == 0 ? TO_LOCAL : fac == GR_COMBINE_FACTOR_ONE_MINUS_LOCAL ? TO_SMOOTH : TO_ADD;
+        *fl = !alpha && func == GR_COMBINE_FUNCTION_SCALE_OTHER_ADD_LOCAL_ALPHA ? TF_A : 0;
+        if (fac == 0)
+            return TO_LOCAL;
+        if (fac == GR_COMBINE_FACTOR_ONE_MINUS_LOCAL && !*fl)
+            return TO_SMOOTH;
+        if (!one)
+            *fl |= TF_X;
+        return TO_ADD;
     case GR_COMBINE_FUNCTION_SCALE_OTHER_MINUS_LOCAL:
+        if (!one)
+            *fl = TF_X;
         return TO_SUB;
+    case GR_COMBINE_FUNCTION_SCALE_OTHER_MINUS_LOCAL_ADD_LOCAL_ALPHA:
+        if (!alpha) {
+            *fl = fac == 0 ? TF_A : one ? 0 : TF_X;
+            return fac == 0 ? TO_LOCAL : TO_BUMP;
+        }
+        /* fall through: dla alfy local i alfa local to jedno */
     case GR_COMBINE_FUNCTION_SCALE_OTHER_MINUS_LOCAL_ADD_LOCAL:
         *fl = n;
         if (one)
@@ -303,9 +335,12 @@ static int tmu_kind(int func, int fac, int inv, int alpha, int *fl)
         case GR_COMBINE_FACTOR_LOCAL_ALPHA: return TO_BLA;
         case GR_COMBINE_FACTOR_OTHER_ALPHA: return TO_BOA;
         case GR_COMBINE_FACTOR_LOD_FRACTION: return TO_LOD;
-        default: return TO_LOCAL;
+        default:
+            *fl = fac == 0 ? 0 : TF_X;
+            return TO_LOCAL;
         }
     default:
+        *fl = TF_X;
         return TO_LOCAL;
     }
 }
@@ -316,6 +351,25 @@ static void tmu_approx(int id)
 
     g2_once(id, "comb: przybliżenie dwóch TMU: kolor %x/%x, alfa %x/%x, kombiner koloru %x/%x", t->rf, t->rfac,
             t->af, t->afac, g2.s.cc.func, g2.s.cc.factor);
+}
+
+/* Voodoo ma za teksturami trzeci stopień (razy kolor), układ nie. Gdy piksel jest iloczynem źródła i tego,
+ * co leży w buforze, kolor może domnożyć osobne przejście: dst·B po narysowaniu samych tekstur. */
+static int post_ok(const struct g2_plan *p, DWORD cop, DWORD carg)
+{
+    const struct g2_state *s = &g2.s;
+
+    return cop == OP_MOD && carg == (C1(S_TEX) | C2(S_DIFF)) && !p->sk && !s->cc.invert && !(s->fogmode & 0xFF)
+        && s->atest == GR_CMP_ALWAYS && !s->chroma && s->rgbmask
+        && ((s->bsrc == GR_BLEND_ONE && s->bdst == GR_BLEND_ZERO)
+            || ((s->bsrc == GR_BLEND_DST_COLOR || s->bsrc == GR_BLEND_ZERO)
+                && (s->bdst == GR_BLEND_SRC_COLOR || s->bdst == GR_BLEND_ZERO)));
+}
+
+/* Alfa tekstury zamiast jej koloru w argumencie stopnia 0. */
+static WORD tex_alpha(DWORD arg)
+{
+    return (WORD)((arg >> 12 & 3) == S_TEX ? arg | C1A : (arg >> 8 & 3) == S_TEX ? arg | C2A : arg);
 }
 
 /* Jednostki układu dla kombinerów TMU. ct, at: kolor i alfa używają tekstury; op i arg to stan
@@ -332,14 +386,19 @@ static void tmus(struct g2_plan *p, int ct, int at, DWORD cop, DWORD carg, DWORD
     p->cop[0] = (WORD)cop;
     p->aop[0] = (WORD)aop;
     p->arg[0] = (WORD)(carg | aarg);
-    if (g2_cfg.tmus < 2 || !u->valid)
-        return;
-    if (!t->valid) {
+    if (g2_cfg.tmus == 2 && !t->valid && u->valid) {
         p->tmu[0] = 1;
         return;
     }
     ck = tmu_kind(t->rf, t->rfac, t->rinv, 0, &cf);
     ak = tmu_kind(t->af, t->afac, t->ainv, 1, &af);
+    if ((ct && cf & TF_X) || (at && af & TF_X))
+        tmu_approx(58);
+    if (g2_cfg.tmus < 2 || !u->valid) {
+        if (ct && ck == TO_LOCAL && cf & TF_A)
+            p->arg[0] = tex_alpha(p->arg[0]);
+        return;
+    }
     if (!ct) ck = ak;
     if (!at) ak = ck;
     if (ck == TO_LOD) {                             /* parzyste i nieparzyste poziomy w dwóch TMU */
@@ -359,6 +418,8 @@ static void tmus(struct g2_plan *p, int ct, int at, DWORD cop, DWORD carg, DWORD
     use |= ak == TO_LOCAL ? 1 : ak == TO_OTHER || ak == TO_OOA ? 2 : 3;
     if (use != 3 && !(ct && ck == TO_OOA)) {
         p->tmu[0] = use == 2;
+        if (ct && ck == TO_LOCAL && cf & TF_A)
+            p->arg[0] = tex_alpha(p->arg[0]);
         return;
     }
     p->units = 2;
@@ -367,7 +428,10 @@ static void tmus(struct g2_plan *p, int ct, int at, DWORD cop, DWORD carg, DWORD
     if (ct && ck > TO_MUL && ck < TO_LOD) {         /* najpierw other, potem działanie z local */
         L = 1;
         O = 0;
-        if (!one)
+        if (!one && post_ok(p, cop, carg)) {
+            p->post = 1;
+            p->cop[0] = (WORD)(cop = OP_SEL1);
+        } else if (!one)
             tmu_approx(52);
     }
     if (ct && ck == TO_OOA) {                       /* other·alfa other w stopniu 0 */
@@ -402,7 +466,10 @@ static void tmus(struct g2_plan *p, int ct, int at, DWORD cop, DWORD carg, DWORD
             if (cf & TF_N) p->arg[0] ^= C1N;
             if (cf & TF_A) p->arg[0] |= C1A;
             break;
-        case TO_ADD: p->cop[1] = OP_ADD; break;
+        case TO_ADD:
+            p->cop[1] = OP_ADD;
+            if (cf & TF_A) p->arg[1] |= 1 << 12;        /* alfa w kolorze argumentu 1 */
+            break;
         case TO_SMOOTH: p->cop[1] = OP_SMOOTH; break;
         case TO_SUB: p->cop[1] = OP_SUB; break;
         case TO_BLA: p->cop[1] = OP_BLTA; break;
@@ -412,6 +479,11 @@ static void tmus(struct g2_plan *p, int ct, int at, DWORD cop, DWORD carg, DWORD
         /* other − local i mieszanie: arg1 = poprzednia (other), arg2 = tekstura (local) */
         if (ck == TO_SUB || ((ck == TO_BLA || ck == TO_BOA) && !(cf & TF_N)))
             p->arg[1] = (p->arg[1] & 0x3F) | 4 << 13 | 2 << 8;
+        if (ck == TO_BUMP) {                        /* other + (1 − local) − 1/2 */
+            p->cop[1] = OP_ADDS;
+            p->arg[1] = (p->arg[1] & 0x3F) | 4 << 13 | 2 << 8 | C2N;
+            g2_once(59, "comb: wypukłości: alfa mapy wysokości przyjęta jako 1/2");
+        }
     }
     /* alfa */
     if (!at) {
@@ -451,6 +523,23 @@ static void tmus(struct g2_plan *p, int ct, int at, DWORD cop, DWORD carg, DWORD
 #undef USES
 }
 
+/* Filtr dwuliniowy układu gubi do 2/255 na teksturę (docs/08). Liczą się tekstury, od których alfa rośnie. */
+static int alpha_loss(const struct g2_plan *p, DWORD aop, DWORD aarg)
+{
+    int i, k, f, use = 1, n = 0;
+
+    if (p->units == 0 || aop == AOP_SUB || aarg & (A1N | A2N))
+        return 0;
+    if (g2_cfg.tmus == 2 && g2.t[1].valid) {
+        k = tmu_kind(g2.t[0].af, g2.t[0].afac, g2.t[0].ainv, 1, &f);
+        use = !g2.t[0].valid || k == TO_OTHER || k == TO_OOA ? 2 : k == TO_LOCAL ? 1 : k == TO_MUL && !(f & TF_N) ? 3 : 0;
+    }
+    for (i = 0; i < G2_TMUS; i++)
+        if (use >> i & 1 && (g2.t[i].minf == GR_TEXTUREFILTER_BILINEAR || g2.t[i].magf == GR_TEXTUREFILTER_BILINEAR))
+            n += 2;
+    return n;
+}
+
 static int by_src_alpha(int f)
 {
     return f == GR_BLEND_SRC_ALPHA || f == GR_BLEND_ONE_MINUS_SRC_ALPHA;
@@ -460,16 +549,21 @@ void g2_comb_eval(void)
 {
     struct g2_plan *p = &g2_plan;
     DWORD cop, carg, aop, aarg;
-    int ct, at;
+    int ct, at, used;
 
     /* Alfa piksela liczy się tylko w mieszaniu i teście alfa. */
     at = 0;
+    p->post = 0;
+    p->aloss = 0;
     p->ak = DK_ITER;
     aop = AOP_SEL2;
     aarg = A1(SA_TEX) | A2(SA_DIFF);
-    if (g2.s.atest != GR_CMP_ALWAYS || by_src_alpha(g2.s.bsrc) || by_src_alpha(g2.s.bdst))
+    used = g2.s.atest != GR_CMP_ALWAYS || by_src_alpha(g2.s.bsrc) || by_src_alpha(g2.s.bdst);
+    if (used)
         at = alpha(p, &aop, &aarg);
     ct = color(p, p->ak == DK_ITER || (p->ak == DK_L && g2.s.ac.local == GR_COMBINE_LOCAL_ITERATED), &cop, &carg);
+    if (!used && !reads_da(cop, carg) && (p->dk != DK_ITER || g2.s.delta0))
+        p->ak = DK_ZERO;                        /* alfy wierzchołka nikt nie czyta: może być stała */
     if ((g2.s.fogmode & 0xFF) && (g2.s.fogmode & GR_FOG_MULT2)) {   /* sam kolor mgły razy f */
         p->dk = DK_ZERO;
         p->sk = SK_NONE;
@@ -498,6 +592,8 @@ void g2_comb_eval(void)
         p->aop[0] = (WORD)aop;
         p->arg[0] = (WORD)(carg | aarg);
     }
+    if (at)
+        p->aloss = (BYTE)alpha_loss(p, aop, aarg);
 }
 
 /* ------------------------------------------------- wartości na wierzchołku */
@@ -565,6 +661,23 @@ static float added(int kind, const struct g2_comb *c, float f, float L, float al
     if (cl)
         a -= f * L;
     return kind == SK_INV ? 255.f - a - f * 255.f : a;
+}
+
+/* 1: g2_comb_vertex daje to samo dla każdego wierzchołka (składniki stałe albo kolor z trybu delta 0). */
+int g2_comb_flat(void)
+{
+    const struct g2_state *s = &g2.s;
+    const struct g2_plan *p = &g2_plan;
+    int cf, co, cl, y, k = s->cc.factor & 7;
+    int av = s->ac.local != GR_COMBINE_LOCAL_CONSTANT || s->ac.other == GR_COMBINE_OTHER_ITERATED;
+
+    split(s->cc.func, &cf, &co, &cl, &y);
+    if (p->ak == DK_ITER || (p->ak != DK_ZERO && av) || s->cc.local == GR_COMBINE_LOCAL_DEPTH)
+        return 0;
+    if (av && (y == 2 || k == GR_COMBINE_FACTOR_LOCAL_ALPHA || k == GR_COMBINE_FACTOR_OTHER_ALPHA))
+        return 0;
+    return s->delta0 || (p->dk != DK_ITER && s->cc.local != GR_COMBINE_LOCAL_ITERATED
+                         && s->cc.other != GR_COMBINE_OTHER_ITERATED);
 }
 
 void g2_comb_vertex(const GrVertex *v, DWORD *diff, DWORD *spec)

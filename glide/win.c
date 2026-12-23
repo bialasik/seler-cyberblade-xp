@@ -251,6 +251,20 @@ static int dd_open(HWND hwnd, int wd, int ht)
     return w.have_z;
 }
 
+/* Czy po oddaniu n bajtów zostanie miejsce na powierzchnie tekstur tworzone na żądanie (tex.c). */
+static int spare_room(DWORD n)
+{
+    DDSCAPS2 c;
+    DWORD total = 0, avail = 0;
+
+    ZeroMemory(&c, sizeof c);
+    c.dwCaps = DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;
+    if (IDirectDraw7_GetAvailableVidMem(w.dd, &c, &total, &avail) != DD_OK)
+        avail = 0;
+    tgl_log("win: wolne %lu KB pamięci karty", avail >> 10);
+    return avail >= n + (5u << 19);
+}
+
 int g2_win_open(HWND hwnd, int wd, int ht, int nbuf, int naux)
 {
     struct g2_surf prim;
@@ -270,7 +284,7 @@ int g2_win_open(HWND hwnd, int wd, int ht, int nbuf, int naux)
     if (!locate(&prim, "ekran"))
         goto fail;
     w.p_off = prim.off;
-    nbuf = nbuf < g2_cfg.bufs ? g2_cfg.bufs : nbuf;
+    g2.spare = g2.carry = 0;
     nbuf = nbuf < 2 ? 2 : nbuf > G2_BUFS ? G2_BUFS : nbuf;
     for (i = 0; i < nbuf; i++)
         if (!surface(&g2.cb[i], wd, ht, 0, "bufor koloru")) {
@@ -307,7 +321,13 @@ int g2_win_open(HWND hwnd, int wd, int ht, int nbuf, int naux)
         tgl_log("win: brak list komend");
         goto fail;
     }
-    tgl_flip_bufs = w.scaled ? 2 : g2.nbuf;
+    /* Z dwoma buforami klatka dłuższa niż odświeżenie czeka na następne: 24 ms robi się 33 ms. Trzeci to
+     * zdejmuje, a gra dalej widzi swoje dwa (g2.carry). */
+    if (g2.nbuf == 2 && g2_cfg.bufs == 3 && g2_cfg.vsync && !w.scaled && spare_room((DWORD)ht * prim.pitch)
+        && surface(&g2.cb[2], wd, ht, 0, "trzeci bufor koloru") && g2.cb[2].pitch == prim.pitch) {
+        g2.nbuf = 3;
+        g2.spare = 1;
+    }
     g2.w = wd;
     g2.h = ht;
     g2.front = 0;
@@ -360,7 +380,7 @@ static void gamma_restore(void)
 /* Klatka z bufora gry do wolnego bufora ekranu. */
 static void stretch(const struct g2_surf *s)
 {
-    g2_cb_stretch(&w.pres[w.pback], w.sw, w.sh, s, g2.w, g2.h);
+    g2_cb_stretch(&w.pres[w.pback], w.sw, w.sh, s, g2.w, g2.h, 1);
     w.pback = !w.pback;
 }
 
@@ -461,10 +481,9 @@ static void shot(void)
 
 /* Zamiana buforów: g2.back idzie na ekran. interval: ile odświeżeń trwa klatka (0: bez czekania).
  * Procesor wyprzedza układ najwyżej o klatkę (jak present_throttle w gl/surf.c). */
-void g2_win_swap(int interval)
+void g2_win_swap(int interval, int bufs)
 {
-    if (!g2_cfg.vsync)
-        interval = 0;
+    g2_cb_post();
     if (w.scaled)
         stretch(&g2.cb[g2.back]);
     if (g2_cfg.shot > 0 && shots < 12 && g2.frame % (DWORD)g2_cfg.shot == (DWORD)g2_cfg.shot - 1)
@@ -478,6 +497,7 @@ void g2_win_swap(int interval)
     tgl_list_take();
     if (tgl_list.serial == w.serial && tgl_list.p != tgl_list.base)
         tgl_list_flush();
+    tgl_flip_bufs = w.scaled ? 2 : bufs;
     tgl_list_flip_after(w.scaled ? w.pres[!w.pback].off : g2.cb[g2.back].off);
     w.serial = tgl_list.serial;
     tgl_list_kick_idle();

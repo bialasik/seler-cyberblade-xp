@@ -12,7 +12,7 @@ Time estimate (to be measured): build a few seconds, transfer under one second, 
 
 | Component | Location | Role |
 | --- | --- | --- |
-| `tecractl.py` | Mac, `tools/tecra/` | Python, standard library only. Each invocation opens a TCP port, waits for agent, and executes a command; `watch` receives heartbeat and events over UDP and saves them to `work/results/`, while `calls` summarizes that capture separately for each test marker. Protocol described in script header |
+| `tecractl.py` | Mac, `tools/tecra/` | Python, standard library only. Each invocation opens a TCP port, waits for agent, and executes a command; `putdir` sends a whole directory over one connection, `watch` receives heartbeat and events over UDP and saves them to `work/results/`, while `calls` summarizes that capture separately for each test marker. Protocol described in script header |
 | `TAGENT.EXE` | Tecra, `C:\TRIDTEST\`, source in `tools/tecra/agent/` | C, MinGW, Win32 and Winsock 1.1, no CRT. Starts with system, connects to Mac and runs tasks: upload file, download file, run program with timeout, set HAL mode, replace file at startup, reboot. Creates shared memory with counters and event ring (`tools/tecra/tridev.h`); `STATS` returns proxy counters, `HALEVENTS` enables events from each callback |
 | `fakeagent.py` | Mac, `tools/tecra/` | Python mock agent for checking `tecractl.py` without laptop |
 | HAL | `hal/` | on first `DriverInit`, chooses mode from `C:\TRIDTEST\HAL.INI`; in `measure` mode measures original callback times in shared memory read by agent |

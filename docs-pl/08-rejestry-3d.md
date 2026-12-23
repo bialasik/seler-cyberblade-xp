@@ -179,6 +179,12 @@ teksele nie zostawiają obwódki. Dla palety porównanie jest po jej odczycie; d
 **0x2C34**: bity 29–31 = funkcja testu alfa, bity 16–23 = wartość odniesienia (pewne).
 **0x2C30, 0x2C38**: zero we wszystkich przebiegach.
 
+**Filtr dwuliniowy zaniża alfę** (pewne, 23.12.2026, test `t36` w `glide/tests`). Układ ucina ułamki w obu
+krokach filtra, więc stała alfa 255 dochodzi do testu jako 253 (76% pikseli), 254 (24%) albo 255 (0,4%).
+Bez straty przechodzą tylko wartości z zerową młodszą tetradą, np. 128, oraz próbkowanie najbliższe.
+Test „równe 255” odrzuca więc prawie całą nieprzezroczystą teksturę. `glide2x.dll` przesuwa próg o tę
+stratę (`alpha_test` w `glide/cb.c`).
+
 **0x2C3C, współczynniki mieszania** (pewne dla 565, XRGB8888 i ARGB8888): bity 16–31 = współczynnik
 źródła, bity 0–15 = współczynnik celu, ten sam kod w obu połówkach.
 

@@ -19,7 +19,7 @@ LDFLAGS := -shared -nostdlib -mcrtdll=msvcrt-os -s \
            -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--subsystem,windows:4.0
 LIBS    := -ldxguid -lmingwex -lmsvcrt-os -lgcc -lmingwex -lmsvcrt-os -lkernel32 -luser32 -lgdi32
 
-SRC     := api.c draw.c lfb.c guutil.c gutex.c gu3df.c texfmt.c tex.c comb.c cb.c win.c chipglue.c hang.c rules.c
+SRC     := api.c draw.c lfb.c guutil.c gutex.c gu3df.c texfmt.c tex.c comb.c cb.c win.c chipglue.c hang.c rules.c trace.c
 OBJ     := $(addprefix $(B)/,$(SRC:.c=.o)) $(B)/gl_hw.o $(B)/gl_crt9x.o
 
 all: $(B)/glide2x.dll

@@ -81,6 +81,8 @@ static const struct g2_surf *surf(GrBuffer_t b)
 {
     if (b == GR_BUFFER_AUXBUFFER || b == GR_BUFFER_DEPTHBUFFER)
         return g2.has_aux ? &g2.z : NULL;
+    if (b != GR_BUFFER_FRONTBUFFER && g2.open)
+        g2_cb_carry();
     return &g2.cb[b == GR_BUFFER_FRONTBUFFER ? g2.front : g2.back];
 }
 
@@ -309,6 +311,8 @@ static void write_back(void)
 FX_ENTRY(FxBool) grLfbLock(GrLock_t type, GrBuffer_t buffer, GrLfbWriteMode_t mode, GrOriginLocation_t origin,
                            FxBool pipe, GrLfbInfo_t *info)
 {
+    if (g2_tracing && (type & 1) == GR_LFB_WRITE_ONLY)
+        g2_trace_lfb();
     return lock(type, buffer, mode, origin, pipe, info);
 }
 
@@ -354,6 +358,8 @@ FX_ENTRY(FxBool) grLfbWriteRegion(GrBuffer_t dst, FxU32 dx, FxU32 dy, GrLfbSrcFm
 
     if (!g2.open || !s || dx + w > (FxU32)g2.w || dy + h > (FxU32)g2.h)
         return FXFALSE;
+    if (g2_tracing)
+        g2_trace_lfb();
     g2_sync();
     g2.zclean = 0;
     for (y = 0; y < h; y++) {

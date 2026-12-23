@@ -3,7 +3,8 @@
 #
 # Opposing Force Demo (timedemo blast) przez własny sterownik gry gldrv\3dfxgl.dll, czyli MiniGL
 # 3dfx na naszej glide2x.dll. Biblioteka i GLIDE.INI z podanymi opcjami trafiają na Tecrę tylko na
-# czas przebiegu. Wyniki: work/results/glide/games/NAZWA.{qcon,glide} i obrazy, gdy shot=N.
+# czas przebiegu. Wyniki: work/results/glide/games/NAZWA.{qcon,glide}, obrazy, gdy shot=N, a z trace=N
+# zapis klatki NAZWA.trace dla voodoo.py.
 cd "$(dirname "$0")/../.." || exit 1
 name=$1; shift
 o=work/results/glide/games; mkdir -p $o
@@ -20,6 +21,9 @@ cp "work/results/of/$name.qcon" "$o/$name.qcon"
 t get 'C:\TRIDTEST\GLIDE.LOG' "$o/$name.glide" >/dev/null
 if grep -q '^shot=' "$ini"; then
     t get 'C:\TRIDTEST\GLSHOT.IMG' "$o/$name.img" >/dev/null && python3 -I glide/tests/shots.py "$o/$name.img" "$o/$name"
+fi
+if grep -q '^trace=' "$ini"; then               # klatka dla voodoo.py
+    t get 'C:\TRIDTEST\GLTRACE.BIN' "$o/$name.trace" >/dev/null; t rm 'C:\TRIDTEST\GLTRACE.BIN' >/dev/null
 fi
 t rm 'C:\OFDEMO\GLIDE2X.DLL' >/dev/null
 printf '[glide]\r\nlog=1\r\n' > "$ini"; t put "$ini" 'C:\TRIDTEST\GLIDE.INI' >/dev/null; rm -f "$ini"

@@ -10,7 +10,7 @@ LIBS    := -lmingwex -lmsvcrt-os -lgcc -lmingwex -lmsvcrt-os -lkernel32 -luser32
 SRC     := ct t_basic t_alpha t_tex t_fog t_lfb t_combine t_bench
 OBJ     := $(SRC:%=$(B)/%.o) $(B)/hx.o $(B)/t_tmu.o $(B)/crt9x.o
 
-all: $(B)/conform.exe $(B)/glrule.exe $(B)/glrules.exe $(B)/steer.exe
+all: $(B)/conform.exe $(B)/glrule.exe $(B)/glrules.exe $(B)/steer.exe $(B)/keyinj.vxd
 
 $(B)/glapi.inc: ../glide2x.def
 	@mkdir -p $(B)
@@ -39,6 +39,11 @@ $(B)/glrules.exe: t_rule.c ../build/glide2x.dll
 $(B)/steer.exe: steer.c
 	$(CC) $(CFLAGS) -Wall $(LDFLAGS) -o $@ $< $(LIBS)
 	python3 -I ../../tools/pe9x.py fixup-exe $@ >/dev/null
+$(B)/keyinj.vxd: keyinj.s ../../tools/mkvxd.py
+	@mkdir -p $(B)
+	i686-w64-mingw32-as --32 -o $(B)/keyinj.o $<
+	i686-w64-mingw32-objcopy -O binary -j .text $(B)/keyinj.o $(B)/keyinj.bin
+	python3 -I ../../tools/mkvxd.py $(B)/keyinj.bin $@ KEYINJ "KEYINJ - key injection for STEER" 18
 
 clean:
 	rm -rf $(B)

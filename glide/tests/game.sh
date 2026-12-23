@@ -5,7 +5,7 @@
 # GLIDE.INI ([glide], log=1) tylko na czas przebiegu. Biblioteka gry, jeśli jest, wraca na miejsce.
 # STEER='krok krok ...' prowadzi grę przez menu (kroki w steer.c), wtedy PROGRAM może mieć argumenty po
 # znaku ?. Wyniki: work/results/glide/games/NAZWA.glide i obrazy, gdy shot=N; ze STEER także
-# NAZWA.steer i zrzuty ekranu NAZWA/sN.png.
+# NAZWA.steer i zrzuty ekranu NAZWA/sN.png; z trace=N zapis klatki NAZWA.trace dla voodoo.py.
 cd "$(dirname "$0")/../.." || exit 1
 name=$1; limit=$2; dir=$3; exe=$4; shift 4
 o=work/results/glide/games; mkdir -p $o
@@ -18,6 +18,7 @@ t put glide/build/glide2x.dll "$dir\\GLIDE2X.DLL" | tail -1
 t rm 'C:\TRIDTEST\GLIDE.LOG' >/dev/null; t rm 'C:\TRIDTEST\GLSHOT.IMG' >/dev/null
 if [ -n "$STEER" ]; then
     t put glide/tests/build/steer.exe 'C:\TRIDTEST\GLIDE\STEER.EXE' >/dev/null
+    t put glide/tests/build/keyinj.vxd 'C:\TRIDTEST\GLIDE\KEYINJ.VXD' >/dev/null
     # shellcheck disable=SC2086
     t run --guard --timeout "$limit" --cwd "$dir" 'C:\TRIDTEST\GLIDE\STEER.EXE' "$dir" "$exe" $STEER | tail -1 | cut -c1-200
     t get 'C:\TRIDTEST\GLIDE\STEER.LOG' "$o/$name.steer" >/dev/null; iconv -f utf-8 -t utf-8 -c "$o/$name.steer"
@@ -33,6 +34,9 @@ fi
 t get 'C:\TRIDTEST\GLIDE.LOG' "$o/$name.glide" >/dev/null
 if grep -q '^shot=' "$ini"; then
     t get 'C:\TRIDTEST\GLSHOT.IMG' "$o/$name.img" >/dev/null && python3 -I glide/tests/shots.py "$o/$name.img" "$o/$name"
+fi
+if grep -q '^trace=' "$ini"; then               # klatka dla voodoo.py
+    t get 'C:\TRIDTEST\GLTRACE.BIN' "$o/$name.trace" >/dev/null; t rm 'C:\TRIDTEST\GLTRACE.BIN' >/dev/null
 fi
 if [ $old = 1 ]; then t cp "$dir\\GLIDE2X.OLD" "$dir\\GLIDE2X.DLL" >/dev/null; t rm "$dir\\GLIDE2X.OLD" >/dev/null
 else t rm "$dir\\GLIDE2X.DLL" >/dev/null; fi

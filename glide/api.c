@@ -25,7 +25,8 @@ static void config(void)
     g2_cfg.replay = GetPrivateProfileIntA("glide", "replay", 0, G2_INI);
     g2_cfg.rmode = GetPrivateProfileIntA("glide", "rmode", 0, G2_INI);
     g2_cfg.stop = GetPrivateProfileIntA("glide", "stop", 0, G2_INI);
-    g2_cfg.bufs = GetPrivateProfileIntA("glide", "bufs", 2, G2_INI);
+    g2_cfg.from = GetPrivateProfileIntA("glide", "from", 100, G2_INI);
+    g2_cfg.bufs = GetPrivateProfileIntA("glide", "bufs", 3, G2_INI);
     g2_cfg.scale = GetPrivateProfileIntA("glide", "scale", 0, G2_INI);
     g2_cfg.tmus = GetPrivateProfileIntA("glide", "tmus", 2, G2_INI) == 1 ? 1 : 2;
     tgl_cfg.log = g2_cfg.log;
@@ -33,6 +34,7 @@ static void config(void)
     tgl_cfg.lazy = 1;
     tgl_cfg.flipbufs = 3;
     tgl_cfg.listkb = 1;
+    g2_cfg.listmax = GetPrivateProfileIntA("glide", "listmax", 16, G2_INI);
     tgl_cfg.lazyfinish = GetPrivateProfileIntA("glide", "lazyfinish", 1, G2_INI);
     g2_log_open();
 }
@@ -243,6 +245,7 @@ FX_ENTRY(void) grSstWinClose(void)
         tgl_log("grSstWinClose: klatek %lu w %lu ms (%lu.%lu fps), trójkątów %lu z %lu", g2.frame, ms,
                 ms ? g2.frame * 1000 / ms : 0, ms ? g2.frame % 100000 * 10000 / ms % 10 : 0, g2.tris, g2.tris_in);
     }
+    g2_trace_end();
     g2_tex_log();
     tgl_prof_log();
     g2.open = 0;
@@ -303,28 +306,35 @@ FX_ENTRY(void) grBufferClear(GrColor_t color, GrAlpha_t alpha, FxU16 depth)
 
 FX_ENTRY(void) grBufferSwap(int interval)
 {
-    int t = g2.front;
+    int t = g2.front, two;
 
     if (!g2.open)
         return;
+    if (!g2_cfg.vsync)
+        interval = 0;
+    two = g2.nbuf < 3 || (g2.spare && interval <= 0);   /* dołożony bufor pomaga tylko przy czekaniu */
     if (g2_cfg.replay && !g2.frame) {
         g2_replay(g2_cfg.replay, g2_cfg.rmode);
         g2_cfg.replay = 0;
     }
-    g2_win_swap(interval);
+    g2_cb_carry();
+    g2_win_swap(interval, two ? 2 : 3);
     g2.front = g2.back;
-    g2.back = g2.nbuf == 3 ? 3 - g2.front - t : t;
+    g2.back = two ? t : 3 - g2.front - t;
+    g2.carry = g2.spare && !two ? t + 1 : 0;
     g2.target = g2.target_front ? g2.front : g2.back;
     g2.frame++;
+    if (g2_cfg.trace)
+        g2_trace_frame();
     G2_DIRTY();
-    if (g2_cfg.stop > 100) {                    /* pomiar bez wczytywania gry */
+    if (g2_cfg.stop > g2_cfg.from) {            /* pomiar bez wczytywania gry */
         static DWORD t, tr;
 
-        if (g2.frame == 100) {
+        if (g2.frame == (DWORD)g2_cfg.from) {
             t = GetTickCount();
             tr = g2.tris;
         } else if (g2.frame == (DWORD)g2_cfg.stop) {
-            DWORD n = g2.frame - 100, ms = GetTickCount() - t;
+            DWORD n = g2.frame - (DWORD)g2_cfg.from, ms = GetTickCount() - t;
 
             tgl_log("pomiar: %lu klatek w %lu ms: %lu.%lu fps, %lu trójkątów na klatkę", n, ms, n * 1000 / ms,
                     n * 10000 / ms % 10, (g2.tris - tr) / n);

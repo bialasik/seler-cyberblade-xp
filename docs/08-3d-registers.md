@@ -135,6 +135,8 @@ Bit 5 enables the texture color key (certain, `GLDPROBE k`, 2026-12-23): a texel
 
 **0x2C34:** bits 29–31 = alpha-test function, bits 16–23 = reference value (certain). **0x2C30, 0x2C38:** zero in all runs.
 
+**The bilinear filter lowers alpha** (certain, 2026-12-23, test `t36` in `glide/tests`). The chip truncates fractions in both filter steps, so a constant alpha of 255 reaches the test as 253 (76% of pixels), 254 (24%) or 255 (0.4%). Only values whose low nibble is zero, such as 128, pass without loss, and so does point sampling. An "equal to 255" test therefore rejects almost all of an opaque texture. `glide2x.dll` shifts the threshold by this loss (`alpha_test` in `glide/cb.c`).
+
 **0x2C3C, blend factors** (certain for 565, XRGB8888 and ARGB8888): bits 16–31 = source factor, bits 0–15 = destination factor, same code in both halves.
 
 | Factor | Code |

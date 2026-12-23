@@ -17,18 +17,21 @@ want() {
     printf '%-4s %-18s %-12s wynik %s, oczekiwany %s  %7s  %s\n' $k "$1" "$2" "${c:-brak}" "$3" "$s" "$4"
     t get 'C:\TRIDTEST\GLIDE.LOG' "$tmp" >/dev/null; tr -d '\r' < "$tmp" | grep -a '^rules' >> $o/log.txt
 }
-dirs='C:\OFDEMO C:\HLDEMO C:\Q2DEMO C:\Q3ADEMO C:\TRIDTEST\GLIDE'
+dirs='C:\OFDEMO C:\HLDEMO C:\Q2DEMO C:\Q3ADEMO C:\CARMA2 C:\TRIDTEST\GLIDE'
 for d in $dirs; do
     t put glide/build/glide2x.dll "$d\\GLIDE2X.DLL" >/dev/null
     t put $b/glrule.exe "$d\\GLRULE.EXE" >/dev/null
 done
 t put $b/glrules.exe 'C:\OFDEMO\GLRULES.EXE' >/dev/null
+t put $b/glrule.exe 'C:\CARMA2\GL_3DFX.EXE' >/dev/null
 ini
 want 'C:\OFDEMO'  GLRULE.EXE 0 "ma OpenGL i Direct3D"
 want 'C:\OFDEMO'  GLRULE.EXE 0 "drugi raz, z zapisanego wyniku"
 want 'C:\HLDEMO'  GLRULE.EXE 0 "ma OpenGL i Direct3D"
 want 'C:\Q2DEMO'  GLRULE.EXE 0 "ma OpenGL"
 want 'C:\Q3ADEMO' GLRULE.EXE 0 "ma OpenGL"
+want 'C:\CARMA2'  GLRULE.EXE 0 "ma Direct3D"
+want 'C:\CARMA2'  GL_3DFX.EXE 1 "osobny program dla 3dfx"
 want 'C:\TRIDTEST\GLIDE' GLRULE.EXE 1 "nic poza Glide"
 want 'C:\OFDEMO'  GLRULES.EXE 1 "import na stałe"
 t get 'C:\TRIDTEST\GLIDE.INI' $o/auto.ini >/dev/null
@@ -37,7 +40,7 @@ want 'C:\OFDEMO'  GLRULE.EXE 1 "wpis z nazwą programu"
 want 'C:\HLDEMO'  GLRULE.EXE 0 "pełna ścieżka przed nazwą"
 ini rules=0
 want 'C:\OFDEMO'  GLRULE.EXE 1 "reguły wyłączone"
-for d in 'C:\OFDEMO' 'C:\HLDEMO' 'C:\Q2DEMO' 'C:\Q3ADEMO'; do t rm "$d\\GLIDE2X.DLL"; t rm "$d\\GLRULE.EXE"; done >/dev/null
-t rm 'C:\TRIDTEST\GLIDE\GLRULE.EXE' >/dev/null; t rm 'C:\OFDEMO\GLRULES.EXE' >/dev/null
+for d in 'C:\OFDEMO' 'C:\HLDEMO' 'C:\Q2DEMO' 'C:\Q3ADEMO' 'C:\CARMA2'; do t rm "$d\\GLIDE2X.DLL"; t rm "$d\\GLRULE.EXE"; done >/dev/null
+t rm 'C:\TRIDTEST\GLIDE\GLRULE.EXE' >/dev/null; t rm 'C:\OFDEMO\GLRULES.EXE' 'C:\CARMA2\GL_3DFX.EXE' >/dev/null
 ini; rm -f "$tmp"
 cat $o/log.txt; echo "niezgodnych: $bad"; [ $bad = 0 ]
