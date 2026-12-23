@@ -2,11 +2,12 @@
  * Komu pokazać Glide (docs-pl/43, sekcja 3). Gra, która ma też Direct3D albo OpenGL, ma ich używać,
  * więc biblioteka odmawia ładowania, jak na komputerze bez karty 3dfx.
  *
- * GLIDE.INI:
- *   [glide] rules=0      Glide widoczne dla wszystkich programów
- *   [games] gra.exe=1    1 widoczne, 0 ukryte; kluczem jest nazwa programu albo pełna ścieżka
- *   Program z „3dfx”, „glide” albo „voodoo” w nazwie widzi Glide zawsze.
- *   [auto]  ścieżka=0 …  wynik przeszukania plików gry, zapisany raz; usunięcie wiersza powtarza je
+ * GLIDE.INI (zakładka „Glide”, cfg/glidepg.c, zmienia to samo):
+ *   [games] gra.exe=1    1 widoczne, 0 ukryte; kluczem jest pełna ścieżka albo sama nazwa programu
+ *   [glide] rules=1      dla pozostałych: 1 według plików gry, 0 widoczne zawsze, 2 ukryte zawsze
+ *   [auto]  ścieżka=0 …  wynik dla rules=1 i powód, zapisany raz; usunięcie wiersza powtarza szukanie
+ * Według plików gry widzi Glide program, który importuje je na stałe, ma „3dfx”, „glide” albo „voodoo”
+ * w nazwie albo nie ma obok siebie Direct3D ani OpenGL.
  */
 #include "g2.h"
 #include "apiscan.h"
@@ -92,16 +93,45 @@ static int named_for_glide(const char *name)
     return 0;
 }
 
-/* fixed: gra importuje bibliotekę na stałe, więc bez niej w ogóle się nie uruchomi. */
+/* Wynik dla rules=1. fixed: gra importuje bibliotekę na stałe, więc bez niej się nie uruchomi. */
+static int automatic(const char *exe, char *dir, const char *name, int fixed)
+{
+    char v[MAX_PATH + 16];
+    DWORD t;
+    int r = GetPrivateProfileIntA("auto", exe, -1, G2_INI);
+
+    if (fixed || named_for_glide(name)) {
+        if (r != 1)
+            WritePrivateProfileStringA("auto", exe, fixed ? "1 needs Glide" : "1 3dfx version", G2_INI);
+        tgl_log("rules: %s: %s", exe, fixed ? "import na stałe" : "osobny program dla 3dfx");
+        return 1;
+    }
+    if (r >= 0) {
+        tgl_log("rules: %s: wynik %d z [auto]", exe, r);
+        return r != 0;
+    }
+    sc.buf = VirtualAlloc(NULL, SCAN_BLOCK + SCAN_OVERLAP, MEM_COMMIT, PAGE_READWRITE);
+    if (!sc.buf || name == dir)
+        return 1;
+    dir[name - dir - 1] = 0;
+    t = GetTickCount();
+    scan_dir(dir, 1);
+    VirtualFree(sc.buf, 0, MEM_RELEASE);
+    if (sc.api == API_NONE)
+        lstrcpyA(v, "1 Glide only");
+    else
+        wsprintfA(v, "0 %s: %s", sc.api == API_D3D ? "Direct3D" : "OpenGL", sc.where);
+    WritePrivateProfileStringA("auto", exe, v, G2_INI);
+    tgl_log("rules: %s: %s, przeszukane %lu KB w %lu ms", exe, v, sc.total >> 10, GetTickCount() - t);
+    return sc.api == API_NONE;
+}
+
 int g2_visible(int fixed)
 {
-    char exe[MAX_PATH], dir[MAX_PATH], v[MAX_PATH + 16];
+    char exe[MAX_PATH], dir[MAX_PATH];
     char *name;
-    DWORD t;
-    int r;
+    int r, mode = GetPrivateProfileIntA("glide", "rules", 1, G2_INI);
 
-    if (!GetPrivateProfileIntA("glide", "rules", 1, G2_INI))
-        return 1;
     if (!GetModuleFileNameA(NULL, exe, sizeof exe))
         return 1;
     lstrcpyA(dir, exe);
@@ -110,36 +140,12 @@ int g2_visible(int fixed)
     r = GetPrivateProfileIntA("games", exe, -1, G2_INI);
     if (r < 0)
         r = GetPrivateProfileIntA("games", name, -1, G2_INI);
-    if (r >= 0) {
+    if (r < 0) {
+        r = automatic(exe, dir, name, fixed);
+        if (mode != 1)
+            r = mode == 0;
+        tgl_log("rules: %s: %s, rules=%d", exe, r ? "widoczne" : "ukryte", mode);
+    } else
         tgl_log("rules: %s: %s według [games]", exe, r ? "widoczne" : "ukryte");
-        return r != 0;
-    }
-    if (fixed) {
-        tgl_log("rules: %s: widoczne, import na stałe", exe);
-        return 1;
-    }
-    if (named_for_glide(name)) {
-        tgl_log("rules: %s: widoczne, osobny program dla 3dfx", exe);
-        return 1;
-    }
-    r = GetPrivateProfileIntA("auto", exe, -1, G2_INI);
-    if (r >= 0) {
-        tgl_log("rules: %s: %s według [auto]", exe, r ? "widoczne" : "ukryte");
-        return r != 0;
-    }
-    sc.buf = VirtualAlloc(NULL, SCAN_BLOCK + SCAN_OVERLAP, MEM_COMMIT, PAGE_READWRITE);
-    if (!sc.buf || name == dir)
-        return 1;
-    name[-1] = 0;
-    t = GetTickCount();
-    scan_dir(dir, 1);
-    VirtualFree(sc.buf, 0, MEM_RELEASE);
-    r = sc.api == API_NONE;
-    if (r)
-        lstrcpyA(v, "1 tylko Glide");
-    else
-        wsprintfA(v, "0 %s: %s", sc.api == API_D3D ? "Direct3D" : "OpenGL", sc.where);
-    WritePrivateProfileStringA("auto", exe, v, G2_INI);
-    tgl_log("rules: %s: %s, przeszukane %lu KB w %lu ms", exe, v, sc.total >> 10, GetTickCount() - t);
-    return r;
+    return r != 0;
 }

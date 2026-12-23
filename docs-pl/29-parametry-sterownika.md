@@ -105,9 +105,9 @@ OpenGL), oraz `dither=0` i `tex32=0` (wybory jakości 16 bpp). Od 20.12.2026 pro
 (`lazyfinish=0`, bez `flip`). Tekstury po zapełnieniu karty w AGP (`agptex=1`), a przy 32 bpp w AGP od razu. W 32 bpp Z ma 24 bity
 i jest szablon; `z16=1` i `zslice=8` zamieniają część tej dokładności na szybkość.
 
-## 6. Zakładka „3D Driver” we właściwościach ekranu
+## 6. Zakładki „3D Driver” i „Glide” we właściwościach ekranu
 
-`TRIDCFG.DLL` (`cfg/`, `make` w tym katalogu) dodaje zakładkę „3D Driver” w Właściwości:
+`TRIDCFG.DLL` (`cfg/`, `make` w tym katalogu) dodaje zakładki „3D Driver” i „Glide” w Właściwości:
 Ekran → Ustawienia → Zaawansowane, obok zakładki Tridenta „Refresh Rate Control”. Rejestracja
 jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
 `Display\0001\shellex\PropertySheetHandlers\3D Driver` (`cfg/tridcfg.reg`, wyrejestrowanie
@@ -130,3 +130,18 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
 - Instalacja na Tecrze: `TRIDCFG.DLL` do `C:\WINDOWS\SYSTEM`, `regedit /s TRIDCFG.REG`. Okno
   właściwości ekranu trzyma bibliotekę, więc przed podmianą trzeba je zamknąć.
 - Sprawdzone na Tecrze 19.12.2026: zakładka widoczna, napisy mieszczą się w polach.
+
+**Zakładka „Glide”** (`cfg/glidepg.c`, 23.12.2026) zapisuje `C:\TRIDTEST\GLIDE.INI`, które biblioteka
+czyta przy starcie gry. Zasady wyboru są w [43](43-plan-glide.md), sekcja 3.
+
+- „Show a Voodoo 3 to”: `[glide] rules` 1 (gry bez OpenGL i Direct3D, domyślnie), 0 (wszystkie), 2 (żadna).
+- Lista „Games” pokazuje programy, które już szukały Glide (`[auto]`), i wybory użytkownika (`[games]`), z
+  wynikiem i powodem. „Selected game”: Automatic, Show Glide, Hide Glide. „Add…” dodaje grę przed pierwszym
+  startem, „Remove” usuwa oba wpisy, więc pliki gry zostaną sprawdzone od nowa.
+- Opcje: `vsync`, `bufs`, `dither`, `log` i początkowa gamma. „Defaults” nie rusza listy gier.
+- Napis przy przycisku „Defaults” mówi, czy biblioteka jest zainstalowana (wpis `KnownDLLs` i plik, na który
+  wskazuje). Gdy inny program podmienił `SYSTEM\GLIDE2X.DLL`, jest tam przycisk „Repair library”: wstawia naszą
+  bibliotekę z powrotem, a obcą odkłada jako `SYSTEM\SELER\GLIDE2X.OLD`.
+- Okna obsługuje w próbach `cfg/tests/uidrive.c`: otwiera właściwości ekranu, naciska przyciski, robi zrzuty.
+  Sprawdzone tak na Tecrze: każdy przełącznik, dodanie i usunięcie gry, „Defaults”, „Repair library” i zapis do
+  pliku.

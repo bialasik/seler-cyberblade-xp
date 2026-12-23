@@ -91,6 +91,12 @@ pełnych trójkątów tyle samo co dwa przebiegi bez zmiany (losowe efekty gry).
 i gniazda S2 między listami po synchronizacji F5 i zapisach stanu celu.
 Nie badano wszystkich zmian stanu ani przejęcia silnika przez inny kontekst.
 
+**Operacje 2D przed trójkątem (pewne, 23.12.2026).** Pierwszy trójkąt po kopii albo wypełnieniu układ wstrzymuje do
+końca pracy silnika 2D, ale zapisy rejestrów za tym trójkątem wykonuje od razu. Trójkąt dostaje wtedy cudzy stan, a
+zmiana bitu 7 rejestru 0x2D00 zatrzymuje układ. Drugi trójkąt czeka już na pierwszy, więc po operacjach 2D wystarczy
+najpierw wysłać trójkąt poza oknem obcinania z tym samym stanem ([43](43-plan-glide.md)). Operacja 2D sama czeka na
+wcześniejsze trójkąty z tej samej listy.
+
 **Culling.** D3D CULL_CCW (domyślny) oryginał robi w układzie: zapala 0x2C04 bit 27 i bit 16
 komendy. CULL_CW robi na CPU (trójkąt nie trafia do listy). Najpewniej układ odrzuca tylko jedną
 orientację; drugą da się uzyskać zamianą kolejności wierzchołków (do sprawdzenia).

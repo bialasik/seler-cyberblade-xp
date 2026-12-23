@@ -21,7 +21,7 @@ EXE     := build/setup.exe
 
 all: $(EXE) check
 
-build/%.o: %.c | build
+build/%.o: %.c filehas.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 build/crt.o: ../hal/crt.c | build

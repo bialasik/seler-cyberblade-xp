@@ -2,8 +2,8 @@
 # ofgl.sh NAZWA [klucz=wartość ...] [-- argumenty gry]
 #
 # Opposing Force Demo (timedemo blast) przez własny sterownik gry gldrv\3dfxgl.dll, czyli MiniGL
-# 3dfx na naszej glide2x.dll. Biblioteka i GLIDE.INI z podanymi opcjami trafiają na Tecrę tylko na
-# czas przebiegu. Wyniki: work/results/glide/games/NAZWA.{qcon,glide}, obrazy, gdy shot=N, a z trace=N
+# 3dfx na naszej glide2x.dll (deploy.sh). GLIDE.INI z podanymi opcjami trafia na Tecrę tylko na czas
+# przebiegu. Wyniki: work/results/glide/games/NAZWA.{qcon,glide}, obrazy, gdy shot=N, a z trace=N
 # zapis klatki NAZWA.trace dla voodoo.py.
 cd "$(dirname "$0")/../.." || exit 1
 name=$1; shift
@@ -13,7 +13,7 @@ ini=$(mktemp); printf '[glide]\r\nlog=1\r\nrules=0\r\n' > "$ini"
 while [ $# -gt 0 ] && [ "$1" != -- ]; do printf '%s\r\n' "$1" >> "$ini"; shift; done
 [ "$1" = -- ] && shift
 t put "$ini" 'C:\TRIDTEST\GLIDE.INI' >/dev/null
-t put glide/build/glide2x.dll 'C:\OFDEMO\GLIDE2X.DLL' | tail -1
+glide/tests/deploy.sh
 t rm 'C:\TRIDTEST\GLIDE.LOG' >/dev/null
 t rm 'C:\TRIDTEST\GLSHOT.IMG' >/dev/null
 tools/tecra/of/ofrun.sh "$name" "${DEMO:-blast}" +toggleconsole -gldrv 3dfxgl.dll "$@"
@@ -25,7 +25,6 @@ fi
 if grep -q '^trace=' "$ini"; then               # klatka dla voodoo.py
     t get 'C:\TRIDTEST\GLTRACE.BIN' "$o/$name.trace" >/dev/null; t rm 'C:\TRIDTEST\GLTRACE.BIN' >/dev/null
 fi
-t rm 'C:\OFDEMO\GLIDE2X.DLL' >/dev/null
 printf '[glide]\r\nlog=1\r\n' > "$ini"; t put "$ini" 'C:\TRIDTEST\GLIDE.INI' >/dev/null; rm -f "$ini"
 tr -d '\r' < "$o/$name.glide" | grep -aE '^(cb|comb|tex|lfb|api|draw|win: Set|grSst)' | sort | uniq -c
 tr -d '\r' < "$o/$name.glide" | grep -aE '^pomiar|średnio|kickwait|flipwait|xferwait|układ'

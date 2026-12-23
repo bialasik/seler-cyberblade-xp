@@ -321,6 +321,7 @@ int g2_win_open(HWND hwnd, int wd, int ht, int nbuf, int naux)
         tgl_log("win: brak list komend");
         goto fail;
     }
+    g2_watch(1);
     /* Z dwoma buforami klatka dłuższa niż odświeżenie czeka na następne: 24 ms robi się 33 ms. Trzeci to
      * zdejmuje, a gra dalej widzi swoje dwa (g2.carry). */
     if (g2.nbuf == 2 && g2_cfg.bufs == 3 && g2_cfg.vsync && !w.scaled && spare_room((DWORD)ht * prim.pitch)
@@ -415,6 +416,7 @@ void g2_win_close(void)
         }
         if (w.novsync >= 0)
             tgl_hw_novsync(0);
+        g2_watch(0);
         tgl_hw_close();
         w.hw = 0;
     }
@@ -450,6 +452,7 @@ void g2_win_detach(void)
     }
     if (w.novsync >= 0)
         tgl_hw_novsync(0);
+    g2_watch(0);
     tgl_hw_close();
     w.hw = 0;
     gamma_restore();

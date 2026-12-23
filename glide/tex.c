@@ -8,8 +8,8 @@
  *   P8                                       paleta układu
  *   RGB332, A8, AI44, YIQ422                 paleta układu wyliczona z formatu
  *   ARGB8332, AYIQ8422, AP88                 kopia rozwinięta do 8888 (osobne 2 MB, na żądanie)
- * Wczytanie do miejsca, które układ może jeszcze czytać, idzie przez bufor pośredni i kopię 2D na
- * początku nowej listy (g2_cb_2d), więc zachowuje kolejność z rysowaniem.
+ * Wczytanie do miejsca, które układ może jeszcze czytać, idzie przez bufor pośredni i kopię 2D w liście
+ * (g2_cb_copy), więc zachowuje kolejność z rysowaniem.
  */
 #include "texfmt.h"
 #include "cb.h"
@@ -209,7 +209,6 @@ static int staged(int t, DWORD off, const BYTE *src, DWORD n)
     st = TGL_SURF2D(g2.stage.off, 2048);
     stat.stages++;
     stat.stage_bytes += n;
-    g2_cb_2d();
     while (n) {
         DWORD w = 2048 - x, h = 1;
 
@@ -217,8 +216,7 @@ static int staged(int t, DWORD off, const BYTE *src, DWORD n)
             h = n >> 11;
         else if (w > n)
             w = n;
-        if (tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok
-            || !tgl_list_copy2d(dst, (int)x / 2, (int)y, st, (int)x / 2, r, (int)w / 2, (int)h, 2))
+        if (!g2_cb_copy(dst, (int)x / 2, (int)y, st, (int)x / 2, r, (int)w / 2, (int)h))
             return 0;
         while (h--) {
             srow[r++] = tgl_list_epoch;

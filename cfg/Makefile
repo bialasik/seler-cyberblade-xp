@@ -1,4 +1,4 @@
-# TRIDCFG.DLL: zakładka „Sterownik 3D” we właściwościach ekranu (Zaawansowane), Windows 98.
+# TRIDCFG.DLL: zakładki „3D Driver” i „Glide” we właściwościach ekranu (Zaawansowane), Windows 98.
 # MinGW-w64 i686, bez CRT, jak HAL. Rejestracja: tridcfg.reg (regedit /s), opis w docs/29.
 #
 #   make          buduje build/tridcfg.dll i sprawdza go (pe9x.py check-cfg)
@@ -21,18 +21,18 @@ LDFLAGS := -shared -nostdlib -s \
            -Wl,--file-alignment,0x200,--section-alignment,0x1000 \
            -Wl,--disable-dynamicbase,--disable-nxcompat,--enable-reloc-section \
            -Wl,--kill-at
-LIBS    := -lcomctl32 -luser32 -ladvapi32 -lkernel32 -lgcc
+LIBS    := -lcomctl32 -lcomdlg32 -luser32 -ladvapi32 -lkernel32 -lgcc
 DLL     := build/tridcfg.dll
 
 all: $(DLL) check
 
-build/%.o: %.c | build
+build/%.o: %.c tridcfg.h ../setup/filehas.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 build/crt.o: ../hal/crt.c | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(DLL): build/tridcfg.o build/crt.o
+$(DLL): build/tridcfg.o build/glidepg.o build/crt.o
 	$(CC) $(LDFLAGS) -o $@ $^ $(LIBS)
 	$(PYTHON) ../tools/pe9x.py fixup-cfg $@
 

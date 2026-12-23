@@ -12,13 +12,18 @@
  *    runs), TRIDGL.DLL and TRIDCFG.DLL are copied (or replaced at start when in use),
  *    C:\TRIDTEST\HAL.INI gets mode=new when it has no mode, and the ICD and the "3D Driver"
  *    tab are registered.
+ * 3. GLIDE2X.DLL goes to SYSTEM\SELER, and KnownDLLs makes Windows load it from there: before
+ *    any copy in the game folder and out of reach of game installers. A second copy in the
+ *    system folder is for programs that look for the file there; a library of another origin
+ *    is kept as SELER\GLIDE2X.OLD and comes back when Seler Driver is removed.
  *
  * SETUP.EXE /u: restores the original HAL at the next start, removes the registry entries and
- * deletes TRIDGL.DLL and TRIDCFG.DLL (at the next start when in use).
+ * deletes TRIDGL.DLL, TRIDCFG.DLL and GLIDE2X.DLL (at the next start when in use).
  *
  * No C runtime (like the HAL and the tab): Win32 API only, memcpy/memset from hal/crt.c.
  */
 #include <windows.h>
+#include "filehas.h"
 
 #define TITLE "Seler Driver for Trident CyberBlade XP"
 #define TOSHIBA_PKG "T820VID8.EXE"
@@ -30,6 +35,8 @@
 #define RUNONCE_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce"
 #define TEST_DIR "C:\\TRIDTEST"
 #define HAL_INI TEST_DIR "\\HAL.INI"
+#define KNOWN_KEY "System\\CurrentControlSet\\Control\\SessionManager\\KnownDLLs"
+#define OWN_DIR "SELER"
 
 static char g_sys[MAX_PATH], g_src[MAX_PATH], g_err[512];
 
@@ -58,65 +65,72 @@ static int fail(const char *what)
     return 1;
 }
 
-/* WININIT.EXE replaces DEST with SOURCE at the next start; it only accepts 8.3 paths. */
+/* WININIT.EXE replaces DEST with SOURCE at the next start; it only accepts 8.3 paths. SOURCE
+ * NULL cancels an earlier request for DEST. */
 static int at_restart(const char *dest, const char *source)
 {
-    char d[MAX_PATH], s[MAX_PATH], ini[MAX_PATH];
-    if (!GetShortPathNameA(dest, d, sizeof d) || !GetShortPathNameA(source, s, sizeof s))
+    char d[MAX_PATH], s[MAX_PATH] = "", ini[MAX_PATH];
+    if (!GetShortPathNameA(dest, d, sizeof d) || (source && !GetShortPathNameA(source, s, sizeof s)))
         return 0;
     CharUpperA(d);
     CharUpperA(s);
     GetWindowsDirectoryA(ini, sizeof ini);
     path(ini, ini, "WININIT.INI");
-    if (!WritePrivateProfileStringA("rename", d, s, ini))
+    if (!WritePrivateProfileStringA("rename", d, source ? s : NULL, ini))
         return 0;
     WritePrivateProfileStringA(NULL, NULL, NULL, ini);
     return 1;
 }
 
-/* Copies a package file into the system folder; when the target is in use, copies it under
- * TEMPNAME and replaces the target at the next start. Returns 1 when a restart is needed. */
-static int install_file(const char *name, const char *tempname, int *restart)
+/* Like CopyFile, also over a read-only file, and without passing that attribute on: files that
+ * come from a CD are read-only. */
+static int copy(const char *from, const char *to)
 {
-    char from[MAX_PATH], to[MAX_PATH], tmp[MAX_PATH];
-    path(from, g_src, name);
-    path(to, g_sys, name);
-    if (CopyFileA(from, to, FALSE))
-        return 1;
-    path(tmp, g_sys, tempname);
-    if (!CopyFileA(from, tmp, FALSE) || !at_restart(to, tmp))
+    SetFileAttributesA(to, FILE_ATTRIBUTE_NORMAL);
+    if (!CopyFileA(from, to, FALSE))
         return 0;
-    *restart = 1;
+    SetFileAttributesA(to, FILE_ATTRIBUTE_NORMAL);
     return 1;
 }
 
-/* Does the file contain the text (ASCII, case ignored)? Our proxy names tri9910o.dll. */
-static int file_has(const char *p, const char *text)
+/* Copies a package file to DEST in the system folder; when the target is in use, copies it
+ * under TEMPNAME and replaces the target at the next start. Returns 0 on failure. */
+static int install_file(const char *name, const char *dest, const char *tempname)
 {
-    HANDLE f = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                           OPEN_EXISTING, 0, NULL);
-    DWORD size, got = 0, i, j, n = (DWORD)lstrlenA(text);
-    unsigned char *buf;
-    int found = 0;
-    if (f == INVALID_HANDLE_VALUE)
-        return -1;
-    size = GetFileSize(f, NULL);
-    buf = HeapAlloc(GetProcessHeap(), 0, size + 1);
-    if (buf && ReadFile(f, buf, size, &got, NULL))
-        for (i = 0; !found && i + n <= got; i++) {
-            for (j = 0; j < n; j++) {
-                unsigned char c = buf[i + j];
-                if (c >= 'A' && c <= 'Z')
-                    c += 32;
-                if (c != (unsigned char)text[j])
-                    break;
-            }
-            found = j == n;
-        }
-    if (buf)
-        HeapFree(GetProcessHeap(), 0, buf);
-    CloseHandle(f);
-    return found;
+    char from[MAX_PATH], to[MAX_PATH], tmp[MAX_PATH];
+    path(from, g_src, name);
+    path(to, g_sys, dest);
+    if (copy(from, to))
+        return 1;
+    path(tmp, g_sys, tempname);
+    return copy(from, tmp) && at_restart(to, tmp);
+}
+
+/* Deletes a file of ours from the system folder; when it is in use, WININIT.EXE moves it aside
+ * at the next start (to TEMPNAME). */
+static void remove_file(const char *name, const char *tempname)
+{
+    char p[MAX_PATH], tmp[MAX_PATH];
+    path(p, g_sys, name);
+    if (!exists(p) || DeleteFileA(p))
+        return;
+    path(tmp, g_sys, tempname);
+    copy(p, tmp);
+    at_restart(tmp, p);
+}
+
+/* Installing again before the restart: what remove_file left for WININIT.EXE would take the
+ * new files away. */
+static void forget_removals(void)
+{
+    static const char *const name[] = { "SELERGL.OLD", "SELERCFG.OLD", "SELERG2X.OLD", "SELERG2Y.OLD" };
+    char p[MAX_PATH];
+    unsigned i;
+    for (i = 0; i < sizeof name / sizeof name[0]; i++) {
+        path(p, g_sys, name[i]);
+        if (exists(p) && at_restart(p, NULL))
+            DeleteFileA(p);
+    }
 }
 
 /* Display class subkey (e.g. "0001") whose DEFAULT\drv is trid9910.drv. */
@@ -170,6 +184,39 @@ static void delete_value(HKEY root, const char *key, const char *name)
         RegDeleteValueA(h, name);
         RegCloseKey(h);
     }
+}
+
+static int install_glide(void)
+{
+    char plain[MAX_PATH], old[MAX_PATH];
+    path(old, g_sys, OWN_DIR);
+    CreateDirectoryA(old, NULL);
+    path(old, g_sys, OWN_DIR "\\GLIDE2X.OLD");
+    path(plain, g_sys, "GLIDE2X.DLL");
+    if (file_has(plain, GLIDE_MARK) == 0 && !copy(plain, old))
+        return 0;
+    return install_file("GLIDE2X.DLL", OWN_DIR "\\GLIDE2X.DLL", OWN_DIR "\\GLIDE2X.NEW") &&
+           install_file("GLIDE2X.DLL", "GLIDE2X.DLL", "SELERG2X.DLL") &&
+           set_value(HKEY_LOCAL_MACHINE, KNOWN_KEY, "GLIDE2X", OWN_DIR "\\GLIDE2X.DLL");
+}
+
+static void uninstall_glide(void)
+{
+    char plain[MAX_PATH], old[MAX_PATH];
+    delete_value(HKEY_LOCAL_MACHINE, KNOWN_KEY, "GLIDE2X");
+    path(old, g_sys, OWN_DIR "\\GLIDE2X.OLD");
+    path(plain, g_sys, "GLIDE2X.DLL");
+    if (file_has(plain, GLIDE_MARK) == 1) {     /* otherwise a game has installed its own since */
+        if (!exists(old))
+            remove_file("GLIDE2X.DLL", "SELERG2X.OLD");
+        else if (!copy(old, plain) && at_restart(plain, old))
+            old[0] = 0;
+    }
+    if (old[0])
+        DeleteFileA(old);
+    remove_file(OWN_DIR "\\GLIDE2X.DLL", "SELERG2Y.OLD");
+    path(old, g_sys, OWN_DIR);
+    RemoveDirectoryA(old);
 }
 
 static void restart_prompt(const char *text)
@@ -240,7 +287,7 @@ static int install_toshiba(void)
 static int install(void)
 {
     char cur[MAX_PATH], orig[MAX_PATH], sub[16], key[160];
-    int proxy, dummy = 0;
+    int proxy;
     if (!find_display_key(sub) || (path(cur, g_sys, "TRID9910.DLL"), !exists(cur)))
         return install_toshiba();
     path(orig, g_sys, "TRI9910O.DLL");
@@ -248,7 +295,7 @@ static int install(void)
     if (proxy < 0)
         return fail("Could not read TRID9910.DLL in the system folder.");
     if (!proxy) {
-        if (!CopyFileA(cur, orig, FALSE))
+        if (!copy(cur, orig))
             return fail("Could not keep the original HAL as TRI9910O.DLL.");
     } else if (!exists(orig)) {
         msg(MB_ICONERROR, "TRID9910.DLL is already the Seler Driver proxy, but the original "
@@ -259,12 +306,15 @@ static int install(void)
         char from[MAX_PATH], tmp[MAX_PATH];
         path(from, g_src, "TRID9910.DLL");
         path(tmp, g_sys, "SELERHAL.DLL");
-        if (!CopyFileA(from, tmp, FALSE) || !at_restart(cur, tmp))
+        if (!copy(from, tmp) || !at_restart(cur, tmp))
             return fail("Could not schedule the new TRID9910.DLL for the next start.");
     }
-    if (!install_file("TRIDGL.DLL", "SELERGL.DLL", &dummy) ||
-        !install_file("TRIDCFG.DLL", "SELERCFG.DLL", &dummy))
+    forget_removals();
+    if (!install_file("TRIDGL.DLL", "TRIDGL.DLL", "SELERGL.DLL") ||
+        !install_file("TRIDCFG.DLL", "TRIDCFG.DLL", "SELERCFG.DLL"))
         return fail("Could not copy TRIDGL.DLL or TRIDCFG.DLL to the system folder.");
+    if (!install_glide())
+        return fail("Could not install GLIDE2X.DLL.");
     CreateDirectoryA(TEST_DIR, NULL);
     {
         char mode[16];
@@ -281,16 +331,15 @@ static int install(void)
         !set_value(HKEY_LOCAL_MACHINE, key, NULL, TAB_CLSID))
         return fail("Could not write the registry entries.");
     restart_prompt("Seler Driver is installed. It takes effect after Windows restarts.\n\n"
-                       "Settings: Display Properties > Settings > Advanced > 3D Driver.\n\n"
+                       "Settings: Display Properties > Settings > Advanced, pages 3D Driver and "
+                       "Glide.\n\n"
                        "Restart Windows now?");
     return 0;
 }
 
 static int uninstall(void)
 {
-    char cur[MAX_PATH], orig[MAX_PATH], sub[16], key[160], p[MAX_PATH];
-    const char *dlls[2] = { "TRIDGL.DLL", "TRIDCFG.DLL" };
-    int i;
+    char cur[MAX_PATH], orig[MAX_PATH], sub[16], key[160];
     if (msg(MB_OKCANCEL | MB_ICONQUESTION,
             "Remove Seler Driver and go back to the original Toshiba Trident driver?") != IDOK)
         return 1;
@@ -305,16 +354,9 @@ static int uninstall(void)
     }
     RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" TAB_CLSID "\\InProcServer32");
     RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" TAB_CLSID);
-    for (i = 0; i < 2; i++) {
-        path(p, g_sys, dlls[i]);
-        if (exists(p) && !DeleteFileA(p)) {
-            /* In use: WININIT.EXE moves it aside at the next start (to SELER*.OLD). */
-            char tmp[MAX_PATH];
-            path(tmp, g_sys, i ? "SELERCFG.OLD" : "SELERGL.OLD");
-            CopyFileA(p, tmp, FALSE);
-            at_restart(tmp, p);
-        }
-    }
+    remove_file("TRIDGL.DLL", "SELERGL.OLD");
+    remove_file("TRIDCFG.DLL", "SELERCFG.OLD");
+    uninstall_glide();
     restart_prompt("Seler Driver is removed. The original driver comes back after Windows "
                    "restarts. C:\\TRIDTEST (settings) was left in place.\n\n"
                    "Restart Windows now?");
@@ -344,8 +386,8 @@ static int run(void)
     if (un)
         return uninstall();
     if (!cont && msg(MB_OKCANCEL | MB_ICONINFORMATION,
-            TITLE "\n\nInstalls the Seler Driver (hardware OpenGL, faster DirectDraw/Direct3D) "
-            "for the Trident CyberBlade XP in the Toshiba Tecra 8200 under Windows 98.\n\n"
+            TITLE "\n\nInstalls the Seler Driver (hardware OpenGL, Glide for 3dfx games, faster "
+            "DirectDraw/Direct3D) for the Trident CyberBlade XP in the Toshiba Tecra 8200 under Windows 98.\n\n"
             "To remove it later, run SETUP.EXE /u.") != IDOK)
         return 1;
     if (cont && msg(MB_OKCANCEL | MB_ICONINFORMATION,

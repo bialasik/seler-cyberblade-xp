@@ -1,7 +1,7 @@
 # Plan: natywne Glide (gry dla Voodoo 1, 2 i 3)
 
-23.12.2026 · etapy V0–V4 zrobione: `glide2x.dll` rysuje na Tecrze, testy zgodności przechodzą, działają
-cztery gry i trzy dema 3dfx (sekcja 9) · z V5 gotowa reguła wyboru silnika (sekcja 3)
+23.12.2026 · etapy V0–V5 zrobione: `glide2x.dll` rysuje na Tecrze, testy zgodności przechodzą, działają
+cztery gry i trzy dema 3dfx (sekcja 9), a biblioteka instaluje się ze sterownikiem i ma stronę ustawień (sekcja 3)
 
 **Cel.** Gry wymagające karty 3dfx widzą nasz układ jako Voodoo 3 i rysują nim bezpośrednio.
 Gry, które mają OpenGL albo Direct3D, wybierają je jako pierwsze.
@@ -140,14 +140,15 @@ wiele z nich samo wybierze Glide. Biblioteka musi więc sama decydować, komu si
 
 | Kolejność | Warunek | Decyzja |
 | --- | --- | --- |
-| 1 | wpis dla tej gry w `GLIDE.INI` albo w zakładce „3D Driver” | według wpisu |
-| 2 | program DOS | widoczne (nie ma innego wyboru) |
-| 3 | program importuje Glide na stałe | widoczne (bez niego się nie uruchomi) |
-| 4 | w nazwie programu jest `3dfx`, `glide` albo `voodoo` | widoczne (osobny program dla tych kart, np. `Carma2_3Dfx.exe`) |
-| 5 | gra ładuje Glide w trakcie pracy, a w jej plikach jest Direct3D albo OpenGL | ukryte |
-| 6 | gra ładuje Glide w trakcie pracy i nic innego nie ma | widoczne |
+| 1 | wybór dla tej gry na stronie „Glide” (`[games]` w `GLIDE.INI`) | według wyboru |
+| 2 | ustawienie „All games” albo „No games” (`rules=0`, `rules=2`) | widoczne albo ukryte |
+| 3 | program DOS | widoczne (nie ma innego wyboru) |
+| 4 | program importuje Glide na stałe | widoczne (bez niego się nie uruchomi) |
+| 5 | w nazwie programu jest `3dfx`, `glide` albo `voodoo` | widoczne (osobny program dla tych kart, np. `Carma2_3Dfx.exe`) |
+| 6 | gra ładuje Glide w trakcie pracy, a w jej plikach jest Direct3D albo OpenGL | ukryte |
+| 7 | gra ładuje Glide w trakcie pracy i nic innego nie ma | widoczne |
 
-- **Przypadek 3 od pozostałych** odróżnia parametr `DllMain`, inny przy imporcie niż przy `LoadLibrary`.
+- **Import na stałe** odróżnia od ładowania w trakcie pracy parametr `DllMain`.
 - **Ukryte** znaczy, że `LoadLibrary` się nie udaje, jak na komputerze bez karty 3dfx. Odmowa w `DllMain`
   działa w Windows 98 bez żadnego okna, z błędem 1114 zamiast 1157 (sprawdzone na Tecrze).
 - **Wykrywanie Direct3D i OpenGL** to jednorazowe przeszukanie plików EXE i DLL w katalogu gry i jego
@@ -159,13 +160,13 @@ wiele z nich samo wybierze Glide. Biblioteka musi więc sama decydować, komu si
 - **MiniGL od 3dfx.** Half-Life i Quake 2 mają własny sterownik `3dfxgl.dll`, który rysuje przez Glide.
   Demo Half-Life wybiera go domyślnie, gdy tylko `glide2x.dll` się ładuje
   ([velocity9x](https://github.com/michaeldale/velocity9x/blob/main/docs/issues/2026-12-05-glide2-minigl-and-descent3-refused.md)).
-  Bez reguły 5 widoczne Glide mogłoby zabrać takie gry naszemu OpenGL. Demo Opposing Force, uruchomione
+  Bez reguły 6 widoczne Glide mogłoby zabrać takie gry naszemu OpenGL. Demo Opposing Force, uruchomione
   bez wskazania sterownika, brało u nas OpenGL także przy widocznym Glide (sprawdzone).
 - **Gry z własnym `opengl32.dll` od 3dfx** (np. GLQuake) ładują Glide przez import, więc zostają przy Glide (prawdopodobne).
 
-**Stan (23.12.2026).** Reguły 1 i 3–6 działają w bibliotece (`glide/rules.c`, `glide/apiscan.h`), test:
-`glide/tests/rules.sh`. Program testowy uruchamiany z katalogów gier na Tecrze dostał oczekiwany wynik we
-wszystkich 12 przypadkach:
+**Stan (23.12.2026).** Reguły działają w bibliotece (`glide/rules.c`, `glide/apiscan.h`) poza DOS-em (V7).
+`glide/tests/rules.sh` uruchamia program testowy z katalogów gier na Tecrze: wynik zgodny z oczekiwaniem we
+wszystkich 15 przypadkach:
 
 | Przypadek | Wynik | Pierwsze przeszukanie |
 | --- | --- | ---: |
@@ -176,23 +177,55 @@ wszystkich 12 przypadkach:
 | program z `3dfx` w nazwie w katalogu Carmageddon 2 | widoczne | bez przeszukania |
 | katalog bez Direct3D i OpenGL | widoczne | 3 ms |
 | import na stałe z katalogu Opposing Force | widoczne | bez przeszukania |
-| wpis `[games]` z nazwą programu albo pełną ścieżką | według wpisu | bez przeszukania |
+| wpis `[games]` z nazwą programu albo pełną ścieżką | według wpisu, także przy `rules=0` i `rules=2` | bez przeszukania |
+| `rules=0`, `rules=2` | widoczne, ukryte | – |
 
 ```ini
 [glide]
-rules=1          ; 0: Glide widoczne dla wszystkich programów
+rules=1          ; dla gier bez wpisu niżej: 1 według plików gry, 0 widoczne, 2 ukryte
 [games]
 diablo.exe=1     ; 1 widoczne, 0 ukryte; pełna ścieżka ma pierwszeństwo przed nazwą
-[auto]           ; wyniki przeszukania; usunięcie wiersza powtarza je
+[auto]           ; wyniki dla rules=1 z powodem; usunięcie wiersza powtarza przeszukanie
 ```
 
-Zakładka „3D Driver” i instalator to reszta etapu V5.
+To samo ustawia strona „Glide” we właściwościach ekranu ([29](29-parametry-sterownika.md), sekcja 6).
 
-**Stare biblioteki w katalogach gier.** Wiele gier ma własne `glide2x.dll` od 3dfx, a Windows szuka
-najpierw w katalogu programu. Klucz `KnownDLLs` każe Windows 98 zacząć od katalogu systemowego i pozwala
-podać inną nazwę pliku ([Microsoft 151646](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/151/646.HTM)).
-Dzięki temu instalator gry nie nadpisze też naszej biblioteki. Na Tecrze działa od razu, bez restartu, dla
-importu i dla `LoadLibrary`. Nie obejmuje ładowania z pełną ścieżką ani nazwy bez `.DLL` (sprawdzone).
+**Gdzie leży biblioteka.** Wiele gier ma własne `glide2x.dll` od 3dfx, a Windows szuka najpierw w katalogu
+programu. Instalatory gier potrafią też nadpisać plik w katalogu systemowym. Omija to klucz `KnownDLLs`: dla
+wpisanej w nim biblioteki Windows 98 zaczyna od katalogu systemowego i bierze plik podany w kluczu
+([Microsoft 151646](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/151/646.HTM)). Działa od
+razu, bez restartu, dla importu i dla `LoadLibrary`. Sprawdzone na Tecrze (`tools/tecra/dlltest/glt.c`):
+
+| Wartość wpisu `GLIDE2X` | Skutek |
+| --- | --- |
+| `GLIDE2X.DLL` | plik z `SYSTEM`, który instalator gry może podmienić |
+| inna nazwa pliku | ładuje się, ale gra pytająca potem o moduł `glide2x.dll` go nie znajduje |
+| **`SELER\GLIDE2X.DLL`** | plik z `SYSTEM\SELER`, widoczny pod właściwą nazwą |
+| pełna ścieżka | błąd, bo Windows dokleja ją do katalogu systemowego |
+
+Wybrany jest trzeci wariant. Klucz nie działa przy ładowaniu z pełną ścieżką i z nazwą bez `.DLL`, więc druga
+kopia leży w samym `SYSTEM`. Ma numer wersji 2.99, wyższy niż biblioteki 3dfx (w demie Need for Speed II SE 2.4),
+żeby instalatory porównujące wersje jej nie ruszały. Z drugiej kopii korzysta np. Carmageddon 2: gdy leży tam
+biblioteka 3dfx, gra kończy się komunikatem „Voodoo Rush expected, none detected”. Strona „Glide” wykrywa taką
+podmianę i pokazuje przycisk „Repair library”, który przywraca naszą.
+
+**Instalator.** `SETUP.EXE` kładzie obie kopie i wpis w rejestrze, a obcą bibliotekę z `SYSTEM` odkłada jako
+`SELER\GLIDE2X.OLD`. `SETUP.EXE /u` usuwa nasze pliki i wpis, a odłożoną bibliotekę przywraca. Ręcznie:
+`glide/glide.reg` i `glide/unglide.reg`.
+
+**Próby na Tecrze po instalacji (23.12.2026):**
+
+| Próba | Wynik |
+| --- | --- |
+| Need for Speed II SE z bibliotekami 3dfx 2.4 obok programu i w `SYSTEM` | nasza biblioteka, 40,4 fps jak wcześniej |
+| Uprising bez biblioteki w swoim katalogu, import na stałe | nasza biblioteka, misja się rysuje |
+| Half-Life: Uplink, Quake 2 Demo, Opposing Force Demo | nasz OpenGL; Quake 2 52,9 fps, całe `blast2` 32 fps |
+| Opposing Force zmuszony wierszem poleceń do sterownika 3dfx (`-gldrv 3dfxgl.dll`) | Glide jest ukryte, więc gra zgłasza, że tryb nie jest obsługiwany; w zakładce można jej Glide pokazać |
+| obca biblioteka w `SYSTEM` po naszej instalacji | „Repair library” ją zastępuje, Carmageddon 2 działa (32,0 fps) |
+| instalacja przy obcej bibliotece tylko do odczytu w `SYSTEM` | nasza na miejscu, obca odłożona |
+| odinstalowanie i ponowna instalacja bez restartu, z otwartym oknem właściwości ekranu | stan rejestru, plików i zadań na restart poprawny |
+| odinstalowanie, gdy gra podmieniła bibliotekę w `SYSTEM` | jej plik zostaje, nasze znikają |
+| czysta instalacja i restart Windows | komplet plików, 15 z 15 przypadków reguł zgodnych |
 
 ## 4. Czego nie będzie
 
@@ -231,7 +264,7 @@ prawdziwych kartach Matrox autor oznacza jako niedokończone.
 | --- | --- | --- |
 | [Mesa 7.8.2](https://www.mesa3d.org/), sterownik `tdfx` (mamy w `work/ext/`) | MIT | stałe i deklaracje Glide 3.x; tłumaczenie stanów OpenGL na kombinery Voodoo, czyli odwrotność naszego |
 | [voodoo-osd](https://github.com/j0rd4nc0d3s/voodoo-osd) | MIT | licznik fps, zapis czasów klatek i zrzuty dla Glide 2.x i 3.x w Windows 98; narzędzie do pomiarów |
-| [Retrometer 9x](https://github.com/jayyanz/retrometer9x) | domena publiczna | wykrywanie silnika gry po importach i nazwach w plikach EXE i DLL, działa w Windows 98; podstawa reguły 5 z sekcji 3. Trzeba dodać podkatalogi i odróżnianie Direct3D od samego DirectDraw |
+| [Retrometer 9x](https://github.com/jayyanz/retrometer9x) | domena publiczna | wykrywanie silnika gry po importach i nazwach w plikach EXE i DLL, działa w Windows 98; podstawa reguły 6 z sekcji 3. Trzeba dodać podkatalogi i odróżnianie Direct3D od samego DirectDraw |
 | [MAME](https://github.com/mamedev/mame), emulacja Voodoo | BSD | wzorzec działania potoku przy sporach o piksel |
 | [velocity9x](https://github.com/michaeldale/velocity9x) | GPL 3 | tylko do czytania: sterownik Windows 98 z Glide dla kart spoza 3dfx, z pomiarami prawdziwych gier |
 | [glide-ng](https://github.com/eugenenuke/glide-ng) | GPL 3 | tylko do czytania: katalog 76 gier z wersją Glide, trybami i pułapkami |
@@ -287,11 +320,12 @@ gra ── opengl32 ── tridgl.dll ─────┘   (listy, właściciel 
 | **V2** Podstawa Glide 2.x (zrobione 23.12.2026) | start, okno, Clear, Swap, trójkąty, linie, Z, mieszanie, LFB | testy RetroGPU t01–t06, t08, t09, t14, t15, t18, t21 zgodne ze wzorcem |
 | **V3** Tekstury i kombinery (zrobione 23.12.2026) | pamięć 1:1, palety, mipmapy, dwie jednostki | testy t10–t13, t19, t20, t24–t27; druga jednostka własnym testem t30 |
 | **V4** Pierwsze gry (zrobione 23.12.2026) | bufor W, mgła, klucz koloru, gamma, rozdzielczości skalowane; drugi przebieg, jeśli gra go potrzebuje | testy t07, t16, t17, t22; trzy gry od menu do rozgrywki |
-| **V5** Wybór silnika (reguła zrobiona, zakładka i instalator nie) | reguły z sekcji 3, zakładka, instalator | dema Half-Life i Quake 2 zostają przy naszym OpenGL, gra tylko z Glide działa bez ustawień |
+| **V5** Wybór silnika (zrobione 23.12.2026) | reguły z sekcji 3, zakładka, instalator | dema Half-Life i Quake 2 zostają przy naszym OpenGL, gra tylko z Glide działa bez ustawień |
 | **V6** Glide 3.x i `glide.dll` | tablice wierzchołków, konteksty, rozszerzenia Voodoo 3 | testy 3.x i jedna gra |
 | **V7** DOS | `glide2x.ovl` z RetroGPU z naszym zapleczem, najpierw próba wykonalności | jedna gra DOS i czysty powrót do Windows |
 
-- **Do V5 biblioteka leży tylko w katalogu testowanej gry,** więc inne programy jej nie widzą.
+- **Od V5 biblioteka jest w systemie,** więc skrypty testów wgrywają nową wersję do `SYSTEM\SELER`
+  (`glide/tests/deploy.sh`), a kopia w katalogu gry nic nie zmienia.
 - **Obrazy wzorcowe:** 50 gotowych z RetroGPU (emulowane Voodoo 1) i własne z maszyny „p2 400” w 86Box,
   która ma emulowane Voodoo 3 2000. 86Box służy tylko do porównań obrazu, a wszystko inne sprawdzamy na
   Tecrze. Testy RetroGPU są programami DOS-owymi, więc trzeba je przenieść do
@@ -314,10 +348,9 @@ sprawdzenia reguł pierwszeństwa Diablo II i gra na silniku Unreal.
 | Zmiana w `gl/hw.c` dla ICD psuje Glide albo odwrotnie | regresja w drugiej bibliotece | po zmianie `gl/hw.c` uruchomić też `glide/tests/run.sh` |
 | Reguły wyboru mylą się dla jakiejś gry | zły silnik domyślny | przełącznik dla gry w zakładce |
 
-## 9. Stan po V4 (23.12.2026)
+## 9. Wyniki (23.12.2026)
 
-Biblioteka powstaje w `glide/` (`make -C glide` daje `build/glide2x.dll`, 131 funkcji). Do końca V5 leży
-tylko w katalogach testowanych gier, więc inne programy jej nie widzą.
+Biblioteka powstaje w `glide/` (`make -C glide` daje `build/glide2x.dll`, 131 funkcji).
 
 ### Gry i dema
 
@@ -326,10 +359,10 @@ fps to średnia z samej gry albo sceny, bez wczytywania.
 
 | Program | Skąd Glide | fps | Klatka porównana z modelem Voodoo |
 | --- | --- | ---: | --- |
-| Need for Speed II SE Demo | tylko 3dfx | 40,4 | 0,04% innych pikseli |
-| Carmageddon 2 Demo | osobny program `Carma2_3Dfx.exe` | 32,1 | 2,45%, tylko napisy i mapa, które gra pisze wprost do bufora |
+| Need for Speed II SE Demo | tylko 3dfx | 40 | 0,04% innych pikseli |
+| Carmageddon 2 Demo | osobny program `Carma2_3Dfx.exe` | 32 | 2,45%, tylko napisy i mapa, które gra pisze wprost do bufora |
 | Uprising Demo | tylko 3dfx | 55–60 | zgodna poza kokpitem, który gra pisze wprost do bufora |
-| Opposing Force Demo | `3dfxgl.dll` gry | 53,8 | 0,02% |
+| Opposing Force Demo, `blast2` | `3dfxgl.dll` gry | 55 (klatki 100–500), 35 (całość) | 0,02% |
 | Donut (demo 3dfx) | wypukłości na dwóch TMU | 52 | 0,21% |
 | Valley of Ra (demo 3dfx) | dwie tekstury, cienie | 36 | 2,4%, prawie samo logo 3dfx, które rysuje biblioteka |
 | Wizard's Tower (demo 3dfx) | przezroczystość, mgła | 33 | 2,4%, logo jak wyżej |
@@ -358,6 +391,8 @@ obrazy. Wyniki trafiają do `work/results/glide/NAZWA/`. Test t23 to pomiar czas
 | test alfa na filtrowanej teksturze (t36) | 22 warunki × 10 formatów i filtrów, wszystkie zgodne |
 | dwa bufory gry przy trzech w karcie (t37) | po 90 losowych klatkach oba bufory co do bitu jak w modelu |
 | podmiana tekstury tuż przed użyciem (t38) | 415 podmian do 128 KB, bez błędu |
+| skrajne współrzędne wierzchołków: NaN, nieskończoność, 0, 10³⁰ (t39) | 792 próby, układ ani razu nie stanął |
+| losowe podmiany tekstur, palet i pikseli przez 20 s (t40) | 84 tys. podmian (1,1 GB), układ ani razu nie stanął |
 | awaria gry i wyjście bez zamknięcia okna (x01, x02) | następne testy działają bez restartu |
 
 **Świadome odstępstwa od Voodoo 1:**
@@ -409,12 +444,11 @@ gra najpierw czyści cały ekran.
 | Gra | dwa bufory | trzy bufory |
 | --- | ---: | ---: |
 | Need for Speed II SE | 28,6 | 40,4 |
-| Opposing Force, `blast2`, klatki 100–500 | 39,4 | 53,8 |
+| Opposing Force, `blast2`, klatki 100–500 | 39,4 | 53,8 (55,2 po usunięciu zawieszeń, niżej) |
 | Valley of Ra | 30 | 36 |
 | Carmageddon 2 | 28,1 | 32,1 |
 
-Kopię robi silnik 3D. Po kopii 2D całego ekranu trójkąty z tej samej listy nie czekały na jej koniec i w
-Uprising stara klatka przykrywała część nowej. Kopie tekstur do 128 KB tego problemu nie mają (t38).
+Kopię robi silnik 3D, w 640×480 w ok. 1,9 ms.
 
 **Krok listy.** Uruchomienie listy kosztuje procesor ok. 10 µs. Carmageddon 2 uruchamiał ich ok. 380 na klatkę i
 miał 21,6 fps. Krok rośnie teraz od 1 do 16 KB, gdy układ stoi, i wraca do 1 KB, gdy pracuje: ok. 30 list na
@@ -423,31 +457,52 @@ klatkę i 28,1 fps z dwoma buforami.
 **Zapas na stan.** Był większy niż krok listy, więc lista startowała przy pracującym układzie i procesor na
 niego czekał, w Opposing Force ok. 44 razy na klatkę. Po poprawce 40,1 fps zamiast 30,0.
 
-### Zawieszenie układu w Uprising i jego przyczyna
+### Zawieszenia układu i ich przyczyna
 
-Po naprawie świata układ stawał w pierwszych klatkach misji, a z nim cały system. Zapis zatrzymanej listy
-(`glide/hang.c`, `glide/tests/hangdec.py`) dało się odtwarzać w pętli (`glide/tests/replay.sh`) i wyłączać
-jego części:
+Po naprawie świata Uprising zatrzymywał układ w pierwszych klatkach misji, a z nim cały system. Pierwsza poprawka
+(nowa lista przed każdą kopią tekstury) pomogła tej grze, ale całe `blast2` w Opposing Force stanęło w klatce 1102.
+Zapisy obu zatrzymanych list (`glide/hang.c`, `glide/tests/hangdec.py`) dały się odtwarzać w pętli i skracać
+słowo po słowie (`glide/replay.c`, `glide/tests/replay.sh`).
 
-| Lista odtwarzana przy zapisach procesora do pamięci karty | Zawieszeń |
-| --- | ---: |
-| bez zmian: 19 kopii tekstur 2D wciśniętych między trójkąty | 20 na 83 |
-| ta sama bez zapisów procesora | 2 na 200 |
-| bez kopii 2D | 0 na 200 |
-| bez dwóch pustych kopii 1×1 po każdej kopii | 0 na 3000, ale obraz zły |
-| lista kończy się przed każdą kopią | **0 na 1000**, obraz zgodny ze wzorcem |
+**Przyczyna (pewna).** Pierwszy trójkąt po operacji 2D (kopii albo wypełnieniu) układ wstrzymuje, dopóki silnik 2D
+ma coś w kolejce. Zapisów rejestrów, które idą za tym trójkątem, już nie wstrzymuje. Trójkąt rysuje się więc ze
+stanem przeznaczonym dla następnych. Zwykle wychodzi z tego zły obraz, a przy włączeniu drugiej jednostki tekstur
+(0x2D00 bit 7) układ staje.
 
-Wnioski (pewne co do zachowania, mechanizm prawdopodobny): silnik 3D nie czeka na koniec pracy 2D. Dwie puste
-kopie są tylko opóźnieniem: bez nich trójkąt czyta teksturę, zanim kopia się skończy, a z nimi układ potrafi stanąć.
-Dlatego każda operacja 2D po trójkątach zaczyna nową listę (`g2_cb_2d`), a nowa lista rusza dopiero przy
-bezczynnym układzie. Od tej poprawki żadna z gier w tabeli nie zawiesiła układu.
+| Lista | Bez ochrony | Trójkąt poza ekranem po kopiach |
+| --- | ---: | ---: |
+| Uprising: 19 kopii tekstur między trójkątami | 11 zawieszeń na 45 | 0 na 2000 |
+| Opposing Force: 12 kopii, potem przepisanie klatki | 21 zawieszeń na 21 | 0 na 4000 |
+| losowe podmiany tekstur przez 20 s (t40) | 5 zawieszeń | 0 |
+| 12 małych kopii i jeden trójkąt (`rsyn`) | zły obraz 60 na 60 | 0 na 100 |
+
+- **Liczy się liczba operacji, nie ich rozmiar.** Jedna zajmuje układowi ok. 1,5 µs, a w kolejce czekają najwyżej
+  dwie. Po jednej kopii błędu nie było, po dwóch zdarza się (2 na 60), po dwunastu jest zawsze.
+- **Sama przerwa też pomaga:** 64 puste słowa listy usuwają zawieszenia, ale nie wszystkie błędy obrazu, a 128
+  usuwa oba.
+- **W drugą stronę układ pilnuje kolejności sam.** Kopia i wypełnienie czekają na wcześniejsze trójkąty z tej
+  samej listy.
+
+**Poprawka.** Drugi trójkąt czeka już normalnie na pierwszy. Dlatego po operacjach 2D idzie najpierw trójkąt za
+prawą krawędzią okna obcinania, z tym samym stanem co właściwy (`settle` w `glide/cb.c`). Nic nie rysuje, zajmuje
+do 34 słów i nie zależy od czasu. Kopie trafiają teraz do bieżącej listy, bez jej kończenia, i bez dwóch pustych
+kopii 1×1, które dopisuje oryginalny sterownik. Całe `blast2` potrzebuje 17 list na klatkę zamiast 212 w pierwszej
+wersji i ma 35,0 fps zamiast 23,9.
 
 **Reset po zawieszeniu.** Gdy lista nie skończy się w sekundę, biblioteka zapisuje ją do
-`C:\TRIDTEST\GLHANG.BIN` i resetuje silnik (kolejność w [03](03-analiza-sterownika-win98.md)). Sprawdzone: po
-resecie gra rysowała dalej 625 poprawnych klatek, a Windows działał bez restartu.
+`C:\TRIDTEST\GLHANG.BIN` i resetuje silnik (kolejność w [03](03-analiza-sterownika-win98.md)). Reset nie bierze
+Win16Mutex: w Opposing Force czekał na nią bez końca, bo trzymał ją Windows, który sam czekał na ten układ.
+W teście t40 bez poprawki reset zadziałał 5 razy na 5 i obraz na końcu był poprawny.
 
-**Ten sam układ operacji jest w ICD OpenGL** (`stage_level` w `gl/hwtex.c`: kopia tekstury w liście po
-trójkątach). Zawieszenia z tego powodu tam nie widziałem; do sprawdzenia i ewentualnej poprawki osobno.
+Sam wątek gry też może wtedy stać: jego operacja GDI albo wywołanie USER czeka razem z Windows. Pilnuje więc osobny
+wątek (`g2_watch` w `glide/hang.c`), który resetuje układ po 2 s. Używa tylko wywołań, które nie potrzebują
+Win16Mutex (sprawdzone na Tecrze). W próbie wątek gry rysował przez GDI przy zatrzymanym układzie: 14 zawieszeń,
+14 udanych resetów, system działał dalej.
+
+**Ten sam układ operacji jest w ICD OpenGL:** kopie poziomów tekstury (`stage_level` w `gl/hwtex.c`), po których w
+tej samej liście idą trójkąty. Przy kilku poziomach naraz grozi to złym pierwszym trójkątem albo zawieszeniem
+(prawdopodobne, w grach tego nie widziałem). Zwykłe czyszczenie ekranu, czyli dwa wypełnienia, w pomiarze błędu
+nie dało. Poprawka w ICD to osobne zadanie.
 
 ### Opcje
 
@@ -464,11 +519,11 @@ trójkątach). Zawieszenia z tego powodu tam nie widziałem; do sprawdzenia i ew
 | `listmax` | 16 | największy krok listy w KB |
 | `scale` | 0 | 1: tryby mniejsze niż 640×480 zawsze rozciągane |
 | `tmus` | 2 | zgłaszana liczba jednostek tekstur |
-| `rules` | 1 | 0: Glide widoczne dla wszystkich programów (sekcja 3) |
+| `rules` | 1 | kto widzi Glide: 1 według plików gry, 0 wszyscy, 2 nikt (sekcja 3) |
 | `shot` | 0 | diagnostyka: co N-ta klatka do pliku |
 | `stop`, `from` | 0, 100 | diagnostyka: koniec gry po klatce `stop`, w logu fps od klatki `from` |
 | `trace` | 0 | diagnostyka: klatka N do `GLTRACE.BIN` dla `voodoo.py` |
-| `replay`, `rmode` | 0 | diagnostyka: odtwarzanie zapisanej listy (`tests/replay.sh`) |
+| `replay`, `rmode`, `rscan`, `rsyn` i inne | 0 | diagnostyka: odtwarzanie i skracanie zapisanej listy, opis w `glide/replay.c` (`tests/replay.sh`) |
 
 ### Sterowanie grą z Maca
 
@@ -480,6 +535,6 @@ do sprawdzenia ręcznie.
 
 ### Co zostaje
 
-- V5: zakładka „3D Driver”, instalator i `KnownDLLs`.
+- V6: Glide 3.x i `glide.dll`, potem V7 (DOS).
 - `grTexDetailControl` (tekstura szczegółów) dla Carmageddon 2.
 - F-16 Multirole Fighter Demo jako kolejna gra tylko z Glide.

@@ -64,6 +64,8 @@ A vertex is x, y (floats in target pixels), then words in order z, rhw, color, s
 
 Established from original path B code (compare indices with previous triangle) and checked in ICD: `GLBENCH` images using this encoding are pixel-identical; Quake 3 differs from sending full triangles by the same amount as two unchanged runs (random game effects). [KS](30-tnl-command-retention-and-rejection.md) confirmed command and S2 slot behavior across lists after F5 synchronization and target-state writes. Not all state changes or engine takeover by another context were tested.
 
+**2D operations before a triangle (certain, 23 Dec 2026).** The chip holds the first triangle after a copy or a fill until the 2D engine is done, but it carries out the register writes behind that triangle at once. The triangle then gets the wrong state, and a change of bit 7 in 0x2D00 stops the chip. The second triangle does wait for the first one, so after 2D operations it is enough to send a triangle outside the clip window first, with the same state ([43](43-glide-plan.md)). A 2D operation itself waits for earlier triangles in the same list.
+
 **Culling.** For D3D CULL_CCW (default), original uses the chip: sets 0x2C04 bit 27 and command bit 16. CULL_CW is done on CPU (triangle omitted from list). The chip likely rejects only one orientation; the other can be obtained by swapping vertex order (to be checked).
 
 **Points and mesh.** Original sends a command without bit 15 and different words (12 per triangle, `docs/03`); not decoded, Quake 3 does not use this.

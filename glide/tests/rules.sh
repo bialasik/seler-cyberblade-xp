@@ -18,10 +18,8 @@ want() {
     t get 'C:\TRIDTEST\GLIDE.LOG' "$tmp" >/dev/null; tr -d '\r' < "$tmp" | grep -a '^rules' >> $o/log.txt
 }
 dirs='C:\OFDEMO C:\HLDEMO C:\Q2DEMO C:\Q3ADEMO C:\CARMA2 C:\TRIDTEST\GLIDE'
-for d in $dirs; do
-    t put glide/build/glide2x.dll "$d\\GLIDE2X.DLL" >/dev/null
-    t put $b/glrule.exe "$d\\GLRULE.EXE" >/dev/null
-done
+glide/tests/deploy.sh
+for d in $dirs; do t put $b/glrule.exe "$d\\GLRULE.EXE" >/dev/null; done
 t put $b/glrules.exe 'C:\OFDEMO\GLRULES.EXE' >/dev/null
 t put $b/glrule.exe 'C:\CARMA2\GL_3DFX.EXE' >/dev/null
 ini
@@ -39,8 +37,14 @@ ini '[games]' 'glrule.exe=1' 'C:\HLDEMO\GLRULE.EXE=0'
 want 'C:\OFDEMO'  GLRULE.EXE 1 "wpis z nazwą programu"
 want 'C:\HLDEMO'  GLRULE.EXE 0 "pełna ścieżka przed nazwą"
 ini rules=0
-want 'C:\OFDEMO'  GLRULE.EXE 1 "reguły wyłączone"
-for d in 'C:\OFDEMO' 'C:\HLDEMO' 'C:\Q2DEMO' 'C:\Q3ADEMO' 'C:\CARMA2'; do t rm "$d\\GLIDE2X.DLL"; t rm "$d\\GLRULE.EXE"; done >/dev/null
-t rm 'C:\TRIDTEST\GLIDE\GLRULE.EXE' >/dev/null; t rm 'C:\OFDEMO\GLRULES.EXE' 'C:\CARMA2\GL_3DFX.EXE' >/dev/null
+want 'C:\OFDEMO'  GLRULE.EXE 1 "wszystkie gry"
+ini rules=0 '[games]' 'glrule.exe=0'
+want 'C:\OFDEMO'  GLRULE.EXE 0 "wszystkie gry, wpis ukrywa"
+ini rules=2
+want 'C:\TRIDTEST\GLIDE' GLRULE.EXE 0 "żadna gra"
+ini rules=2 '[games]' 'C:\OFDEMO\GLRULE.EXE=1'
+want 'C:\OFDEMO'  GLRULE.EXE 1 "żadna gra, wpis pokazuje"
+for d in $dirs; do t rm "$d\\GLRULE.EXE" >/dev/null; done
+t rm 'C:\OFDEMO\GLRULES.EXE' 'C:\CARMA2\GL_3DFX.EXE' >/dev/null
 ini; rm -f "$tmp"
 cat $o/log.txt; echo "niezgodnych: $bad"; [ $bad = 0 ]

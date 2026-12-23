@@ -1,5 +1,6 @@
 /*
- * TRIDCFG.DLL: zakładka „Sterownik 3D” we właściwościach ekranu (Zaawansowane) dla Windows 98.
+ * TRIDCFG.DLL: zakładki „3D Driver” i „Glide” (glidepg.c) we właściwościach ekranu (Zaawansowane)
+ * dla Windows 98.
  *
  * Rozszerzenie arkusza właściwości powłoki (IShellExtInit + IShellPropSheetExt), rejestrowane
  * tak samo jak zakładka Tridenta TDisPlus.dll: w kluczu urządzenia ekranu
@@ -14,13 +15,7 @@
  * Bez CRT (jak HAL), szablon okna budowany w pamięci; napisy jako UTF-16 w źródle, do funkcji
  * ANSI zamieniane przez WideCharToMultiByte(CP_ACP) (polskie litery w Win98 PL, CP1250).
  */
-#define _WIN32_IE 0x0300                /* PROPSHEETPAGEA w wersji 1 (comctl32 z Win95/98) */
-#include <windows.h>
-#include <commctrl.h>
-#include <prsht.h>
-
-#define TGL_INI  "C:\\TRIDTEST\\TRIDGL.INI"
-#define HAL_INI  "C:\\TRIDTEST\\HAL.INI"
+#include "tridcfg.h"
 
 /* {D5E78A86-66B1-4374-8E41-E5184092E057} */
 static const GUID CLSID_TridCfg =
@@ -44,15 +39,6 @@ static int guid_eq(const GUID *a, const GUID *b)
 }
 
 /* ------------------------------------------------------------- ustawienia */
-
-enum { F_GL, F_HAL, F_REG };
-
-struct opt {
-    int file;                           /* F_GL: TRIDGL.INI [gl], F_HAL: HAL.INI, F_REG: tConfig */
-    const char *sec, *key;
-    int on, off, def;                   /* wartości INI dla zaznaczonego i pustego pola; domyślna */
-    const WCHAR *label, *help;
-};
 
 /* mode w HAL.INI jest napisem (new/orig): on = 1 oznacza "new". */
 static const struct opt k_opt[] = {
@@ -200,7 +186,12 @@ static int reg_write(const char *name, int on)
     return 1;
 }
 
-static int opt_read(const struct opt *o)
+static const char *ini_of(const struct opt *o)
+{
+    return o->file == F_GL ? TGL_INI : o->file == F_GLIDE ? GLIDE_INI : HAL_INI;
+}
+
+int opt_read(const struct opt *o)
 {
     if (o->file == F_REG)
         return reg_read(o->key);
@@ -209,35 +200,32 @@ static int opt_read(const struct opt *o)
         GetPrivateProfileStringA("hal", "mode", "orig", m, sizeof m, HAL_INI);
         return lstrcmpiA(m, "new") == 0;
     }
-    return (int)GetPrivateProfileIntA(o->sec, o->key, o->def, o->file == F_GL ? TGL_INI : HAL_INI)
-           == o->on;
+    return (int)GetPrivateProfileIntA(o->sec, o->key, o->def, ini_of(o)) == o->on;
 }
 
-/* checked: 1 zaznaczone. Zwraca 1, gdy wartość w INI się zmieniła. */
-static int opt_write(const struct opt *o, int checked)
+int ini_write(const char *file, const char *sec, const char *key, int v, int def)
 {
-    const char *file = o->file == F_GL ? TGL_INI : HAL_INI;
-    int v = checked ? o->on : o->off, old;
+    int old = GetPrivateProfileIntA(sec, key, def, file);
     char buf[16];
 
-    if (o->file == F_REG)
-        return reg_write(o->key, checked);
-    if (o->file == F_HAL && o->key[0] == 'm') {
-        old = opt_read(o);
-        WritePrivateProfileStringA("hal", "mode", checked ? "new" : "orig", file);
-        return old != checked;
-    }
-    old = GetPrivateProfileIntA(o->sec, o->key, o->def, file);
-    if (v == o->def)
-        WritePrivateProfileStringA(o->sec, o->key, NULL, file);
-    else {
-        wsprintfA(buf, "%d", v);
-        WritePrivateProfileStringA(o->sec, o->key, buf, file);
-    }
+    wsprintfA(buf, "%d", v);
+    WritePrivateProfileStringA(sec, key, v == def ? NULL : buf, file);
     return old != v;
 }
 
-static void set_text(HWND w, const WCHAR *s)
+int opt_write(const struct opt *o, int checked)
+{
+    if (o->file == F_REG)
+        return reg_write(o->key, checked);
+    if (o->file == F_HAL && o->key[0] == 'm') {
+        int old = opt_read(o);
+        WritePrivateProfileStringA("hal", "mode", checked ? "new" : "orig", HAL_INI);
+        return old != checked;
+    }
+    return ini_write(ini_of(o), o->sec, o->key, checked ? o->on : o->off, o->def);
+}
+
+void set_text(HWND w, const WCHAR *s)
 {
     char a[512];
     WideCharToMultiByte(CP_ACP, 0, s, -1, a, sizeof a, NULL, NULL);
@@ -305,60 +293,72 @@ static INT_PTR CALLBACK page_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 
 /* Szablon okna w pamięci (DLGTEMPLATE + DLGITEMTEMPLATE, napisy UTF-16, wyrównanie do DWORD). */
 static WORD g_tpl[4096];
-static WORD *g_tp;
-static WORD *g_count;
+static WORD *g_tstart, *g_tp, *g_count;
 
 static void tw(WORD v) { *g_tp++ = v; }
 static void tdw(DWORD v) { tw(LOWORD(v)); tw(HIWORD(v)); }
 static void tstr(const WCHAR *s) { do tw(*s); while (*s++); }
-static void talign(void) { if (((BYTE *)g_tp - (BYTE *)g_tpl) & 3) tw(0); }
 
-static void titem(DWORD style, short x, short y, short cx, short cy, WORD id, WORD cls,
-                  const WCHAR *text)
+void tpl_begin(WORD *buf, const WCHAR *title)
 {
-    talign();
-    tdw(style | WS_CHILD | WS_VISIBLE);
-    tdw(0);
-    tw((WORD)x); tw((WORD)y); tw((WORD)cx); tw((WORD)cy);
-    tw(id);
-    tw(0xFFFF); tw(cls);                /* 0x80 przycisk, 0x82 napis */
-    tstr(text);
-    tw(0);                              /* bez danych tworzenia */
-    (*g_count)++;
-}
-
-#define PAGE_W 252
-#define PAGE_H 226
-
-static LPCDLGTEMPLATE build_template(void)
-{
-    int i, ngl = 0, nhal = 0;
-
-    g_tp = g_tpl;
+    g_tstart = g_tp = buf;
     tdw(DS_SETFONT | WS_CHILD | WS_DISABLED | WS_CAPTION);
     tdw(0);
     g_count = g_tp;
     tw(0);
     tw(0); tw(0); tw(PAGE_W); tw(PAGE_H);
     tw(0); tw(0);                       /* bez menu, klasa domyślna */
-    tstr(L"3D Driver");
+    tstr(title);
     tw(8);
     tstr(L"MS Sans Serif");
+}
 
-    titem(BS_GROUPBOX, 6, 4, 122, 180, 0xFFFF, 0x80, L"OpenGL (tridgl.dll)");
-    titem(BS_GROUPBOX, 132, 4, 114, 125, 0xFFFF, 0x80, L"DirectDraw / Direct3D");
+static void titem(DWORD style, int x, int y, int cx, int cy, int id)
+{
+    if (((BYTE *)g_tp - (BYTE *)g_tstart) & 3)
+        tw(0);
+    tdw(style | WS_CHILD | WS_VISIBLE);
+    tdw(0);
+    tw((WORD)x); tw((WORD)y); tw((WORD)cx); tw((WORD)cy);
+    tw((WORD)id);
+    (*g_count)++;
+}
+
+void tpl_item(DWORD style, int x, int y, int cx, int cy, int id, int cls, const WCHAR *text)
+{
+    titem(style, x, y, cx, cy, id);
+    tw(0xFFFF); tw((WORD)cls);
+    tstr(text);
+    tw(0);                              /* bez danych tworzenia */
+}
+
+void tpl_class(DWORD style, int x, int y, int cx, int cy, int id, const WCHAR *cls)
+{
+    titem(style, x, y, cx, cy, id);
+    tstr(cls);
+    tw(0);                              /* bez napisu i danych tworzenia */
+    tw(0);
+}
+
+static LPCDLGTEMPLATE build_template(void)
+{
+    int i, ngl = 0, nhal = 0;
+
+    tpl_begin(g_tpl, L"3D Driver");
+    tpl_item(BS_GROUPBOX, 6, 4, 122, 180, NO_ID, CLS_BUTTON, L"OpenGL (tridgl.dll)");
+    tpl_item(BS_GROUPBOX, 132, 4, 114, 125, NO_ID, CLS_BUTTON, L"DirectDraw / Direct3D");
     for (i = 0; i < NOPT; i++) {
         int gl = k_opt[i].file == F_GL, row = gl ? ngl++ : nhal++;
-        titem(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138,
-              (short)(16 + row * 10),       /* OpenGL 16 pól w ramce 180, DD/D3D 11 w ramce 125 */
-              gl ? 112 : 104, 10, (WORD)(ID_OPT0 + i), 0x80, k_opt[i].label);   /* F_REG: z HAL */
+        /* OpenGL 16 pól w ramce 180, DD/D3D 11 w ramce 125, F_REG razem z HAL-em */
+        tpl_item(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138, 16 + row * 10,
+                 gl ? 112 : 104, 10, ID_OPT0 + i, CLS_BUTTON, k_opt[i].label);
     }
-    titem(BS_GROUPBOX, 132, 131, 114, 60, 0xFFFF, 0x80, L"Description");
-    titem(SS_LEFT, 138, 141, 104, 48, ID_HELP, 0x82, L"");
-    titem(SS_LEFT, 6, 194, 176, 28, 0xFFFF, 0x82,
-          L"Settings: C:\\TRIDTEST\\TRIDGL.INI, HAL.INI and the display driver key (PCI "
-          L"retry). Defaults: as listed in docs/29 (new HAL on).");
-    titem(BS_PUSHBUTTON | WS_TABSTOP, 186, 194, 60, 14, ID_DEFAULTS, 0x80, L"&Defaults");
+    tpl_item(BS_GROUPBOX, 132, 131, 114, 60, NO_ID, CLS_BUTTON, L"Description");
+    tpl_item(SS_LEFT, 138, 141, 104, 48, ID_HELP, CLS_STATIC, L"");
+    tpl_item(SS_LEFT, 6, 194, 176, 28, NO_ID, CLS_STATIC,
+             L"Settings: C:\\TRIDTEST\\TRIDGL.INI, HAL.INI and the display driver key (PCI "
+             L"retry). Defaults: as listed in docs/29 (new HAL on).");
+    tpl_item(BS_PUSHBUTTON | WS_TABSTOP, 186, 194, 60, 14, ID_DEFAULTS, CLS_BUTTON, L"&Defaults");
     return (LPCDLGTEMPLATE)g_tpl;
 }
 
@@ -430,30 +430,40 @@ static HRESULT STDMETHODCALLTYPE s_qi(void *p, REFIID r, void **o) { return ext_
 static ULONG STDMETHODCALLTYPE s_addref(void *p) { return (ULONG)InterlockedIncrement(&EXT_FROM_SHEET(p)->ref); }
 static ULONG STDMETHODCALLTYPE s_release(void *p) { return ext_release(EXT_FROM_SHEET(p)); }
 
-static HRESULT STDMETHODCALLTYPE s_addpages(void *p, LPFNADDPROPSHEETPAGE add, LPARAM lp)
+static int add_page(LPFNADDPROPSHEETPAGE add, LPARAM lp, const char *title, LPCDLGTEMPLATE tpl,
+                    INT_PTR (CALLBACK *proc)(HWND, UINT, WPARAM, LPARAM))
 {
     PROPSHEETPAGEA psp;
     HPROPSHEETPAGE h;
-    char title[64];
 
-    (void)p;
-    WideCharToMultiByte(CP_ACP, 0, L"3D Driver", -1, title, sizeof title, NULL, NULL);
     ZeroMemory(&psp, sizeof psp);
     psp.dwSize = sizeof psp;
     psp.dwFlags = PSP_DLGINDIRECT | PSP_USETITLE | PSP_USECALLBACK;
     psp.hInstance = g_inst;
-    psp.pResource = build_template();
+    psp.pResource = tpl;
     psp.pszTitle = title;
-    psp.pfnDlgProc = (DLGPROC)page_proc;
+    psp.pfnDlgProc = (DLGPROC)proc;
     psp.pfnCallback = page_cb;
     h = CreatePropertySheetPageA(&psp);
     if (!h)
-        return E_FAIL;
+        return 0;
     InterlockedIncrement(&g_refs);      /* DLL zostaje, dopóki strona istnieje (PSPCB_RELEASE) */
     if (!add(h, lp)) {
         DestroyPropertySheetPage(h);
-        return E_FAIL;
+        return 0;
     }
+    return 1;
+}
+
+static HRESULT STDMETHODCALLTYPE s_addpages(void *p, LPFNADDPROPSHEETPAGE add, LPARAM lp)
+{
+    INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_LISTVIEW_CLASSES };
+
+    (void)p;
+    if (!add_page(add, lp, "3D Driver", build_template(), page_proc))
+        return E_FAIL;
+    if (InitCommonControlsEx(&icc))
+        add_page(add, lp, "Glide", glide_template(), glide_proc);
     return S_OK;
 }
 

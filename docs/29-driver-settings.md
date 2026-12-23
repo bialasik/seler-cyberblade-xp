@@ -92,9 +92,9 @@ Settings apply to all programs, with no per-game exceptions. `flip=1` with `lazy
 
 Enabled and image-changing: `guard=1`, `bgdefer=1`, `alphaclip=2`, `texstrip=1`, `lodfix=1` (toward OpenGL), and `dither=0` and `tex32=0` (16 bpp quality choices). Since 20.12.2026 fast profile: `lazyfinish=1` (`glFinish` without waiting for chip) and `flip=1`; earlier profile matched `glFinish` (`lazyfinish=0`, no `flip`). Textures go to AGP after card memory fills (`agptex=1`), and right away in 32 bpp. In 32 bpp Z has 24 bits plus stencil; `z16=1` and `zslice=8` trade part of that precision for speed.
 
-## 6. “3D Driver” tab in Display Properties
+## 6. “3D Driver” and “Glide” tabs in Display Properties
 
-`TRIDCFG.DLL` (`cfg/`, run `make` there) adds “3D Driver” tab in Display Properties: Display → Settings → Advanced, beside Trident's “Refresh Rate Control” tab. Registration like Trident's (`TDisPlus.dll`): CLSID with `InProcServer32` and entry `Display\0001\shellex\PropertySheetHandlers\3D Driver` (`cfg/tridcfg.reg`, unregister `cfg/untridcfg.reg`). English labels (user decision, 19.12.2026).
+`TRIDCFG.DLL` (`cfg/`, run `make` there) adds “3D Driver” and “Glide” tabs in Display Properties: Display → Settings → Advanced, beside Trident's “Refresh Rate Control” tab. Registration like Trident's (`TDisPlus.dll`): CLSID with `InProcServer32` and entry `Display\0001\shellex\PropertySheetHandlers\3D Driver` (`cfg/tridcfg.reg`, unregister `cfg/untridcfg.reg`). English labels (user decision, 19.12.2026).
 
 - Checkboxes: 15 OpenGL options from `TRIDGL.INI` [gl] (`guard`, `bgdefer`, `alphaclip=2`, `lodfix`, `dither`, `tex32`, `sqclip`, `alphazero`, `earlyclear`, `texstage`, `agptex`, `lazyfinish`, `flip`, `sgis`, `log`) and 10 from `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`, `status`, `queue`, `e1`, `agpwc`, `scale3d`). “Description” field shows description for selected option.
 - “PCI retry off” field (20.12.2026) in DirectDraw/Direct3D group: string value `PCIRetryOff` = “1” in `tConfig` subkey of driver key (`Display\NNNN`, where `DEFAULT\drv` = `trid9910.drv`; on Tecra `0001`); empty field deletes entry. Original `.drv` reads it at Windows startup and disables PCI retry on card (CR55 bits 6–7, CR62 bit 6). CPU write to card memory 116 → about 195 MB/s, no game change (docs/33). Off by default, as in Trident driver; on Tecra enabled since 20.12.2026.
@@ -102,3 +102,11 @@ Enabled and image-changing: `guard=1`, `bgdefer=1`, `alphaclip=2`, `texstrip=1`,
 - “Defaults” sets defaults from this document, with new HAL enabled (`mode=new`), thus also disables `novsync`.
 - Tecra install: `TRIDCFG.DLL` to `C:\WINDOWS\SYSTEM`, `regedit /s TRIDCFG.REG`. Display Properties window holds library open, so close it before replacing.
 - Tested on Tecra 19.12.2026: tab visible, labels fit in fields.
+
+**“Glide” tab** (`cfg/glidepg.c`, 23.12.2026) writes `C:\TRIDTEST\GLIDE.INI`, which the library reads when a game starts. The visibility rules are in [43](43-glide-plan.md), section 3.
+
+- “Show a Voodoo 3 to”: `[glide] rules` 1 (games without OpenGL and Direct3D, default), 0 (all), 2 (none).
+- The “Games” list shows programs that have looked for Glide (`[auto]`) and the user's choices (`[games]`), with the result and the reason. “Selected game”: Automatic, Show Glide, Hide Glide. “Add…” adds a game before its first start; “Remove” deletes both entries, so the game's files are checked again.
+- Options: `vsync`, `bufs`, `dither`, `log` and the start gamma. “Defaults” leaves the game list alone.
+- The text beside “Defaults” says whether the library is installed (the `KnownDLLs` entry and the file it points to). If another program has replaced `SYSTEM\GLIDE2X.DLL`, a “Repair library” button is there instead: it puts our library back and keeps the other one as `SYSTEM\SELER\GLIDE2X.OLD`.
+- `cfg/tests/uidrive.c` operates the windows in tests: it opens Display Properties, presses buttons and takes screenshots. Tested this way on the Tecra: every switch, adding and removing a game, “Defaults”, “Repair library” and the saved file.

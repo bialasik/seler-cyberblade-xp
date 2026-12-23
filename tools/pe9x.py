@@ -17,8 +17,8 @@
                         importy także z msvcrt.dll, eksporty Drv*
   pe9x.py fixup-cfg PLIK, check-cfg PLIK
                         to samo dla zakładki właściwości ekranu (cfg/tridcfg.dll): prywatna
-                        biblioteka, importy także z comctl32.dll, eksporty DllGetClassObject
-                        i DllCanUnloadNow
+                        biblioteka, importy także z comctl32.dll i comdlg32.dll, eksporty
+                        DllGetClassObject i DllCanUnloadNow
   pe9x.py fixup-glide PLIK, check-glide PLIK
                         to samo dla bibliotek Glide (glide/glide2x.dll): prywatna biblioteka
                         z nazwami stdcall w eksportach (_grGlideInit@0)
@@ -46,8 +46,8 @@ ALLOWED_DLLS_EXE = ALLOWED_DLLS | {"wsock32.dll", "opengl32.dll", "ole32.dll", "
 # zgodność funkcji sprawdza check-imports na kopiach bibliotek z Tecry.
 ALLOWED_DLLS_ICD = ALLOWED_DLLS | {"msvcrt.dll"}
 # Zakładka właściwości ekranu (cfg/tridcfg.dll): rozszerzenie powłoki w procesie panelu
-# sterowania, strony arkusza z comctl32.dll.
-ALLOWED_DLLS_CFG = ALLOWED_DLLS | {"comctl32.dll"}
+# sterowania, strony arkusza z comctl32.dll, wybór pliku z comdlg32.dll.
+ALLOWED_DLLS_CFG = ALLOWED_DLLS | {"comctl32.dll", "comdlg32.dll"}
 REQUIRED_EXPORTS_CFG = {"DllGetClassObject", "DllCanUnloadNow"}
 REQUIRED_EXPORTS_GLIDE = {"_grGlideInit@0", "_grSstQueryHardware@4", "_grSstWinOpen@28",
                           "_grDrawTriangle@12", "_grBufferSwap@4", "_guTexSource@4"}

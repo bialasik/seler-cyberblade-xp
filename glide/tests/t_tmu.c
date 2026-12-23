@@ -10,6 +10,7 @@
  */
 #include "ct.h"
 #include <string.h>
+#include <stddef.h>
 
 #define F(x) GR_COMBINE_FUNCTION_##x
 #define A(x) GR_COMBINE_FACTOR_##x
@@ -679,7 +680,265 @@ static void t38(void)
     ct_close();
 }
 
+/* t39: wierzchołki z NaN, nieskończonością i wartościami skrajnymi w jednym polu, w jednym albo we wszystkich
+ * trzech wierzchołkach, w trzech stanach (dwie tekstury i bufor W, jedna tekstura i bufor Z, tablica mgły). Układ
+ * ma to przeżyć: bez „hang:” w GLIDE.LOG. Obraz 0: zwykła scena po tych próbach, 1: ta sama przed nimi. */
+static void t39_scene(void)
+{
+    int i, k;
+
+    gl.grBufferClear(0x204060, 0, GR_WDEPTHVALUE_FARTHEST);
+    for (k = 0; k < 12; k++) {
+        GrVertex v[3];
+
+        for (i = 0; i < 3; i++) {
+            ct_vtx(&v[i], (float)(20 + 150 * (k % 4) + (i == 1 ? 140 : 0)), (float)(20 + 150 * (k / 4) + (i == 2 ? 140 : 0)),
+                   (float)(255 - 60 * i), (float)(80 * i + 40), 128, 255);
+            v[i].oow = 1.f / (float)(1 + i + k);
+            v[i].ooz = 60000.f / (float)(1 + i + k);
+            v[i].tmuvtx[0].oow = v[i].tmuvtx[1].oow = v[i].oow;
+            v[i].tmuvtx[0].sow = v[i].tmuvtx[1].sow = (i == 1 ? 200.f : 0) * v[i].oow;
+            v[i].tmuvtx[0].tow = v[i].tmuvtx[1].tow = (i == 2 ? 200.f : 0) * v[i].oow;
+        }
+        gl.grDrawTriangle(&v[0], &v[1], &v[2]);
+    }
+}
+
+static void t39_state(int st)
+{
+    GrFog_t fog[GR_FOG_TABLE_SIZE];
+
+    gl.grHints(GR_HINT_STWHINT, st == 1 ? GR_STWHINT_W_DIFF_TMU0 : GR_STWHINT_ST_DIFF_TMU1);
+    gl.grDepthBufferMode(st == 1 ? GR_DEPTHBUFFER_ZBUFFER : GR_DEPTHBUFFER_WBUFFER);
+    gl.grDepthBufferFunction(st == 1 ? GR_CMP_GEQUAL : GR_CMP_LEQUAL);
+    gl.grDepthMask(FXTRUE);
+    gl.grTexCombine(GR_TMU1, F(LOCAL), A(NONE), F(LOCAL), A(NONE), FXFALSE, FXFALSE);
+    if (st)
+        gl.grTexCombine(GR_TMU0, F(LOCAL), A(NONE), F(LOCAL), A(NONE), FXFALSE, FXFALSE);
+    else
+        gl.grTexCombine(GR_TMU0, F(SCALE_OTHER), A(LOCAL), F(SCALE_OTHER), A(LOCAL), FXFALSE, FXFALSE);
+    gl.guFogGenerateExp(fog, 0.05f);
+    gl.grFogTable(fog);
+    gl.grFogColorValue(0x808080);
+    gl.grFogMode(st == 2 ? GR_FOG_WITH_TABLE : GR_FOG_DISABLE);
+}
+
+static void t39(void)
+{
+    static const struct { const char *n; int at; } fld[] = {
+#define FL(m) { #m, (int)offsetof(GrVertex, m) }
+        FL(x), FL(y), FL(ooz), FL(oow), FL(r), FL(a), FL(tmuvtx[0].sow), FL(tmuvtx[0].tow), FL(tmuvtx[0].oow), FL(tmuvtx[1].sow),
+        FL(tmuvtx[1].tow)
+#undef FL
+    };
+    static const DWORD val[] = {
+        0x7FC00000u, 0x7F800000u, 0xFF800000u, 0, 0x80000000u, 0xBF800000u,     /* NaN, +-nieskończoność, +-0, -1 */
+        0x7149F2CAu, 0xF149F2CAu, 0x0DA24260u, 0x000AE398u, 0x47800000u, 0x4F000000u    /* +-1e30, 1e-30, 1e-39, 2^16, 2^31 */
+    };
+    static WORD tx[64 * 64];
+    GrTexInfo ti;
+    int st, f, c, all, i, n = 0, stood = 0;
+
+    if (ct_open(2, 1) < 0) return;
+    for (i = 0; i < 64 * 64; i++) tx[i] = (WORD)((i ^ i >> 6) & 8 ? 0xFFFF : 0x7BEF);
+    ti.aspectRatio = GR_ASPECT_1x1;
+    ti.format = GR_TEXFMT_RGB_565;
+    ti.smallLod = ti.largeLod = GR_LOD_64;
+    ti.data = tx;
+    for (i = 0; i < 2; i++) {
+        gl.grTexDownloadMipMap(i, 0, GR_MIPMAPLEVELMASK_BOTH, &ti);
+        gl.grTexSource(i, 0, GR_MIPMAPLEVELMASK_BOTH, &ti);
+        gl.grTexFilterMode(i, GR_TEXTUREFILTER_BILINEAR, GR_TEXTUREFILTER_BILINEAR);
+    }
+    gl.grColorCombine(F(SCALE_OTHER), A(LOCAL), GR_COMBINE_LOCAL_ITERATED, GR_COMBINE_OTHER_TEXTURE, FXFALSE);
+    for (st = 0; st < 3; st++) {
+        static uint8_t rgb[640 * 480 * 3];
+        static WORD px[640 * 480];
+
+        t39_state(st);
+        t39_scene();
+        gl.grLfbReadRegion(GR_BUFFER_BACKBUFFER, 0, 0, 640, 480, 1280, px);
+        for (i = 0; i < 640 * 480; i++) {
+            rgb[3 * i] = (uint8_t)(px[i] >> 11 << 3), rgb[3 * i + 1] = (uint8_t)(px[i] >> 5 << 2), rgb[3 * i + 2] = (uint8_t)(px[i] << 3);
+        }
+        for (f = 0; f < (int)(sizeof fld / sizeof fld[0]) && stood < 12; f++)
+            for (c = 0; c < (int)(sizeof val / sizeof val[0]); c++)
+                for (all = 0; all < 2; all++, n++) {
+                    DWORD t = GetTickCount();
+                    int k;
+
+                    for (k = 0; k < 24; k++) {
+                        GrVertex v[3];
+
+                        for (i = 0; i < 3; i++) {
+                            ct_vtx(&v[i], (float)(100 + 20 * k + (i == 1 ? 300 : 0)), (float)(10 * k + (i == 2 ? 300 : 0)), 255, 128, 64, 255);
+                            v[i].oow = 0.1f * (float)(i + 1);
+                            v[i].ooz = 10000.f * (float)(i + 1);
+                            v[i].tmuvtx[0].oow = v[i].tmuvtx[1].oow = v[i].oow;
+                            v[i].tmuvtx[0].sow = v[i].tmuvtx[1].sow = (float)(20 * i);
+                            v[i].tmuvtx[0].tow = v[i].tmuvtx[1].tow = (float)(40 - 20 * i);
+                            if (all || i == k % 3)
+                                *(DWORD *)((char *)&v[i] + fld[f].at) = val[c];
+                        }
+                        gl.grDrawTriangle(&v[0], &v[1], &v[2]);
+                    }
+                    gl.grSstIdle();
+                    t = GetTickCount() - t;
+                    if (t > 500) {
+                        hx_log("stan %d pole %s wartość %08lx %s: %lu ms", st, fld[f].n, val[c], all ? "wszędzie" : "raz", t);
+                        stood++;
+                    }
+                }
+        t39_state(st);
+        t39_scene();
+        ct_capture(GR_BUFFER_BACKBUFFER);
+        hx_save_ppm("przedtem", 640, 480, rgb);
+        gl.grBufferSwap(0);
+    }
+    hx_test("t39_stand", !stood, "%d prób, %d razy układ stał", n, stood);
+    ct_close();
+}
+
+/* t40: podmiany tekstur jak w grze, której nie mieści się komplet (Opposing Force: ponad 100 na klatkę), wciśnięte
+ * między trójkąty w losowych stanach, przez --frames=N sekund (domyślnie 60). Układ ma to przeżyć: bez „hang:” w
+ * GLIDE.LOG. Obraz 0: zwykła scena (jak w t39) po tej próbie, 1: przed nią. */
+static void t40_state(void)
+{
+    DWORD r = rnd();
+    GrFog_t fog[GR_FOG_TABLE_SIZE];
+    int two = r & 1, w = r >> 1 & 1;
+
+    gl.grHints(GR_HINT_STWHINT, r & 4 ? GR_STWHINT_ST_DIFF_TMU1 : 0);
+    gl.grDepthBufferMode(w ? GR_DEPTHBUFFER_WBUFFER : GR_DEPTHBUFFER_ZBUFFER);
+    gl.grDepthBufferFunction(r >> 3 & 7 ? w ? GR_CMP_LEQUAL : GR_CMP_GEQUAL : GR_CMP_ALWAYS);
+    gl.grDepthMask(r >> 6 & 3 ? FXTRUE : FXFALSE);
+    gl.grTexCombine(GR_TMU1, F(LOCAL), A(NONE), F(LOCAL), A(NONE), FXFALSE, FXFALSE);
+    if (two)
+        gl.grTexCombine(GR_TMU0, F(SCALE_OTHER), A(LOCAL), F(SCALE_OTHER), A(LOCAL), FXFALSE, FXFALSE);
+    else
+        gl.grTexCombine(GR_TMU0, F(LOCAL), A(NONE), F(LOCAL), A(NONE), FXFALSE, FXFALSE);
+    if (r & 0x100)
+        gl.grAlphaBlendFunction(GR_BLEND_SRC_ALPHA, GR_BLEND_ONE_MINUS_SRC_ALPHA, GR_BLEND_ONE, GR_BLEND_ZERO);
+    else if (r & 0x200)
+        gl.grAlphaBlendFunction(GR_BLEND_ONE, GR_BLEND_ONE, GR_BLEND_ONE, GR_BLEND_ZERO);
+    else
+        gl.grAlphaBlendFunction(GR_BLEND_ONE, GR_BLEND_ZERO, GR_BLEND_ONE, GR_BLEND_ZERO);
+    gl.grAlphaTestFunction(r >> 10 & 3 ? GR_CMP_ALWAYS : GR_CMP_GREATER);
+    gl.grAlphaTestReferenceValue(64);
+    gl.grChromakeyMode(r >> 12 & 7 ? GR_CHROMAKEY_DISABLE : GR_CHROMAKEY_ENABLE);
+    if (!(r >> 15 & 7)) {
+        gl.guFogGenerateExp(fog, 0.05f);
+        gl.grFogTable(fog);
+        gl.grFogMode(GR_FOG_WITH_TABLE);
+    } else
+        gl.grFogMode(GR_FOG_DISABLE);
+    gl.grColorCombine(F(SCALE_OTHER), r & 0x40000 ? A(LOCAL) : A(ONE), GR_COMBINE_LOCAL_ITERATED, GR_COMBINE_OTHER_TEXTURE, FXFALSE);
+}
+
+static void t40(void)
+{
+    static const BYTE fmt[4] = { GR_TEXFMT_P_8, GR_TEXFMT_RGB_565, GR_TEXFMT_ARGB_4444, GR_TEXFMT_ALPHA_INTENSITY_88 };
+    static WORD tx[256 * 256], px[640 * 480];
+    static uint8_t rgb[640 * 480 * 3];
+    static FxU32 pal[256];
+    GrTexInfo cur[2], plain;
+    FxU32 at[2] = { 0, 0 };
+    DWORD t0, t, last, up = 0, tri = 0, frames = 0, kb = 0;
+    int i, k, n, stood = 0, sec = hx_args.frames;
+
+    if (ct_open(2, 1) < 0) return;
+    rnd_s = 40;
+    for (i = 0; i < 256 * 256; i++) tx[i] = (WORD)rnd();
+    plain.smallLod = plain.largeLod = GR_LOD_64;
+    plain.aspectRatio = GR_ASPECT_1x1;
+    plain.format = GR_TEXFMT_RGB_565;
+    plain.data = tx;
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < 2; i++) {
+            gl.grTexDownloadMipMap(i, 0, GR_MIPMAPLEVELMASK_BOTH, &plain);
+            gl.grTexSource(i, 0, GR_MIPMAPLEVELMASK_BOTH, &plain);
+            gl.grTexFilterMode(i, GR_TEXTUREFILTER_BILINEAR, GR_TEXTUREFILTER_BILINEAR);
+        }
+        gl.grAlphaBlendFunction(GR_BLEND_ONE, GR_BLEND_ZERO, GR_BLEND_ONE, GR_BLEND_ZERO);
+        gl.grAlphaTestFunction(GR_CMP_ALWAYS);
+        gl.grChromakeyMode(GR_CHROMAKEY_DISABLE);
+        gl.grColorCombine(F(SCALE_OTHER), A(LOCAL), GR_COMBINE_LOCAL_ITERATED, GR_COMBINE_OTHER_TEXTURE, FXFALSE);
+        t39_state(0);
+        t39_scene();
+        if (k)
+            break;
+        gl.grLfbReadRegion(GR_BUFFER_BACKBUFFER, 0, 0, 640, 480, 1280, px);
+        for (i = 0; i < 640 * 480; i++)
+            rgb[3 * i] = (uint8_t)(px[i] >> 11 << 3), rgb[3 * i + 1] = (uint8_t)(px[i] >> 5 << 2), rgb[3 * i + 2] = (uint8_t)(px[i] << 3);
+        cur[0] = cur[1] = plain;
+        gl.grTexMipMapMode(GR_TMU0, GR_MIPMAP_NEAREST, FXFALSE);
+        gl.grTexMipMapMode(GR_TMU1, GR_MIPMAP_NEAREST, FXFALSE);
+        for (t0 = last = GetTickCount(); (t = GetTickCount()) - t0 < (DWORD)sec * 1000 && stood < 12; last = t) {
+            if (t - last > 700 && frames) {
+                hx_log("klatka %lu: %lu ms", frames, t - last);
+                stood++;
+            }
+            gl.grColorMask(FXTRUE, FXFALSE);
+            gl.grDepthMask(FXTRUE);
+            gl.grBufferClear(rnd(), 0, GR_WDEPTHVALUE_FARTHEST);
+            for (n = 0; n < 160; n++) {
+                int m = (int)(rnd() & 1), tris = 1 + (int)(rnd() % 24);
+
+                if (rnd() % 8 < 6) {            /* nowa treść pod adresem sprzed chwili albo losowym */
+                    GrTexInfo *c = &cur[m];
+
+                    c->largeLod = (GrLOD_t)(rnd() % 5);
+                    c->smallLod = rnd() & 1 ? GR_LOD_1 : c->largeLod;
+                    c->aspectRatio = (GrAspectRatio_t)(rnd() % 7);
+                    c->format = fmt[rnd() & 3];
+                    c->data = tx + (rnd() & 255);
+                    i = (int)gl.grTexTextureMemRequired(GR_MIPMAPLEVELMASK_BOTH, c);
+                    if (rnd() & 3)
+                        at[m] = (rnd() % (gl.grTexMaxAddress(m) + 8 - (FxU32)i)) & ~7u;
+                    else if (at[m] + (FxU32)i > gl.grTexMaxAddress(m))
+                        at[m] = 0;
+                    gl.grTexDownloadMipMap(m, at[m], GR_MIPMAPLEVELMASK_BOTH, c);
+                    up++;
+                    kb += (DWORD)i >> 8;
+                }
+                if (!(rnd() & 7)) {
+                    for (i = 0; i < 256; i++) pal[i] = rnd() * 0x10001u;
+                    gl.grTexDownloadTable(m, GR_TEXTABLE_PALETTE, pal);
+                }
+                gl.grTexSource(m, at[m], GR_MIPMAPLEVELMASK_BOTH, &cur[m]);
+                t40_state();
+                if (!(rnd() & 127))
+                    gl.grLfbWriteRegion(GR_BUFFER_BACKBUFFER, rnd() % 500, rnd() % 380, GR_LFB_SRC_FMT_565, 64, 32, 128, tx);
+                for (tri += (DWORD)tris; tris > 0; tris--) {
+                    float x = (float)(rnd() % 640), y = (float)(rnd() % 480), sz = tris & 7 ? 60.f : 400.f;
+                    GrVertex v[3];
+
+                    for (i = 0; i < 3; i++) {
+                        ct_vtx(&v[i], x + (float)(rnd() % 256) * sz / 256.f, y + (float)(rnd() % 256) * sz / 256.f,
+                               (float)(rnd() & 255), (float)(rnd() & 255), (float)(rnd() & 255), (float)(rnd() & 255));
+                        v[i].oow = 1.f / (float)(1 + (rnd() & 1023));
+                        v[i].ooz = 65535.f * v[i].oow;
+                        v[i].tmuvtx[0].oow = v[i].tmuvtx[1].oow = v[i].oow;
+                        v[i].tmuvtx[0].sow = v[i].tmuvtx[1].sow = (float)(rnd() & 1023) * v[i].oow;
+                        v[i].tmuvtx[0].tow = v[i].tmuvtx[1].tow = (float)(rnd() & 1023) * v[i].oow;
+                    }
+                    gl.grDrawTriangle(&v[0], &v[1], &v[2]);
+                }
+            }
+            gl.grBufferSwap(rnd() & 1);
+            frames++;
+        }
+    }
+    ct_capture(GR_BUFFER_BACKBUFFER);
+    hx_save_ppm("przedtem", 640, 480, rgb);
+    hx_stat("t40 klatek=%lu podmian=%lu kb=%lu trojkatow=%lu staly=%d", frames, up, kb >> 2, tri, stood);
+    hx_test("t40_stand", !stood, "%lu klatek, %d razy układ stał", frames, stood);
+    ct_close();
+}
+
 const ct_test ct_tmu_tests[] = {
+    { "t40", t40, "texture replacement stress" },
+    { "t39", t39, "extreme vertex values" },
     { "t38", t38, "texture replaced right before use" },
     { "t37", t37, "double buffer contract with a third buffer" },
     { "t34", t34, "unused vertex fields" },

@@ -46,7 +46,7 @@ def decode(w):
             fmt = v & 0xFFFFF
             out.append((i, "format %05x" % fmt))
             i += 1
-        elif v == 0xFFE88081:
+        elif v & ~0x10 == 0xFFE88081:
             n = vertex_words(fmt or 0x3EC20)
             t = [w[i + 1 + k * n:i + 1 + (k + 1) * n] for k in range(3)]
             out.append((i, "TRI " + " | ".join(" ".join("%08x" % x if j in (2, 4) else "%.5g" % flt(x)

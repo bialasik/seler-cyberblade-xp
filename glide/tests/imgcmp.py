@@ -153,7 +153,7 @@ def compare(ref, got, tol, frac, edge, diff, ignore=()):
 # inaczej niż Voodoo wypadają tylko piksele o środku najwyżej 1/16 piksela od krawędzi (0,08%).
 # Tak samo ocenia RetroGPU karty S3, Radeon i NV30.
 # Wzorzec liczy sam test i zapisuje go jako następny obraz (t_tmu.c).
-PAIRS = {"t30", "t33", "t34", "t35", "t36", "t37", "t38"}
+PAIRS = {"t30", "t33", "t34", "t35", "t36", "t37", "t38", "t39", "t40"}
 OURS = {"t04": {"edge": True},
         # Voodoo 1 nie liczy mgły ze współrzędnej Z, sterownik Voodoo 3 tak (dolne dwa paski)
         # gamma początkowa: Voodoo 1 ma 1,7, sterownik Voodoo 3 1,3

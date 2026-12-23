@@ -64,8 +64,11 @@ void tgl_log(const char *fmt, ...)
     vlog(fmt, ap);
     va_end(ap);
     /* gl/hw.c zostaje bez zmian: o przekroczonym limicie listy mówi tylko tym komunikatem */
-    if (lstrlenA(fmt) > 13 && !memcmp(fmt, "hw: lista nie", 13))
+    if (lstrlenA(fmt) > 13 && !memcmp(fmt, "hw: lista nie", 13)) {
         g2_hang();
+        if (logf != INVALID_HANDLE_VALUE)
+            FlushFileBuffers(logf);     /* przetrwa wyłączenie komputera */
+    }
 }
 
 void g2_once(int id, const char *fmt, ...)

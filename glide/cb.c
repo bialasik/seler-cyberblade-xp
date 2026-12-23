@@ -50,6 +50,7 @@ static struct {
     int rewrap;                 /* bit 2·i: s, bit 2·i+1: t jednostki i się zawija */
     int post;                   /* tyle trójkątów czeka najwyżej na drugie przejście, 0: nie ma go */
     int npost;
+    int after2d;                /* w liście jest operacja 2D, a po niej jeszcze żaden trójkąt (settle) */
 } cb;
 
 /* Drugie przejście: x, y, z, 1/w i kolor wierzchołków dokładnie tak, jak poszły w pierwszym. */
@@ -309,6 +310,29 @@ static void eval(void)
     cb.vw = 5 + (cb.spec ? 1 : 0) + 2 * cb.units;
 }
 
+/* Pierwszy trójkąt po operacji 2D układ wstrzymuje do jej końca, ale zapisów stanu, które idą za nim, już
+ * nie. Taki trójkąt rysuje się więc z cudzym stanem, a zmiana liczby jednostek tekstur (0x2D00) zatrzymuje
+ * układ (pewne, replay.c, docs-pl/43). Następny trójkąt czeka natomiast na poprzedni. Dlatego po 2D idzie
+ * najpierw jeden za prawą krawędzią okna obcinania: nie ma czego narysować ani zepsuć. */
+static DWORD *settle(DWORD *p, DWORD cmd, int vw, int w)
+{
+    int i, k;
+
+    if (!cb.after2d)
+        return p;
+    cb.after2d = 0;
+    *p++ = cmd;
+    for (i = 0; i < 3; i++) {
+        *(float *)p++ = (float)w + (i == 1 ? 10.f : 8.f);
+        *(float *)p++ = i == 2 ? 2.f : 0.f;
+        *p++ = 0;
+        *(float *)p++ = 1.f;
+        for (k = 4; k < vw; k++)
+            *p++ = 0;
+    }
+    return p;
+}
+
 static DWORD *emit(DWORD *p)
 {
     int full = tgl_list.fresh || tgl_list.owner != &cb, i;
@@ -336,7 +360,7 @@ static DWORD *emit(DWORD *p)
     tgl_list.owner = &cb;
     if (cb.units)
         g2_tex_used(&g2_plan);
-    return p;
+    return settle(p, cb.cmd, cb.vw, g2.w);
 }
 
 /* Miejsce na słowa i aktualny stan w liście; NULL: brak list. */
@@ -392,11 +416,11 @@ static DWORD *reserve(DWORD words)
     if (tgl_kq)
         tgl_list_take_slow();
     if (need_state || tgl_list.fresh || tgl_list.owner != &cb)
-        words += 2 * (NREG + TB_MAX) + 1 + (cb.units ? 2 * 16 * 19u : 0);
+        words += 2 * (NREG + TB_MAX) + 40 + (cb.units ? 2 * 16 * 19u : 0);
     if (words > (DWORD)(tgl_list.end - tgl_list.p))
         room(words);
     if (!tgl_list.ok) {
-        if (!tgl_list_open() || tgl_list_room(words + 2 * (NREG + TB_MAX) + 1 + 2 * 16 * 19u) != TGL_HW_OK)
+        if (!tgl_list_open() || tgl_list_room(words + 2 * (NREG + TB_MAX) + 40 + 2 * 16 * 19u) != TGL_HW_OK)
             return NULL;
     }
     if (need_state || tgl_list.fresh || tgl_list.owner != &cb) {
@@ -608,7 +632,7 @@ static void zpoly(const GrVertex *v, int n)
 
     if (tgl_kq)
         tgl_list_take_slow();
-    room(2 * NREG + 40 + 22 * (DWORD)n);
+    room(2 * NREG + 64 + 22 * (DWORD)n);
     soft = NULL;
     if (!tgl_list.ok)
         return;
@@ -651,6 +675,7 @@ static void zpoly(const GrVertex *v, int n)
     }
     cb.sent_fmt = 0xFFC3E020u | (cb.zpass == 1 ? 0x0C00u : 0);
     *p++ = cb.sent_fmt;
+    p = settle(p, 0xFFE88081u, cb.zpass == 1 ? 7 : 5, g2.w);
     for (i = 2; i < n; i++) {
         const GrVertex *t[3] = { &v[0], &v[i - 1], &v[i] };
 
@@ -721,7 +746,7 @@ void g2_cb_post(void)
     cb.npost = 0;
     if (tgl_kq)
         tgl_list_take_slow();
-    room(2 * NREG + 8 + 16 * (DWORD)n);
+    room(2 * NREG + 24 + 16 * (DWORD)n);
     soft = NULL;
     if (!tgl_list.ok)
         return;
@@ -742,6 +767,7 @@ void g2_cb_post(void)
     if (full)
         cb.sent_ntb = 0;
     *p++ = cb.sent_fmt = 0xFFC3E020u;
+    p = settle(p, 0xFFE88081u, 5, g2.w);
     for (i = 0; i < n; i++) {
         const DWORD *s = post_v[i][0];
 
@@ -838,26 +864,40 @@ static void color_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c)
 
 /* ------------------------------------------------------------ czyszczenie */
 
-/* Przed operacją 2D: gdy lista ma już trójkąty, kończymy ją. Silnik 3D nie czeka na 2D, a operacja 2D
- * wciśnięta między trójkąty potrafi zatrzymać układ (pewne, tests/replay.sh, docs-pl/43). Na początku
- * listy układ jest bezczynny i kolejność jest zachowana. */
-void g2_cb_2d(void)
+/* Miejsce na operację 2D. Na wcześniejsze trójkąty z tej samej listy układ czeka sam (pewne, replay.c), a o
+ * następnych pamięta settle. Dwie puste kopie 1x1, które dopisuje oryginał, nie są wtedy potrzebne. */
+static int room_2d(void)
 {
     if (tgl_kq)
         tgl_list_take_slow();
-    if (tgl_list.ok && !tgl_list.fresh && tgl_list.p != tgl_list.base)
-        tgl_list_flush();
+    cb.after2d = need_state = 1;
+    return (tgl_list_room(16) == TGL_HW_OK && tgl_list.ok) || (tgl_list_open() && tgl_list_room(16) == TGL_HW_OK);
+}
+
+int g2_cb_copy(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h)
+{
+    DWORD *p;
+
+    if (!room_2d())
+        return 0;
+    p = tgl_list.p;
+    *p++ = REG(0x2150); *p++ = dst;
+    *p++ = REG(0x2154); *p++ = src;
+    *p++ = REG(0x2138); *p++ = (DWORD)dx << 16 | (DWORD)dy;
+    *p++ = REG(0x213C); *p++ = (DWORD)sx << 16 | (DWORD)sy;
+    *p++ = REG(0x2140); *p++ = (DWORD)w << 16 | (DWORD)h;
+    *p++ = REG(0x2128); *p++ = 4u;
+    *p++ = REG(0x2124); *p++ = 0xCC000000u | tgl_hw_cmd2d_extra() | TGL_FMT2D(2) | 1u;
+    tgl_list.p = p;
+    return 1;
 }
 
 static int fill(const struct g2_surf *s, int x, int y, int w, int h, DWORD v)
 {
     DWORD cmd, *p;
 
-    g2_cb_2d();
-    if (tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok) {
-        if (!tgl_list_open() || tgl_list_room(24) != TGL_HW_OK)
-            return 0;
-    }
+    if (!room_2d())
+        return 0;
     cmd = 0xF0000000u | tgl_hw_cmd2d_extra() | TGL_FMT2D(2) | 2u;
     p = tgl_list.p;
     *p++ = REG(0x2150); *p++ = TGL_SURF2D(s->off, s->pitch);
@@ -866,10 +906,6 @@ static int fill(const struct g2_surf *s, int x, int y, int w, int h, DWORD v)
     *p++ = REG(0x2138); *p++ = (DWORD)x << 16 | (DWORD)y;
     *p++ = REG(0x2140); *p++ = (DWORD)w << 16 | (DWORD)h;
     *p++ = REG(0x2128); *p++ = 0x4004u;
-    *p++ = REG(0x2124); *p++ = cmd;
-    *p++ = REG(0x2140); *p++ = 0x00010001u;
-    *p++ = REG(0x2124); *p++ = cmd;
-    *p++ = REG(0x2140); *p++ = 0x00010001u;
     *p++ = REG(0x2124); *p++ = cmd;
     tgl_list.p = p;
     return 1;
@@ -918,6 +954,7 @@ void g2_cb_stretch(const struct g2_surf *d, int dw, int dh, const struct g2_surf
     R(0x2D30, smooth ? 0x92400u : 0);
 #undef R
     *p++ = 0xFFC3E020u | 0x0C00u;
+    p = settle(p, 0xFFE88081u, 7, dw);
     *p++ = 0xFFE88081u;
     for (i = 0; i < 3; i++) {
         *(float *)p++ = (i == 1 ? 2.f * (float)dw : 0) - 0.5f;
@@ -929,14 +966,13 @@ void g2_cb_stretch(const struct g2_surf *d, int dw, int dh, const struct g2_surf
         *(float *)p++ = v[i == 2];
     }
     tgl_list.p = p;
-    tgl_list.fresh = 0;                         /* 2D po tym trójkącie dopiero w nowej liście (g2_cb_2d) */
+    tgl_list.fresh = 0;
     tgl_list.owner = NULL;                      /* następny trójkąt wysyła cały stan */
     cb.sent_ntb = 0;
 }
 
 /* Gra z dwoma buforami oczekuje po zamianie w tylnym swojej poprzedniej klatki. Gdy krążą trzy, dostaje ją
- * skopiowaną, zanim użyje bufora; pełne czyszczenie kopię znosi. Kopiuje silnik 3D, bo na koniec tak dużej
- * kopii 2D trójkąty z tej samej listy nie czekają: stara klatka przykrywała początek nowej (Uprising). */
+ * skopiowaną, zanim użyje bufora; pełne czyszczenie kopię znosi. */
 void g2_cb_carry(void)
 {
     int from = g2.carry - 1;

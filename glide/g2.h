@@ -103,7 +103,7 @@ struct g2_cfg {
     int gamma;                  /* początkowa gamma razy 100; sterownik Voodoo 3 ma 1,3 */
     int shot;                   /* N > 0: co N-ta klatka do C:\\TRIDTEST\\GLSHOT.IMG (najwyżej 12) */
     int trace;                  /* N > 0: klatka N do GLTRACE.BIN (trace.c) */
-    int replay, rmode;          /* N > 0: zapisana lista N razy przy pierwszej zamianie (hang.c) */
+    int replay, rmode;          /* N > 0: zapisana lista N razy przy pierwszej zamianie (replay.c) */
     int stop;                   /* N > 0: pomiar klatek 100..N, wynik do logu i koniec gry */
     int from;                   /* pierwsza klatka pomiaru (stop), domyślnie 100 */
     int listmax;                /* największy krok listy w KB (cb.c, step_room), domyślnie 16 */
@@ -120,7 +120,8 @@ void g2_once(int id, const char *fmt, ...);     /* log, najwyżej raz na id (0-6
 
 /* hang.c */
 void g2_hang(void);                             /* lista stoi: zapis do pliku i reset silnika */
-
+void g2_watch(int on);                          /* wątek, który to zauważa, gdy gra sama stoi */
+/* replay.c */
 void g2_replay(int count, int mode);            /* diagnostyka: odtwarzanie zapisanej listy */
 
 /* Zapis klatki trace=N (trace.c); rekordy tylko przy g2_tracing. */
@@ -153,7 +154,7 @@ DWORD g2_win_line(void);
 void g2_cb_reset(void);                         /* nowe okno: rejestry nieznane */
 void g2_cb_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c);
 void g2_cb_clear(int x0, int y0, int x1, int y1, int color, DWORD c565, int depth, DWORD zval);
-void g2_cb_2d(void);                            /* przed kopią lub wypełnieniem 2D w liście */
+int  g2_cb_copy(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h);    /* kopia 2D w liście */
 void g2_cb_carry(void);                         /* poprzednia klatka gry do tylnego bufora (g2.carry) */
 void g2_cb_stretch(const struct g2_surf *d, int dw, int dh, const struct g2_surf *s, int sw, int sh, int smooth);
 void g2_sync(void);                             /* wszystko narysowane, procesor może pisać */

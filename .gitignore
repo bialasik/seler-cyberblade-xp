@@ -11,6 +11,7 @@ __pycache__/
 hal/build/
 gl/build/
 cfg/build/
+cfg/tests/build/
 tools/tecra/agent/build/
 tools/tecra/bench/build/
 tools/tecra/dlltest/build/

@@ -14,11 +14,13 @@
  *   eN       N próbek co 20 ms: gdzie jest główny wątek gry (adres i adresy powrotu ze stosu)
  *   pN,MS    N próbek samego adresu co MS milisekund (profil czasu procesora)
  *   sN       zrzut ekranu do C:\TRIDTEST\GLIDE\SN.BMP
+ *   l        pliki wczytanych modułów gry spoza jądra systemu
  * Kończy się, gdy gra się zamknie. Po ostatnim kroku zamyka jej okna, a po 5 s kończy proces.
  * Kod wyjścia: 0 gra zamknęła się sama albo po prośbie, 1 trzeba było zakończyć proces, 2 błąd.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <tlhelp32.h>
 #include "../../hal/tridicd.h"
 
 #define DIR "C:\\TRIDTEST\\GLIDE\\"
@@ -52,6 +54,19 @@ static LONG num(char **p)
     if (**p == ',')
         (*p)++;
     return v * s;
+}
+
+static void modules(void)
+{
+    MODULEENTRY32 m;
+    HANDLE h = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pi.dwProcessId);
+    BOOL ok;
+
+    m.dwSize = sizeof m;
+    for (ok = Module32First(h, &m); ok; ok = Module32Next(h, &m))
+        if ((DWORD)m.modBaseAddr < 0x80000000u)
+            say("  %08lx %s", (DWORD)m.modBaseAddr, m.szExePath);
+    CloseHandle(h);
 }
 
 static void where(void)
@@ -314,6 +329,7 @@ void WinMainCRTStartup(void)
         case 'e': sample(a); break;
         case 'p': profile(a, b ? (DWORD)b : 5); break;
         case 's': where(); shot(a); break;
+        case 'l': modules(); break;
         }
     }
     if (WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT) {

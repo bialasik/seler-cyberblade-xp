@@ -1,8 +1,8 @@
 #!/bin/sh
 # game.sh NAZWA LIMIT_S KATALOG PROGRAM [klucz=wartość ...]
 #
-# Dowolna gra na Tecrze z naszą glide2x.dll w katalogu gry, najwyżej LIMIT_S sekund. Opcje trafiają do
-# GLIDE.INI ([glide], log=1) tylko na czas przebiegu. Biblioteka gry, jeśli jest, wraca na miejsce.
+# Dowolna gra na Tecrze ze świeżą glide2x.dll (deploy.sh), najwyżej LIMIT_S sekund. Opcje trafiają do
+# GLIDE.INI ([glide], log=1) tylko na czas przebiegu.
 # STEER='krok krok ...' prowadzi grę przez menu (kroki w steer.c), wtedy PROGRAM może mieć argumenty po
 # znaku ?. Wyniki: work/results/glide/games/NAZWA.glide i obrazy, gdy shot=N; ze STEER także
 # NAZWA.steer i zrzuty ekranu NAZWA/sN.png; z trace=N zapis klatki NAZWA.trace dla voodoo.py.
@@ -13,8 +13,7 @@ t() { python3 -I tools/tecra/tecractl.py --agent-timeout 60 "$@" 2>&1 | grep -v 
 ini=$(mktemp); printf '[glide]\r\nlog=1\r\n' > "$ini"
 for l in "$@"; do printf '%s\r\n' "$l" >> "$ini"; done
 t put "$ini" 'C:\TRIDTEST\GLIDE.INI' >/dev/null
-old=0; t ls "$dir" | grep -qi ' GLIDE2X.DLL' && { old=1; t cp "$dir\\GLIDE2X.DLL" "$dir\\GLIDE2X.OLD" >/dev/null; }
-t put glide/build/glide2x.dll "$dir\\GLIDE2X.DLL" | tail -1
+glide/tests/deploy.sh
 t rm 'C:\TRIDTEST\GLIDE.LOG' >/dev/null; t rm 'C:\TRIDTEST\GLSHOT.IMG' >/dev/null
 if [ -n "$STEER" ]; then
     t put glide/tests/build/steer.exe 'C:\TRIDTEST\GLIDE\STEER.EXE' >/dev/null
@@ -38,7 +37,5 @@ fi
 if grep -q '^trace=' "$ini"; then               # klatka dla voodoo.py
     t get 'C:\TRIDTEST\GLTRACE.BIN' "$o/$name.trace" >/dev/null; t rm 'C:\TRIDTEST\GLTRACE.BIN' >/dev/null
 fi
-if [ $old = 1 ]; then t cp "$dir\\GLIDE2X.OLD" "$dir\\GLIDE2X.DLL" >/dev/null; t rm "$dir\\GLIDE2X.OLD" >/dev/null
-else t rm "$dir\\GLIDE2X.DLL" >/dev/null; fi
 printf '[glide]\r\nlog=1\r\n' > "$ini"; t put "$ini" 'C:\TRIDTEST\GLIDE.INI' >/dev/null; rm -f "$ini"
 tr -d '\r' < "$o/$name.glide" | grep -aE '^(rules|cb|comb|tex|lfb|api|draw|win: Set|grSst|pomiar)' | sort | uniq -c

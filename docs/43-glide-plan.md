@@ -1,10 +1,10 @@
 # Plan: native Glide (games for Voodoo 1, 2 and 3)
 
-23 Dec 2026 · stages V0–V4 done · [Polish version](../docs-pl/43-plan-glide.md)
+23 Dec 2026 · stages V0–V5 done · [Polish version](../docs-pl/43-plan-glide.md)
 
 **Goal.** Games that need a 3dfx card see our chip as a Voodoo 3 and draw with it directly. Games that also have OpenGL or Direct3D use those first.
 
-**Status.** `glide2x.dll` draws on the Tecra without any OpenGL layer. It passes the conformance tests and runs four games and three official 3dfx demos (section 7). Two of the games support only Glide. The rule that hides Glide from games with another engine also works. The library is not in the installer yet.
+**Status.** `glide2x.dll` draws on the Tecra without any OpenGL layer. It passes the conformance tests and runs four games and three official 3dfx demos (section 7). Two of the games support only Glide. The library hides from games with another engine. It is installed with the driver and has its own settings page (section 3).
 
 **User decisions (23 Dec 2026):**
 
@@ -55,19 +55,19 @@ Games usually detect Glide by loading `glide2x.dll`, so the library decides for 
 
 | Order | Condition | Decision |
 | --- | --- | --- |
-| 1 | entry for the game in `GLIDE.INI` | as the entry says |
-| 2 | DOS program | visible |
-| 3 | the program imports Glide statically | visible (it cannot start without it) |
-| 4 | the program name contains `3dfx`, `glide` or `voodoo` | visible (a separate program for these cards, such as `Carma2_3Dfx.exe`) |
-| 5 | the game loads Glide at run time and its files contain Direct3D or OpenGL | hidden |
-| 6 | the game loads Glide at run time and has nothing else | visible |
+| 1 | the choice for this game on the "Glide" page (`[games]` in `GLIDE.INI`) | as chosen |
+| 2 | the setting "All games" or "No games" (`rules=0`, `rules=2`) | visible or hidden |
+| 3 | DOS program | visible |
+| 4 | the program imports Glide statically | visible (it cannot start without it) |
+| 5 | the program name contains `3dfx`, `glide` or `voodoo` | visible (a separate program for these cards, such as `Carma2_3Dfx.exe`) |
+| 6 | the game loads Glide at run time and its files contain Direct3D or OpenGL | hidden |
+| 7 | the game loads Glide at run time and has nothing else | visible |
 
 - **Hidden** means that `LoadLibrary` fails, as on a computer without a 3dfx card. `DllMain` refuses, and Windows 98 shows no message box.
 - **Detection** scans the EXE and DLL files in the game's directory and its subdirectories once, for Direct3D interface identifiers and the name `opengl32`. It skips 3dfx drivers and DirectX files that lie next to the game. The result goes to the INI file.
 - **Gap:** a game that imports Glide statically and also has Direct3D picks its own default.
-- **Old libraries in game directories.** Many games ship their own `glide2x.dll`. The `KnownDLLs` key makes Windows 98 start with the system directory. It works on the Tecra without a restart, but not for loads with a full path or without `.DLL`.
 
-A test program started from game directories on the Tecra (`glide/tests/rules.sh`) got the expected result in all 12 cases:
+A test program started from game directories on the Tecra (`glide/tests/rules.sh`) got the expected result in all 15 cases (DOS programs wait for V7):
 
 | Case | Result | First scan |
 | --- | --- | ---: |
@@ -78,15 +78,45 @@ A test program started from game directories on the Tecra (`glide/tests/rules.sh
 | program with `3dfx` in its name in the Carmageddon 2 directory | visible | no scan |
 | directory without Direct3D and OpenGL | visible | 3 ms |
 | static import from the Opposing Force directory | visible | no scan |
-| `[games]` entry with a program name or a full path | as the entry says | no scan |
+| `[games]` entry with a program name or a full path | as the entry says, also with `rules=0` and `rules=2` | no scan |
+| `rules=0`, `rules=2` | visible, hidden | – |
 
 ```ini
 [glide]
-rules=1          ; 0: Glide visible to every program
+rules=1          ; games without an entry below: 1 by the game's files, 0 visible, 2 hidden
 [games]
 diablo.exe=1     ; 1 visible, 0 hidden; a full path wins over a name
 [auto]           ; scan results; delete a line to scan again
 ```
+
+The "Glide" page in Display Properties sets the same things ([29](29-driver-settings.md), section 6).
+
+**Where the library lies.** Many games ship their own `glide2x.dll` from 3dfx, and Windows looks in the program's directory first. Game installers can also overwrite the file in the system directory. The `KnownDLLs` key avoids both: for a library listed there, Windows 98 starts with the system directory and takes the file named in the entry ([Microsoft 151646](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/151/646.HTM)). It works at once, without a restart, for imports and for `LoadLibrary`. Tested on the Tecra (`tools/tecra/dlltest/glt.c`):
+
+| Value of the `GLIDE2X` entry | Effect |
+| --- | --- |
+| `GLIDE2X.DLL` | the file in `SYSTEM`, which a game installer can replace |
+| another file name | loads, but a game that later asks for the module `glide2x.dll` does not find it |
+| **`SELER\GLIDE2X.DLL`** | the file in `SYSTEM\SELER`, known under the right name |
+| full path | fails, because Windows appends it to the system directory |
+
+We use the third one. The key does not cover loads with a full path or a name without `.DLL`, so a second copy lies in `SYSTEM` itself. Its version number is 2.99, above that of the 3dfx libraries (2.4 in the Need for Speed II SE demo), so installers that compare versions leave it alone. Carmageddon 2, for example, uses this second copy: with a 3dfx library in its place, the game stops with "Voodoo Rush expected, none detected". The "Glide" page detects such a replacement and shows a "Repair library" button that puts ours back.
+
+**Installer.** `SETUP.EXE` places both copies and the registry entry, and keeps a library of another origin from `SYSTEM` as `SELER\GLIDE2X.OLD`. `SETUP.EXE /u` removes our files and the entry and puts the kept library back. By hand: `glide/glide.reg` and `glide/unglide.reg`.
+
+**Tests on the Tecra after installation (23 Dec 2026):**
+
+| Test | Result |
+| --- | --- |
+| Need for Speed II SE with the 3dfx 2.4 libraries next to the program and in `SYSTEM` | our library, 40.4 fps as before |
+| Uprising without a library in its directory, static import | our library, the mission is drawn |
+| Half-Life: Uplink, Quake 2 Demo, Opposing Force Demo | our OpenGL; Quake 2 at 52.9 fps, the whole `blast2` recording at 32 fps |
+| Opposing Force forced to the 3dfx driver on the command line (`-gldrv 3dfxgl.dll`) | Glide is hidden, so the game says the mode is not supported; the settings page can show Glide to it |
+| a library of another origin placed in `SYSTEM` after our installation | "Repair library" replaces it, Carmageddon 2 runs (32.0 fps) |
+| installing over a read-only library of another origin in `SYSTEM` | ours in place, the other one kept |
+| removing and installing again without a restart, with Display Properties open | registry, files and restart tasks correct |
+| removing after a game has replaced the library in `SYSTEM` | the game's file stays, ours are gone |
+| clean installation and a Windows restart | all files in place, all 15 rule cases as expected |
 
 ## 4. Out of scope
 
@@ -116,15 +146,15 @@ game ── opengl32 ── tridgl.dll (Mesa) ───────────�
 | **V2** Glide 2.x base (done) | start, window, Clear, Swap, triangles, lines, Z, blending, LFB | reference images match |
 | **V3** Textures and combiners (done) | 1:1 memory, palettes, mipmaps, two units | reference images match, own test t30 |
 | **V4** First games (done) | W buffer, fog, chroma key, gamma, scaled resolutions | three games from menu to gameplay |
-| **V5** Engine choice (rule done; settings tab and installer not) | rules from section 3 | Half-Life and Quake 2 stay on OpenGL, a Glide-only game works without settings |
+| **V5** Engine choice (done) | rules from section 3, settings page, installer | Half-Life and Quake 2 stay on OpenGL, a Glide-only game works without settings |
 | **V6** Glide 3.x and `glide.dll` | vertex arrays, contexts, Voodoo 3 extensions | 3.x tests and one game |
 | **V7** DOS | `glide2x.ovl` | one DOS game and a clean return to Windows |
 
-Until V5 is finished, the library lies only in the directory of the tested game.
+Since V5 the library is installed in the system, so the test scripts put a new build in `SYSTEM\SELER` (`glide/tests/deploy.sh`). A copy in the game's directory has no effect.
 
-## 7. Results after V4 (23 Dec 2026)
+## 7. Results (23 Dec 2026)
 
-`make -C glide` builds `build/glide2x.dll`. Until V5 is finished, it lies only in the directories of the tested games, so other programs do not see it.
+`make -C glide` builds `build/glide2x.dll`.
 
 ### Games and demos
 
@@ -132,10 +162,10 @@ All at 640×480 with default settings, waiting for the 60 Hz screen refresh if t
 
 | Program | Where Glide comes from | fps | Frame compared with the Voodoo model |
 | --- | --- | ---: | --- |
-| Need for Speed II SE Demo | 3dfx only | 40.4 | 0.04% of pixels differ |
-| Carmageddon 2 Demo | separate program `Carma2_3Dfx.exe` | 32.1 | 2.45%, only text and the map, which the game writes straight into the buffer |
+| Need for Speed II SE Demo | 3dfx only | 40 | 0.04% of pixels differ |
+| Carmageddon 2 Demo | separate program `Carma2_3Dfx.exe` | 32 | 2.45%, only text and the map, which the game writes straight into the buffer |
 | Uprising Demo | 3dfx only | 55–60 | matches except for the cockpit, which the game writes straight into the buffer |
-| Opposing Force Demo | the game's `3dfxgl.dll` | 53.8 | 0.02% |
+| Opposing Force Demo, `blast2` | the game's `3dfxgl.dll` | 55 (frames 100–500), 35 (whole recording) | 0.02% |
 | Donut (3dfx demo) | bump mapping with two TMUs | 52 | 0.21% |
 | Valley of Ra (3dfx demo) | two textures, shadows | 36 | 2.4%, almost only the 3dfx logo, which the library draws |
 | Wizard's Tower (3dfx demo) | transparency, fog | 33 | 2.4%, the logo as above |
@@ -161,6 +191,8 @@ All at 640×480 with default settings, waiting for the 60 Hz screen refresh if t
 | alpha test on a filtered texture (t36) | 22 conditions × 10 formats and filters, all match |
 | two game buffers with three in the card (t37) | after 90 random frames both buffers equal the model bit for bit |
 | texture replaced right before use (t38) | 415 replacements of up to 128 KB, no error |
+| extreme vertex coordinates: NaN, infinity, 0, 10³⁰ (t39) | 792 tries, the chip never stopped |
+| random replacement of textures, palettes and pixels for 20 s (t40) | 84,000 replacements (1.1 GB), the chip never stopped |
 | game crash and exit without closing the window (x01, x02) | the next tests run without a restart |
 
 **Deliberate differences from Voodoo 1:** start gamma 1.3 as in the Voodoo 3 driver instead of 1.7 (`t22_d`); fog from the Z coordinate works as in the Voodoo 3 driver (Voodoo 1 does not compute it); in `t04`, 0.08% of the pixels differ, all within 1/16 pixel of a triangle edge.
@@ -187,33 +219,40 @@ The sum, difference or blend of two textures times vertex color needs three oper
 | Game | two buffers | three buffers |
 | --- | ---: | ---: |
 | Need for Speed II SE | 28.6 | 40.4 |
-| Opposing Force, `blast2`, frames 100–500 | 39.4 | 53.8 |
+| Opposing Force, `blast2`, frames 100–500 | 39.4 | 53.8 (55.2 once the hangs were fixed, see below) |
 | Valley of Ra | 30 | 36 |
 | Carmageddon 2 | 28.1 | 32.1 |
 
-The 3D engine makes the copy. After a 2D copy of the whole screen, triangles in the same list did not wait for it to finish, and in Uprising the old frame covered part of the new one. Texture copies of up to 128 KB do not have this problem (t38).
+The 3D engine makes the copy, in about 1.9 ms at 640×480.
 
 **List step.** Starting a list costs the CPU about 10 µs. Carmageddon 2 started about 380 per frame and ran at 21.6 fps. The step now grows from 1 to 16 KB while the chip is idle and returns to 1 KB when it is busy: about 30 lists per frame and 28.1 fps with two buffers.
 
 **Space for state changes.** It was larger than the list step, so lists started on a busy chip and the CPU waited for it, about 44 times per frame in Opposing Force. The fix gave 40.1 fps instead of 30.0.
 
-### The chip hang in Uprising and its cause
+### Chip hangs and their cause
 
-Once the world was visible, the chip stopped within the first frames of the mission and took the whole system with it. The recorded list (`glide/hang.c`, `glide/tests/hangdec.py`) could be replayed in a loop (`glide/tests/replay.sh`) with parts switched off:
+Once the world in Uprising was visible, the chip stopped within the first frames of the mission and took the whole system with it. The first fix, a new list before every texture copy, helped that game, but the whole `blast2` recording in Opposing Force stopped at frame 1102. The lists recorded at both hangs (`glide/hang.c`, `glide/tests/hangdec.py`) could be replayed in a loop and shortened word by word (`glide/replay.c`, `glide/tests/replay.sh`).
 
-| List replayed while the CPU writes to card memory | Hangs |
-| --- | ---: |
-| unchanged: 19 2D texture copies squeezed between triangles | 20 in 83 |
-| the same without CPU writes | 2 in 200 |
-| without the 2D copies | 0 in 200 |
-| without the two dummy 1×1 copies after each copy | 0 in 3000, but the image is wrong |
-| list ends before every copy | **0 in 1000**, image matches the reference |
+**Cause (certain).** The chip holds the first triangle after a 2D operation (a copy or a fill) until the 2D engine has nothing left in its queue. It does not hold the register writes that follow that triangle. The triangle is therefore drawn with the state meant for the next ones. Usually this gives a wrong image; when the write turns on the second texture unit (0x2D00 bit 7), the chip stops.
 
-Conclusions (behavior certain, mechanism probable): the 3D engine does not wait for the 2D engine. The two dummy copies are only a delay: without them a triangle reads the texture before the copy is done, and with them the chip can stop. Every 2D operation that follows triangles therefore starts a new list (`g2_cb_2d`), and a new list starts only on an idle chip. Since this fix, none of the games in the table has hung the chip.
+| List | Without protection | With an off-screen triangle after the copies |
+| --- | ---: | ---: |
+| Uprising: 19 texture copies between triangles | 11 hangs in 45 | 0 in 2000 |
+| Opposing Force: 12 copies, then the frame is carried over | 21 hangs in 21 | 0 in 4000 |
+| random texture replacement for 20 s (t40) | 5 hangs | 0 |
+| 12 small copies and one triangle (`rsyn`) | wrong image 60 in 60 | 0 in 100 |
 
-**Reset after a hang.** If a list does not finish within a second, the library writes it to `C:\TRIDTEST\GLHANG.BIN` and resets the engine (sequence in [03](03-win98-driver-analysis.md)). Verified: after the reset the game drew 625 more correct frames and Windows kept running without a restart.
+- **The number of operations matters, not their size.** Each takes the chip about 1.5 µs, and at most two wait in the queue. One copy never caused an error, two did sometimes (2 in 60), and twelve always did.
+- **A plain gap helps too:** 64 empty list words remove the hangs but not every image error, and 128 remove both.
+- **In the other direction the chip keeps the order itself.** A copy or a fill waits for earlier triangles in the same list.
 
-**The OpenGL driver has the same pattern** (`stage_level` in `gl/hwtex.c`: a texture copy in the list after triangles). I have not seen a hang from it; it should be checked and, if needed, fixed separately.
+**Fix.** The second triangle does wait for the first one. After 2D operations we therefore send one triangle to the right of the clip window, with the same state as the real one (`settle` in `glide/cb.c`). It draws nothing, takes up to 34 words and does not depend on timing. Copies now go into the current list without ending it, and without the two dummy 1×1 copies that the original driver adds. The whole `blast2` recording needs 17 lists per frame instead of 212 in the first version, and runs at 35.0 fps instead of 23.9.
+
+**Reset after a hang.** If a list does not finish within a second, the library writes it to `C:\TRIDTEST\GLHANG.BIN` and resets the engine (sequence in [03](03-win98-driver-analysis.md)). The reset does not take Win16Mutex. In Opposing Force it waited for that lock forever, because Windows held it while waiting for the same chip. In test t40 without the fix, the reset worked 5 times out of 5 and the final image was correct.
+
+The game's own thread can be stuck as well: its GDI or USER call waits together with Windows. A separate thread (`g2_watch` in `glide/hang.c`) therefore watches the chip and resets it after 2 s. It uses only calls that do not need Win16Mutex (checked on the Tecra). In a test where the game thread drew through GDI while the chip was stopped, there were 14 hangs and 14 successful resets, and the system kept running.
+
+**The OpenGL driver has the same sequence:** copies of texture levels (`stage_level` in `gl/hwtex.c`) followed by triangles in the same list. Several levels at once could give a wrong first triangle or a hang (probable; I have not seen it in games). A normal screen clear, which is two fills, showed no error in the measurements. A fix in the OpenGL driver is a separate task.
 
 ### Options
 
@@ -230,11 +269,11 @@ Conclusions (behavior certain, mechanism probable): the 3D engine does not wait 
 | `listmax` | 16 | largest list step in KB |
 | `scale` | 0 | 1: modes below 640×480 are always stretched |
 | `tmus` | 2 | number of texture units reported |
-| `rules` | 1 | 0: Glide visible to every program (section 3) |
+| `rules` | 1 | who sees Glide: 1 by the game's files, 0 everyone, 2 no one (section 3) |
 | `shot` | 0 | diagnostics: every Nth frame to a file |
 | `stop`, `from` | 0, 100 | diagnostics: exit after frame `stop`, with the fps since frame `from` in the log |
 | `trace` | 0 | diagnostics: frame N to `GLTRACE.BIN` for `voodoo.py` |
-| `replay`, `rmode` | 0 | diagnostics: replaying a recorded list (`tests/replay.sh`) |
+| `replay`, `rmode`, `rscan`, `rsyn` and others | 0 | diagnostics: replaying and shortening a recorded list, described in `glide/replay.c` (`tests/replay.sh`) |
 
 ### Driving a game from the Mac
 
@@ -242,6 +281,6 @@ Conclusions (behavior certain, mechanism probable): the 3D engine does not wait 
 
 ### What is left
 
-- V5: the "3D Driver" settings tab, the installer and `KnownDLLs`.
+- V6: Glide 3.x and `glide.dll`, then V7 (DOS).
 - `grTexDetailControl` (detail texture) for Carmageddon 2.
 - F-16 Multirole Fighter Demo as the next Glide-only game.

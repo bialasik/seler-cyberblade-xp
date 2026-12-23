@@ -2,16 +2,21 @@
 
 An enhanced Windows 98 graphics driver for the Trident CyberBlade XP (PCI 1023:9910)
 in the Toshiba Tecra 8200. It features a custom hardware-accelerated OpenGL implementation
-based on Mesa and an optimized DirectDraw/Direct3D HAL that extends the original Trident
-driver. Read the documentation in [English](docs/) or [Polish](docs-pl/).
+based on Mesa, a native Glide 2.x library for games written for 3dfx Voodoo cards, and an
+optimized DirectDraw/Direct3D HAL that extends the original Trident driver. Read the documentation in [English](docs/) or [Polish](docs-pl/).
 
 - **`gl/` – `TRIDGL.DLL`**: hardware OpenGL driver (ICD) built on the Mesa 7.8.2 core. The
   original Toshiba package only has Microsoft's software OpenGL.
 - **`hal/` – `TRID9910.DLL`**: DirectDraw/Direct3D HAL proxy. It loads the original HAL
   (`TRI9910O.DLL`) and, in `new` mode, takes over part of the callbacks (Blt, Lock, Flip,
   status; `docs/06`). It also gives the ICD access to the chip (`hal/tridicd.h`).
-- **`cfg/` – `TRIDCFG.DLL`**: "3D Driver" tab in Display Properties (Advanced) with the ICD
-  and HAL settings (`docs/29`).
+- **`glide/` – `GLIDE2X.DLL`**: Glide 2.x drawn directly by the chip, without OpenGL in between.
+  Games made for 3dfx cards see a Voodoo 3; games that also have OpenGL or Direct3D see no
+  3dfx card and keep using those. Parts of the API layer come from
+  [RetroGPU](https://github.com/ranulphus/RetroGPU) (MIT). Design and results:
+  [docs/43](docs/43-glide-plan.md).
+- **`cfg/` – `TRIDCFG.DLL`**: "3D Driver" and "Glide" pages in Display Properties (Advanced)
+  with the ICD, HAL and Glide settings (`docs/29`).
 - **`tools/`**: test bench (agent on the Tecra, `tecractl.py`), benchmark programs, game
   benchmark scripts, analysis tools.
 - **Documentation** covers the hardware, the original driver, benchmarks and development
@@ -43,6 +48,10 @@ A single Blt call took **1.1–1.2 µs**, down from **8–9 µs**.
 
 ## Recent changes
 
+- **Unreleased**: Glide 2.x for 3dfx games (`GLIDE2X.DLL`), a "Glide" settings page and
+  installer support. Need for Speed II SE, Carmageddon 2, Uprising and the 3dfx demos Valley of
+  Ra, Wizard's Tower and Donut run at 32–60 fps in 640×480. DOS games and Glide 3.x are not
+  supported yet ([docs/43](docs/43-glide-plan.md)).
 - **v0.1.10**: The chip now draws OpenGL in 32 bpp too, in a window and in full screen, with a
   24-bit Z buffer and stencil or a 16-bit Z buffer. Until now the CPU drew every 32 bpp window.
   32 bpp stays slower than 16 bpp because the memory bus has to carry twice as many bytes. Two
@@ -93,7 +102,8 @@ Python 3, GNU make. The scripts need bash (Linux, macOS, WSL on Windows).
   `gl/build/tridgl.dll`, checked by `tools/pe9x.py check-icd`. Results:
   [docs/07-opengl.md](docs/07-opengl.md),
   [16 bpp performance and Quake 3 profiling](docs/09-opengl-performance-16bpp.md).
-- Tab: `cd cfg && make` → `cfg/build/tridcfg.dll`.
+- Glide: `cd glide && make` → `glide/build/glide2x.dll`, checked by `tools/pe9x.py check-glide`.
+- Settings pages: `cd cfg && make` → `cfg/build/tridcfg.dll`.
 
 ## Release packages
 
@@ -101,10 +111,10 @@ Download the driver ZIP and its SHA-256 checksum from [Releases](https://github.
 Extract the entire ZIP and run `SETUP.EXE`. Keep `T820VID8.EXE` beside it so setup can
 install the original driver if needed. Keep the extracted folder until installation finishes.
 
-Pushing a version tag such as `v1.2.3` triggers GitHub Actions. It builds the HAL, ICD,
-settings tab and installer from that tag, checks the Win98 binaries, then publishes
+Pushing a version tag such as `v1.2.3` triggers GitHub Actions. It builds the HAL, ICD, Glide
+library, settings pages and installer from that tag, checks the Win98 binaries, then publishes
 the ZIP and checksum. Tags such as `v1.2.3-rc.1` create prereleases.
-For a local package, build the three DLLs as above, run `make -C setup`, then
+For a local package, build the four DLLs as above, run `make -C setup`, then
 `bash scripts/package.sh v1.2.3`. Output goes to `dist/`.
 
 ## Manual installation on Windows 98
@@ -115,9 +125,12 @@ For a local package, build the three DLLs as above, run `make -C setup`, then
    the proxy behaves like the original, `mode=orig`).
 3. Register the ICD: `regedit /s gl\tridgl.reg`. `gl\untridgl.reg` removes the entry and
    restores Microsoft's software OpenGL.
-4. Tab: `regedit /s cfg\tridcfg.reg` (uses the `Display\0001` key, as on the Tecra 8200;
+4. Settings pages: `regedit /s cfg\tridcfg.reg` (uses the `Display\0001` key, as on the Tecra 8200;
    `cfg\untridcfg.reg` removes it).
-5. ICD settings go in `C:\TRIDTEST\TRIDGL.INI` (`[gl]` section, see `docs/29`). Restart
+5. Glide: create `C:\WINDOWS\SYSTEM\SELER`, copy `GLIDE2X.DLL` there and to
+   `C:\WINDOWS\SYSTEM`, then `regedit /s glide\glide.reg`. Windows then loads the library from
+   `SELER` instead of a copy that came with a game. `glide\unglide.reg` removes the entry.
+6. ICD settings go in `C:\TRIDTEST\TRIDGL.INI` (`[gl]` section, see `docs/29`). Restart
    Windows.
 
 To go back to the original driver: restore `TRI9910O.DLL` as `TRID9910.DLL` and remove the
@@ -125,9 +138,9 @@ ICD entry.
 
 ## Driver settings
 
-Open **Display Properties → Settings → Advanced → 3D Driver**. The tables show the
-checkbox states and values selected by **Defaults**. Click **Apply** to save changes.
-Restart the game for OpenGL changes and for **3D engine stretch**. Restart Windows for other
+Open **Display Properties → Settings → Advanced**, pages **3D Driver** and **Glide**. The tables
+show the checkbox states and values selected by **Defaults**. Click **Apply** to save changes.
+Restart the game for OpenGL and Glide changes and for **3D engine stretch**. Restart Windows for other
 DirectDraw, Direct3D or PCI changes.
 
 ### OpenGL
@@ -181,6 +194,32 @@ the driver falls back to `mode=orig`. **PCI retry off** uses the Trident registr
 | Windowed D3D (E1) | Off (`e1=0`) | Experimental. Reduces pipeline flushes in windowed Direct3D. Switching to DOS is untested. |
 | AGP textures WC | Off (`agpwc=0`) | Experimental. Enables write combining for faster CPU uploads to AGP texture memory. Requires `TRIDMSR.VXD`, which the release ZIP does not include. |
 | PCI retry off | Off (`PCIRetryOff` absent) | Disables PCI retries to speed up CPU writes to video memory. Enabling it sets `PCIRetryOff` to `1` under the display driver's `tConfig` key. |
+
+### Glide
+
+The **Glide** page writes `C:\TRIDTEST\GLIDE.INI`. **Show a Voodoo 3 to** decides which games find
+a 3dfx card:
+
+| Setting | `[glide]` entry | What it does |
+|---|---|---|
+| Games without OpenGL and Direct3D (default) | `rules=1` | A game that has OpenGL or Direct3D in its files sees no 3dfx card and picks one of those. A game made only for Glide finds a Voodoo 3. |
+| All games | `rules=0` | Every game finds a Voodoo 3. |
+| No games | `rules=2` | No game finds a 3dfx card. |
+
+The list shows the programs that have looked for Glide, what they got and why. **Show Glide** and
+**Hide Glide** for the selected game win over the setting above; **Add...** adds a game before its
+first start, and **Remove** makes the driver check its files again.
+
+Some game installers replace `GLIDE2X.DLL` in the system folder, and other games then find no 3dfx
+card. The page detects this and shows a **Repair library** button that puts the driver's file back.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Vsync | On (`vsync=1`) | Waits for the screen refresh when the game asks for it. |
+| Triple buffering | On (`bufs=3`) | Starts the next frame without waiting for the screen to switch. Need for Speed II SE: 28.6 → 40.4 fps. |
+| Hardware dithering | Off (`dither=0`) | Uses a fine pattern instead of colour banding when the game asks for it. |
+| Log to GLIDE.LOG | Off (`log=0`) | Writes diagnostics to `C:\TRIDTEST\GLIDE.LOG`. |
+| Gamma | 1.3 (`gamma=130`) | Brightness curve at the start of a game, as in the Voodoo 3 driver. The 3dfx demos look better at 1.7. |
 
 ### Other HAL.INI parameters
 

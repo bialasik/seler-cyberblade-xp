@@ -4,6 +4,7 @@
 #   make clean
 
 CC      := i686-w64-mingw32-gcc
+RC      := i686-w64-mingw32-windres
 B       := build
 
 ARCH    := -march=pentium2 -mtune=pentium3
@@ -19,18 +20,22 @@ LDFLAGS := -shared -nostdlib -mcrtdll=msvcrt-os -s \
            -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--subsystem,windows:4.0
 LIBS    := -ldxguid -lmingwex -lmsvcrt-os -lgcc -lmingwex -lmsvcrt-os -lkernel32 -luser32 -lgdi32
 
-SRC     := api.c draw.c lfb.c guutil.c gutex.c gu3df.c texfmt.c tex.c comb.c cb.c win.c chipglue.c hang.c rules.c trace.c
-OBJ     := $(addprefix $(B)/,$(SRC:.c=.o)) $(B)/gl_hw.o $(B)/gl_crt9x.o
+SRC     := api.c draw.c lfb.c guutil.c gutex.c gu3df.c texfmt.c tex.c comb.c cb.c win.c chipglue.c hang.c replay.c rules.c trace.c
+OBJ     := $(addprefix $(B)/,$(SRC:.c=.o)) $(B)/gl_hw.o $(B)/gl_crt9x.o $(B)/glide2x_rc.o
 
 all: $(B)/glide2x.dll
 
-$(B)/%.o: %.c ../gl/texlayout.h g2.h glide2.h cb.h texfmt.h apiscan.h ../gl/tgl.h
+$(B)/%.o: %.c ../gl/texlayout.h g2.h glide2.h cb.h texfmt.h apiscan.h hang.h ../gl/tgl.h
 	@mkdir -p $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(B)/gl_%.o: ../gl/%.c ../gl/tgl.h ../gl/cpuprof.h ../hal/tridicd.h ../hal/w16lock.h
 	@mkdir -p $(B)
 	$(CC) $(GLFLAGS) -c -o $@ $<
+
+$(B)/%_rc.o: %.rc
+	@mkdir -p $(B)
+	$(RC) -o $@ $<
 
 $(B)/glide2x.dll: $(OBJ) glide2x.def
 	$(CC) $(LDFLAGS) -o $@ $(OBJ) glide2x.def $(LIBS)

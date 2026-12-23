@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # package.sh VERSION: builds the installation package dist/seler-driver-VERSION.zip from the
-# build outputs (make -C gl, hal, cfg, setup first). Used by .github/workflows/release.yml.
+# build outputs (make -C gl, hal, cfg, glide, setup first). Used by .github/workflows/release.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ver=${1:?version}
@@ -23,14 +23,18 @@ cp setup/build/setup.exe "$out/SETUP.EXE"
 cp hal/build/trid9910.dll "$out/TRID9910.DLL"
 cp gl/build/tridgl.dll "$out/TRIDGL.DLL"
 cp cfg/build/tridcfg.dll "$out/TRIDCFG.DLL"
+cp glide/build/glide2x.dll "$out/GLIDE2X.DLL"
 cp gl/tridgl.reg "$out/MANUAL/TRIDGL.REG"
 cp gl/untridgl.reg "$out/MANUAL/UNTRIDGL.REG"
 cp cfg/tridcfg.reg "$out/MANUAL/TRIDCFG.REG"
 cp cfg/untridcfg.reg "$out/MANUAL/UNTRIDCF.REG"
+cp glide/glide.reg "$out/MANUAL/GLIDE.REG"
+cp glide/unglide.reg "$out/MANUAL/UNGLIDE.REG"
 printf '[hal]\r\nmode=new\r\n' > "$out/MANUAL/HAL.INI"
 cp work/ext/Mesa-7.8.2/docs/license.html "$out/MESA.HTM"
 crlf() { awk '{ sub(/\r$/, ""); printf "%s\r\n", $0 }'; }
 crlf < LICENSE > "$out/LICENSE.TXT"
+crlf < glide/LICENSE.RetroGPU > "$out/RETROGPU.TXT"
 sed "s/@VERSION@/$ver/" setup/README.TXT | crlf > "$out/README.TXT"
 (cd "$out" && shasum -a 256 *.EXE *.DLL | crlf > SHA256.TXT)
 (
