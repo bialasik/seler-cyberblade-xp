@@ -4,7 +4,7 @@
 
 **Goal.** Games that need a 3dfx card see our chip as a Voodoo 3 and draw with it directly. Games that also have OpenGL or Direct3D use those first.
 
-**Status.** `glide2x.dll`, `glide3x.dll` and `glide.dll` draw on the Tecra without any OpenGL layer. They pass the conformance tests and run five games and five official 3dfx demos (section 7). Three of the games support only 3dfx cards. The libraries hide from games with another engine. They are installed with the driver and have their own settings page (section 3). DOS games are left (V7).
+**Status.** `glide2x.dll`, `glide3x.dll` and `glide.dll` draw on the Tecra without any OpenGL layer. They pass the conformance tests and run seven games and five official 3dfx demos (section 7). Three of the games support only 3dfx cards. The libraries hide from games with another engine. They are installed with the driver and have their own settings page (section 3). DOS games are left (V7).
 
 **User decisions (23 Dec 2026):**
 
@@ -168,6 +168,8 @@ All at 640×480 (except Surf) with default settings, waiting for the 60 Hz scree
 | Uprising Demo | 3dfx only | 55–60 | matches except for the cockpit, which the game writes straight into the buffer |
 | Opposing Force Demo, `blast2` | the game's `3dfxgl.dll` | 55 (frames 100–500), 35 (whole recording) | 0.02% |
 | Pandemonium Demo | 3dfx only, `glide.dll` | 42 | 0.04% |
+| Slave Zero Demo | `glide3x.dll`, once Glide is switched on for the game | 69 | 0.06% |
+| Diablo II Demo | `glide3x.dll`, once Glide is switched on for the game | 25, the same as with DirectDraw | 0.01% |
 | Donut (3dfx demo) | bump mapping with two TMUs | 52 | 0.21% |
 | Valley of Ra (3dfx demo) | two textures, shadows | 36 | 2.4%, almost only the 3dfx logo, which the library draws |
 | Wizard's Tower (3dfx demo) | transparency, fog | 33 | 2.4%, the logo as above |
@@ -175,9 +177,24 @@ All at 640×480 (except Surf) with default settings, waiting for the 60 Hz scree
 | Surf (3dfx demo), 1024×768 | separate programs for 2.x and 3.x | 46 in both | 0.01% (3.x version) |
 
 - **From menu to gameplay:** Uprising (Single Player → Play Demo → Training 1; Quickstart does nothing in the demo) and Carmageddon 2. Need for Speed II SE starts directly in the race, and Opposing Force plays a recording.
+- **Diablo II and Slave Zero** also have Direct3D, so they see Glide only after it is switched on for them (below).
 - **The 3dfx demos** come from the archive at <https://3dfx.retropc.se/artwork.html>. They were made for a gamma of 1.7 as on Voodoo 1. We start at 1.3 like Voodoo 3, so they look dark; `gamma=170` makes them brighter.
 - **F-16 Multirole Fighter Demo** is downloaded but not unpacked (old InstallShield format).
 - **The seams in the sky** of Valley of Ra are in the demo's texture; the model shows them too.
+
+### Diablo II and Slave Zero: Glide 3.x games
+
+Both were tested from the menu into the game: in Diablo II the camp, the way out to the Blood Moor and a fight, with the map, rain and the "Perspective" option, in Slave Zero the cutscene, the first level and shooting. The image is correct and the chip never needed a reset.
+
+By default Diablo II draws with DirectDraw and Slave Zero with Direct3D, because the rules in section 3 hide Glide from them. After enabling a game on the "Glide" page, one more step is needed, because both keep their own record of which engine to use:
+
+| Game | Programs to enable on the "Glide" page | Then |
+| --- | --- | --- |
+| Diablo II Demo | `Diablo II.exe` | start it with the `-3dfx` parameter |
+| Slave Zero Demo | `EnumVidModes.exe` and `SlaveZero.exe` | run `EnumVidModes.exe` once to list the modes again; the game then picks Glide itself |
+
+- **Diablo II: 25 fps is the game's own limit.** DirectDraw gives the same. A frame has about 7,300 triangles. The demo's video test (`D2VidTst.exe`) shows "3dfx Glide", but choosing it has no effect: the demo saves the choice under the registry key `Diablo II Shareware`, and the game reads the key `Diablo II`.
+- **Slave Zero through Direct3D**, that is without switching Glide on, also draws correctly but loads more slowly: about 34 s from start to the first scene, against 13 s with Glide. The original driver (`orig` mode) takes just as long. The main thread spends that time in `DDRAW.DLL`, managing the card's memory (88% of samples).
 
 ### Glide 3.x and `glide.dll`
 
@@ -320,9 +337,10 @@ The game's own thread can be stuck as well: its GDI or USER call waits together 
 
 `glide/tests/game.sh` starts any game with our library, and the steps in `STEER` lead it through its menus (described in `glide/tests/steer.c`). Games read the keyboard through DirectInput, which does not see `keybd_event` in Windows 98. A small VxD of our own (`glide/tests/keyinj.s`) therefore presses the keys through the `VKD_Force_Keys` service. Screenshots come from the buffer that is visible on the screen, and the game is paused while they are taken. In Uprising the keys move the vehicle; the mouse still needs a manual check.
 
+`STEER` closes the program after the last step, so it suits measurements. Installers and anything else that may ask a question are driven with `tools/tecra/desk.py` ([05](05-testing-on-the-tecra.md)): it shows the windows with their text and the screen, and the program keeps running.
+
 ### What is left
 
 - V7: DOS games with a separate `glide2x.ovl`.
-- A Glide 3.x game. So far 3dfx demos and test programs have exercised that library. The Diablo II demo is a candidate.
 - `grTexDetailControl` (detail texture) for Carmageddon 2 and Kitty Hawk.
 - F-16 Multirole Fighter Demo as the next Glide-only game.

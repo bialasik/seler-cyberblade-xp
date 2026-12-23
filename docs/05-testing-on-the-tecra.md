@@ -14,6 +14,7 @@ Time estimate (to be measured): build a few seconds, transfer under one second, 
 | --- | --- | --- |
 | `tecractl.py` | Mac, `tools/tecra/` | Python, standard library only. Each invocation opens a TCP port, waits for agent, and executes a command; `putdir` sends a whole directory over one connection, `watch` receives heartbeat and events over UDP and saves them to `work/results/`, while `calls` summarizes that capture separately for each test marker. Protocol described in script header |
 | `TAGENT.EXE` | Tecra, `C:\TRIDTEST\`, source in `tools/tecra/agent/` | C, MinGW, Win32 and Winsock 1.1, no CRT. Starts with system, connects to Mac and runs tasks: upload file, download file, run program with timeout, set HAL mode, replace file at startup, reboot. Creates shared memory with counters and event ring (`tools/tecra/tridev.h`); `STATS` returns proxy counters, `HALEVENTS` enables events from each callback |
+| `desk.py`, `DESK.EXE` | Mac, `tools/tecra/`, and Tecra, source in `tools/tecra/desk/` | live view and control of the screen: open windows with their text, a screenshot, clicks and keys; the watched program keeps running (below) |
 | `fakeagent.py` | Mac, `tools/tecra/` | Python mock agent for checking `tecractl.py` without laptop |
 | HAL | `hal/` | on first `DriverInit`, chooses mode from `C:\TRIDTEST\HAL.INI`; in `measure` mode measures original callback times in shared memory read by agent |
 | `DDTEST.EXE` | Tecra, source in `tools/tecra/bench/` | simple windowed DirectDraw test: fill, copy, Lock, `GetBltStatus`, blit with CPU work in background, blit to one surface while Locking another, color-keyed copy and correctness checks by readback (fill, copy, source key, destination key), on 256×256 surfaces in video memory; timings from `QueryPerformanceCounter` to file, markers in ring |
@@ -29,6 +30,23 @@ Time estimate (to be measured): build a few seconds, transfer under one second, 
 The agent connects to the Mac, not the other way around. Nothing needs to be opened on the Tecra, the agent returns after reboot, and the Mac makes decisions.
 
 We do not use network shares. Windows 98 knows only SMB1, and macOS built-in file sharing no longer supports it (probable). Homebrew Samba could be configured that way, but it is an extra service and the agent already transfers files. The agent is enough for manual copying.
+
+### The Tecra's screen, live: `desk.py`
+
+For installers, games and anything else that may show a message. One call takes about a second: it runs the given steps, prints the windows with their texts and buttons, and saves a screenshot to `work/results/desk/`, also from a full-screen game. The program on the Tecra keeps running, so the next call can answer a question. There is no need to guess the steps in advance or to start over.
+
+```
+python3 -I tools/tecra/desk.py                                     # what is on the screen now
+python3 -I tools/tecra/desk.py 'start=C:\GAME|SETUP.EXE' wait=20   # returns when something appears
+python3 -I tools/tecra/desk.py 'click=Next >' wait=30              # a button by its label
+python3 -I tools/tecra/desk.py only=GAME.EXE key=13 still=20,3     # a key for this game only
+```
+
+- **`wait=S`** ends when the list of windows, their text or the screen mode changes, after S seconds at the latest.
+- **`only=PROGRAM.EXE`** lets the mouse and keys through only while that program is in the foreground. Without it, keys meant for a game that failed to start end up on the desktop.
+- **Game menus** are not Windows windows, so they are clicked at a point (`at=X,Y`), each time after looking at the screenshot. Loading times vary, and a blind series of clicks can end up on "Exit".
+- Keys go through a VxD (`KEYINJ.VXD`), so DirectInput games see them too. Only `new` mode knows which buffer a full-screen game is showing. In the other modes GDI takes the screenshot and may show another buffer, and `still` does not work.
+- The remaining steps are described at the top of `tools/tecra/desk/desk.c`.
 
 ### HAL modes
 

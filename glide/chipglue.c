@@ -79,7 +79,7 @@ void g2_once(int id, const char *fmt, ...)
     static BYTE seen[64];
     va_list ap;
 
-    if (seen[id & 63]++)
+    if (seen[id & 63])
         return;
     seen[id & 63] = 1;
     va_start(ap, fmt);

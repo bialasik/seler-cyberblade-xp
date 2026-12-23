@@ -15,6 +15,7 @@ cfg/tests/build/
 tools/tecra/agent/build/
 tools/tecra/bench/build/
 tools/tecra/dlltest/build/
+tools/tecra/desk/build/
 glide/build/
 glide/tests/build/
 .DS_Store

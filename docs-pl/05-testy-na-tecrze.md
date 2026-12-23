@@ -14,6 +14,7 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 | --- | --- | --- |
 | `tecractl.py` | Mac, `tools/tecra/` | Python, tylko biblioteka standardowa. Każde wywołanie otwiera port TCP, czeka na agenta i wykonuje polecenie; `putdir` wysyła cały katalog jednym połączeniem, `watch` odbiera puls i zdarzenia po UDP i zapisuje je do `work/results/`, a `calls` podsumowuje taki zapis osobno dla każdego znacznika testu. Protokół opisuje nagłówek skryptu |
 | `TAGENT.EXE` | Tecra, `C:\TRIDTEST\`, źródła w `tools/tecra/agent/` | C, MinGW, Win32 i Winsock 1.1, bez CRT. Startuje z systemem, łączy się z Makiem i wykonuje zadania: wyślij plik, pobierz plik, uruchom program z limitem czasu, ustaw tryb HAL-a, podmień plik przy starcie, restart. Tworzy pamięć współdzieloną z licznikami i pierścieniem zdarzeń (`tools/tecra/tridev.h`); `STATS` oddaje liczniki pośrednika, `HALEVENTS` włącza zdarzenia z każdego callbacku |
+| `desk.py`, `DESK.EXE` | Mac, `tools/tecra/`, i Tecra, źródła w `tools/tecra/desk/` | podgląd i obsługa ekranu na żywo: otwarte okna z treścią, zrzut, kliknięcia i klawisze; oglądany program działa dalej (niżej) |
 | `fakeagent.py` | Mac, `tools/tecra/` | atrapa agenta w Pythonie do sprawdzania `tecractl.py` bez laptopa |
 | HAL | `hal/` | przy pierwszym `DriverInit` wybiera tryb z `C:\TRIDTEST\HAL.INI`; w trybie `measure` liczy czas callbacków oryginału w pamięci współdzielonej, którą czyta agent |
 | `DDTEST.EXE` | Tecra, źródła w `tools/tecra/bench/` | prosty test DirectDraw w oknie: wypełnianie, kopia, Lock, `GetBltStatus`, blit z pracą CPU w tle, blit do jednej powierzchni z Lock drugiej, kopia z kluczem koloru i sprawdzenie poprawności odczytem (wypełnienie, kopia, klucz źródła, klucz celu), na powierzchniach 256×256 w pamięci karty; czasy z `QueryPerformanceCounter` do pliku, znaczniki w pierścieniu |
@@ -29,6 +30,29 @@ Szacunek czasu (do zmierzenia): budowanie kilka sekund, przesłanie poniżej sek
 Agent łączy się z Makiem, a nie odwrotnie. Na Tecrze nie trzeba nic otwierać, po restarcie agent sam wraca, a decyzje podejmuje Mac.
 
 Nie korzystamy z udziałów sieciowych. Windows 98 zna tylko SMB1, a wbudowane udostępnianie plików w macOS już go nie obsługuje (prawdopodobne). Samba z Homebrew dałaby się tak skonfigurować, ale to dodatkowa usługa, a agent i tak przesyła pliki. Do ręcznego kopiowania wystarczy agent.
+
+### Ekran Tecry na żywo: `desk.py`
+
+Do instalatorów, gier i wszystkiego, co może wyświetlić komunikat. Jedno wywołanie trwa ok. sekundy: wykonuje
+podane kroki, wypisuje okna z napisami i przyciskami i zapisuje zrzut do `work/results/desk/`, także z gry na
+pełnym ekranie. Program na Tecrze działa dalej, więc na pytanie można odpowiedzieć następnym wywołaniem, zamiast
+zgadywać kroki z góry i zaczynać od nowa.
+
+```
+python3 -I tools/tecra/desk.py                                    # co teraz widać
+python3 -I tools/tecra/desk.py 'start=C:\GRA|SETUP.EXE' wait=20   # wraca, gdy coś się pojawi
+python3 -I tools/tecra/desk.py 'click=Next >' wait=30             # przycisk po napisie
+python3 -I tools/tecra/desk.py only=GRA.EXE key=13 still=20,3     # klawisz tylko do tej gry
+```
+
+- **`wait=S`** kończy się, gdy zmieni się lista okien, ich treść albo tryb ekranu, najpóźniej po S sekundach.
+- **`only=PROGRAM.EXE`** przepuszcza mysz i klawisze tylko wtedy, gdy ten program jest na wierzchu. Bez tego
+  klawisze przeznaczone dla gry, która się nie uruchomiła, trafiają na pulpit.
+- **Menu gier** nie są oknami Windows, więc klika się w nich w punkt (`at=X,Y`), za każdym razem po obejrzeniu
+  zrzutu. Czas wczytywania się zmienia i seria kliknięć na ślepo potrafi trafić w „Exit”.
+- Klawisze idą przez VxD (`KEYINJ.VXD`), więc widzą je też gry z DirectInput. Bufor pokazany w grze na pełnym
+  ekranie zna tylko tryb `new`. W pozostałych trybach zrzut robi GDI i może pokazać inny bufor, a `still` nie działa.
+- Reszta kroków jest opisana na początku `tools/tecra/desk/desk.c`.
 
 ### Tryby HAL-a
 

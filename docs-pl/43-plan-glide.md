@@ -1,7 +1,7 @@
 # Plan: natywne Glide (gry dla Voodoo 1, 2 i 3)
 
 23.12.2026 · etapy V0–V6 zrobione: `glide2x.dll`, `glide3x.dll` i `glide.dll` rysują na Tecrze, testy zgodności
-przechodzą, działa pięć gier i pięć dem 3dfx (sekcja 9), a biblioteki instalują się ze sterownikiem i mają
+przechodzą, działa siedem gier i pięć dem 3dfx (sekcja 9), a biblioteki instalują się ze sterownikiem i mają
 stronę ustawień (sekcja 3). Zostają gry DOS-owe (V7)
 
 **Cel.** Gry wymagające karty 3dfx widzą nasz układ jako Voodoo 3 i rysują nim bezpośrednio.
@@ -370,6 +370,8 @@ fps to średnia z samej gry albo sceny, bez wczytywania.
 | Uprising Demo | tylko 3dfx | 55–60 | zgodna poza kokpitem, który gra pisze wprost do bufora |
 | Opposing Force Demo, `blast2` | `3dfxgl.dll` gry | 55 (klatki 100–500), 35 (całość) | 0,02% |
 | Pandemonium Demo | tylko 3dfx, `glide.dll` | 42 | 0,04% |
+| Slave Zero Demo | `glide3x.dll`, po włączeniu Glide dla tej gry | 69 | 0,06% |
+| Diablo II Demo | `glide3x.dll`, po włączeniu Glide dla tej gry | 25, tyle samo przez DirectDraw | 0,01% |
 | Donut (demo 3dfx) | wypukłości na dwóch TMU | 52 | 0,21% |
 | Valley of Ra (demo 3dfx) | dwie tekstury, cienie | 36 | 2,4%, prawie samo logo 3dfx, które rysuje biblioteka |
 | Wizard's Tower (demo 3dfx) | przezroczystość, mgła | 33 | 2,4%, logo jak wyżej |
@@ -378,10 +380,33 @@ fps to średnia z samej gry albo sceny, bez wczytywania.
 
 - **Od menu do rozgrywki** przeszły Uprising (Single Player → Play Demo → Training 1; Quickstart w demie nic nie
   robi) i Carmageddon 2. Need for Speed II SE zaczyna od razu od wyścigu, a Opposing Force odtwarza nagranie.
+- **Diablo II i Slave Zero** mają też Direct3D, więc Glide widzą dopiero po włączeniu (niżej).
 - **Dema 3dfx** pochodzą z archiwum <https://3dfx.retropc.se/artwork.html>. Są przygotowane pod gammę 1,7 jak
   w Voodoo 1, a my zaczynamy od 1,3 jak Voodoo 3, więc wydają się ciemne. Jaśniej jest z `gamma=170`.
 - **F-16 Multirole Fighter Demo** jest pobrany, ale nierozpakowany (stary format InstallShield).
 - **Szwy na niebie** w Valley of Ra są w teksturze demo, tak samo wygląda model.
+
+### Diablo II i Slave Zero: gry na Glide 3.x
+
+Obie sprawdzone od menu do rozgrywki: w Diablo II obóz, wyjście na Blood Moor i walka, z mapą, deszczem i opcją
+„Perspective”, w Slave Zero film, pierwszy poziom i strzelanie. Obraz jest poprawny, a układ ani razu nie wymagał
+resetu.
+
+Domyślnie Diablo II rysuje przez DirectDraw, a Slave Zero przez Direct3D, bo reguły z sekcji 3 ukrywają przed nimi
+Glide. Po włączeniu gry na stronie „Glide” potrzebny jest jeszcze jeden krok, bo obie same pamiętają, którego
+silnika używać:
+
+| Gra | Programy do włączenia na stronie „Glide” | Potem |
+| --- | --- | --- |
+| Diablo II Demo | `Diablo II.exe` | uruchamiać z parametrem `-3dfx` |
+| Slave Zero Demo | `EnumVidModes.exe` i `SlaveZero.exe` | raz uruchomić `EnumVidModes.exe`, który na nowo spisze tryby; gra sama wybierze Glide |
+
+- **Diablo II: 25 fps to granica gry.** Przez DirectDraw jest tyle samo. Klatka ma ok. 7300 trójkątów. Test obrazu z dema (`D2VidTst.exe`)
+  pokazuje „3dfx Glide”, ale jego wybór nic nie zmienia: demo zapisuje go w kluczu rejestru
+  `Diablo II Shareware`, a gra czyta klucz `Diablo II`.
+- **Slave Zero przez Direct3D**, czyli bez włączania Glide, też rysuje poprawnie, ale wolniej się wczytuje: od startu
+  do pierwszej sceny mija ok. 34 s, a przez Glide 13 s. Na oryginalnym sterowniku (tryb `orig`) trwa to tyle samo.
+  Główny wątek spędza ten czas w `DDRAW.DLL`, w zarządzaniu pamięcią karty (88% próbek).
 
 ### Glide 3.x i `glide.dll`
 
@@ -594,9 +619,12 @@ Klawisze naciska więc własny mały VxD (`glide/tests/keyinj.s`) usługą `VKD_
 bufora widocznego na ekranie, a gra na ten czas staje. W Uprising klawisze ruszają pojazdem; mysz w grze zostaje
 do sprawdzenia ręcznie.
 
+`STEER` zamyka program po ostatnim kroku, więc nadaje się do pomiarów. Instalatory i wszystko, co może o coś
+zapytać, prowadzi `tools/tecra/desk.py` ([05](05-testy-na-tecrze.md)): pokazuje okna z treścią i ekran, a program
+działa dalej.
+
 ### Co zostaje
 
 - V7: gry DOS-owe z osobnym `glide2x.ovl`.
-- Gra na Glide 3.x. Sprawdziły go dotąd dema i programy testowe 3dfx. Kandydatem jest demo Diablo II.
 - `grTexDetailControl` (tekstura szczegółów) dla Carmageddon 2 i Kitty Hawk.
 - F-16 Multirole Fighter Demo jako kolejna gra tylko z Glide.
