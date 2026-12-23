@@ -304,8 +304,8 @@ The biggest gain for the least risk is 2D under Linux, where the starting point 
 These answers change the plan, and most can be measured on your unit in an hour.
 
 - [ ] Target OS: Windows 98 selected (11 Dec 2026), plan in “Plan: Windows 98.”
-- [ ] Memory bus width: 64 or 128 bits?
-- [ ] Memory clock (CR28 bits 0–2) and core clock.
+- [x] Memory bus width: 64 bits, no second port ([40](40-pipelines-and-memory-bus.md)).
+- [x] Memory clock and core clock: both 133 MHz ([40](40-pipelines-and-memory-bus.md)).
 - [ ] XGA or SXGA+ panel (GR52 bits 4–5, panel label)?
 - [x] Direct3D capabilities, including T&L test through `TNLCAPS` ([docs/12](12-tnl.md)) and formats ([docs/03](03-win98-driver-analysis.md)).
 - [x] Does XP have a command queue or DMA (equivalents of i1 I/O 0x2300–0x23B0)? Yes: bus-master command lists at 0x2300 as on i1, and the write queue in video memory used by i1 (0x23B0/0x23B4) is at 0x2F00–0x2F08 on XP, enabled by bit 22 of register 0x2C04 (`docs/03`, `docs/05`, 12 Dec 2026).

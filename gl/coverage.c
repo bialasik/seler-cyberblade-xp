@@ -22,6 +22,7 @@ struct sample {
     DWORD candidates, affected;
     struct layer top[TOP];
     struct od_stats od;
+    struct { double area, ns; DWORD tris, extra; } strips[2];     /* jedna i dwie tekstury */
 };
 
 static struct sample *samples;
@@ -74,6 +75,17 @@ void coverage_corners(float area, float fraction)
     }
 }
 
+/* coverage=4: trójkąt, który reguła z texstrip.h podzieliłaby na pasy (docs/41). */
+void coverage_strips(int two, float area, float ns, int extra)
+{
+    if (count >= FRAME_SAMPLES)
+        return;
+    current.strips[two].area += area;
+    current.strips[two].ns += ns;
+    current.strips[two].tris++;
+    current.strips[two].extra += (DWORD)extra;
+}
+
 void coverage_frame(DWORD cycles_ms)
 {
     DWORD i;
@@ -121,6 +133,10 @@ void coverage_log(void)
                     d->world, d->rejected, d->replaced, d->ties,
                     d->blend, d->hidden, d->checked, d->empty, d->uncertain, d->outside);
         }
+        if (tgl_cfg.coverage == 4)
+            tgl_log("strips %lu %lu %lu %lu %lu %lu %lu %lu %lu", i,
+                    s->strips[0].tris, s->strips[0].extra, (DWORD)s->strips[0].area, (DWORD)(s->strips[0].ns / 1000),
+                    s->strips[1].tris, s->strips[1].extra, (DWORD)s->strips[1].area, (DWORD)(s->strips[1].ns / 1000));
         if (tgl_cfg.coverage == 2)
             tgl_log("corners %lu %lu %lu %lu %lu", i, s->candidates, s->affected,
                     (DWORD)s->eligible, (DWORD)s->cut);

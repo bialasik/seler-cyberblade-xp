@@ -55,6 +55,34 @@ def load(path):
     return list(zip(times, rows))
 
 
+def load_strips(path, count):
+    """Wpisy coverage=4 z ostatniego przebiegu: trójkąty, dodatkowe pasy, piksele i µs dla 1 i 2 tekstur."""
+    rows = []
+    with path.open(encoding="latin-1") as src:
+        for line in src:
+            if " start: tridgl " in line or " strips 0 " in line:
+                rows = []
+            if " strips " in line:
+                rows.append(list(map(int, line.split(" strips ", 1)[1].split())))
+    if rows and (len(rows) != count or any(len(r) != 9 or r[0] != i for i, r in enumerate(rows))):
+        raise ValueError(f"{path}: niepełny licznik pasów")
+    return [r[1:] for r in rows]
+
+
+def report_strips(times, rows):
+    """Przewidywany zysk z pasów (docs/41). Pole sprzed testu Z, więc to górna granica."""
+    order = sorted(range(len(times)), key=lambda i: times[i])
+    slow = order[len(order) - max(1, len(order) // 20):]
+    print("\nPasy pionowe tekstur, średnio na klatkę (przewidywanie przed testem Z)")
+    print("                 tekstury  trójkąty  dod. pasy    tys. px     zysk ms   % klatki")
+    for name, idx in (("wszystkie", range(len(times))), ("najwolniejsze 5%", slow)):
+        frame = mean(times[i] for i in idx)
+        for two in (0, 1):
+            avg = [mean(rows[i][4 * two + k] for i in idx) for k in range(4)]
+            print(f"{name:<17}{two + 1:>8}  {avg[0]:8.1f}  {avg[1]:9.1f}  {avg[2]/1000:9.1f}"
+                  f"  {avg[3]/1000:10.3f}  {100*avg[3]/frame:9.2f}")
+
+
 def report(title, data):
     if not data:
         return
@@ -109,11 +137,13 @@ def main():
     args = parser.parse_args()
     try:
         data = load(args.log)
+        strips = load_strips(args.log, len(data))
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     if args.last is not None:
         if not 0 < args.last <= len(data):
             parser.error("--last poza zakresem")
+        strips = strips[-args.last:]
         data = data[-args.last:]
     report("Całość", data)
     report("Od 40 ms", [pair for pair in data if pair[0] >= 40000])
@@ -122,6 +152,8 @@ def main():
         if not 0 <= a <= b < len(data):
             parser.error("--range poza zakresem")
         report(f"Odstępy {a}–{b}", data[a:b+1])
+    if strips:
+        report_strips([t for t, _ in data], strips)
 
 
 if __name__ == "__main__":

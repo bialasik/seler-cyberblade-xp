@@ -3,6 +3,18 @@
 Dokument dla kolejnego agenta. Zasady prawne i bezpieczeństwa są w `CLAUDE.md`; tutaj jest to,
 czego nie widać w kodzie: stan stanowiska, sposób pracy, wyniki, ślepe uliczki i otwarte tematy.
 
+**Aktualizacja 22.12.2026 (potoki i szyna).** [Potoki, szyna, pamięć podręczna tekstur](40-potoki-i-szyna.md):
+oba potoki pracują (1,99 piksela na takt przy 133 MHz), szyna pamięci ma 64 bity i nie ma drugiego
+portu. Rezerwa to tekstury biegnące w poprzek wierszy ekranu: rysowanie pasami 64 px skraca czas
+do 3,9 raza w teście syntetycznym (`TEXCACHE`), ale w grach daje 0–3,4%, a w GLExcess do 2,6 raza w jednej scenie (opcja ICD `texstrip`,
+[docs/41](41-plan-pasy-tekstur.md); `texstrip=1` domyślnie od 23.12.2026, wgrane na Tecrę, kopia poprzedniego ICD: `C:\TRIDTEST\TGL1223.BAK` i
+`work/tecra/bak-tridgl-1223/`).
+**Do zbadania:** 22.12 w trakcie serii Serious Sama sterta AGP DirectDraw przestała wydawać pamięć na tekstury
+(w logu ICD „braku miejsca w AGP” przy szczycie 0 KB), także z `texstrip=0` i we wszystkich następnych programach.
+Quake 3 `r_picmip 0` spadł wtedy do 26,6 fps z `texstrip=2` (normalnie 28,8). Restart Windows naprawił. Przebieg wcześniej liniowy adres
+sterty przesunął się o 4 MB (`fpVidMem` d1317000 → d1717000). Przyczyna nieznana. Przed pomiarami sprawdzać ten wiersz logu. Przy dwóch teksturach i włączonym teście Z układ sam z siebie
+zapisuje w pojedynczych pikselach Z przesunięte o krok; przy jednej teksturze nigdy.
+
 **Aktualizacja 21.12.2026 (multitekstura).** [Druga jednostka tekstur](38-druga-jednostka-tekstur.md):
 w Quake 3 druga jednostka kosztuje praktycznie stały czas na piksel świata. Stała mapa
 światła (0,0% pola q3dm7), paleta, mapy w AGP (`agptex=3`, demo bez zmian) odpadają.
@@ -73,8 +85,9 @@ Priorytetem jest wydajność przy zachowaniu zgodności w wielu programach.
 - Na Tecrze teraz:
   - `C:\WINDOWS\SYSTEM\TRID9910.DLL`: nasz pośrednik HAL, `C:\TRIDTEST\HAL.INI`: `mode=new`, grupy
     `blt lock flip status queue` włączone (nie zmieniany w ostatnich sesjach).
-  - `C:\WINDOWS\SYSTEM\TRIDGL.DLL`: ICD z opcjami `lazyfinish` i `flip` (obie domyślnie
-    wyłączone; dla Quake 3 najszybciej obie naraz, `docs/07`), 14.12.2026.
+  - `C:\WINDOWS\SYSTEM\TRIDGL.DLL`: ICD z 23.12.2026, `texstrip=1`, `lazyfinish=1` i `flip=1` domyślnie
+    (`docs/29`), 2 077 696 B, SHA-256 `1faaff36…`; wydanie v0.1.9 plus dwie niezacommitowane zmiany w `gl/`
+    (powtórzone prostokąty w pbufferze, zapis `GRID.BIN`).
   - `C:\TRIDTEST\TRIDGL.INI`: `[gl] log=1`, `null=0`, `vram=1`, `zalways=1` (log do `C:\TRIDTEST\TRIDGL.LOG`).
   - Quake 3 Arena Demo 1.11 w `C:\Q3ADEMO` (uruchamiać z `--cwd C:\Q3ADEMO`, inaczej brak
     `default.cfg`). W `DEMOQ3\SCREENSHOTS` i `C:\TRIDTEST\Q3G0` leżą stare zrzuty do usunięcia.

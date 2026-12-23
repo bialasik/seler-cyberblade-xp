@@ -64,6 +64,11 @@
  *   e   zamiast testów: pas ochronny (W4.1, guard=1): kliny 50…2100 px za bokami ekranu,
  *       pokój w perspektywie, drugi przebieg EQUAL, mniejszy viewport; zrzuty GLB260-263,
  *       czas klatki pokoju z dwoma przebiegami
+ *   t   zamiast testów: obrócone tekstury na całym ekranie (texstrip, docs/41), jedna tekstura
+ *       256x256: 270/271 obrót 45 i 90 stopni, 272 cztery warstwy ONE/ONE, 273 osiem warstw
+ *       SRC_ALPHA, 274 tunel w perspektywie z przechyłem i drugim przebiegiem EQUAL, 275 bez
+ *       mipmap, filtr NEAREST, 276 warstwa DST_COLOR/ZERO; odczyt glReadPixels do GLR270-276,
+ *       suma kontrolna Z i czas klatki każdego obrazu (niezależne od SwapBuffers)
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -154,7 +159,7 @@ static HDC g_dc;
 static HGLRC g_rc;
 static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill, g_mip, g_mipbias;
 static int g_mipunit1;                /* opcja y: m na jednostce 1 */
-static int g_dlight, g_feat, g_comb, g_gate, g_zacc, g_spr, g_sky, g_degen, g_guard;
+static int g_dlight, g_feat, g_comb, g_gate, g_zacc, g_spr, g_sky, g_degen, g_guard, g_rot;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
@@ -2893,6 +2898,180 @@ static int run_guard(DWORD mult)
     return 0;
 }
 
+/* ---------- t: obrócone tekstury na całym ekranie (texstrip, docs/41) ---------- */
+
+static GLuint g_rt[2];                      /* 0: RGB z mipmapami, 1: RGBA z mipmapami */
+
+/* Gładki szum z trzech siatek (64, 16 i 4 teksele), zawijany; bez szumu na poziomie teksela, więc
+ * różnice obrazu są takie jak w grach, a nie jak na białym szumie. */
+static int rot_noise(int x, int y, int ch)
+{
+    int o, sum = 0;
+    for (o = 0; o < 3; o++) {
+        int g = 64 >> (2 * o), n = 256 / g, cx = x / g, cy = y / g, fx = x % g, fy = y % g, k, v[4];
+        for (k = 0; k < 4; k++) {
+            DWORD h = (DWORD)(((cx + (k & 1)) % n) * 374761393 + ((cy + (k >> 1)) % n) * 668265263
+                              + (o * 7 + ch) * 1274126177);
+            h = (h ^ (h >> 13)) * 1274126177u;
+            v[k] = (int)((h >> 16) & 255);
+        }
+        sum += ((v[0] * (g - fx) + v[1] * fx) * (g - fy) + (v[2] * (g - fx) + v[3] * fx) * fy) / (g * g)
+               * (o == 0 ? 4 : o == 1 ? 2 : 2);
+    }
+    return sum >> 3;
+}
+
+static void rot_textures(void)
+{
+    static BYTE t[256 * 256 * 4];
+    int k, x, y, c, n, l;
+    glGenTextures(2, g_rt);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    for (k = 0; k < 2; k++) {
+        for (y = 0; y < 256; y++)
+            for (x = 0; x < 256; x++)
+                for (c = 0; c < 4; c++)
+                    t[(y * 256 + x) * 4 + c] = (BYTE)rot_noise(x, y, c + 4 * k);
+        glBindTexture(GL_TEXTURE_2D, g_rt[k]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        for (n = 256, l = 0; ; n >>= 1, l++) {
+            glTexImage2D(GL_TEXTURE_2D, l, k ? GL_RGBA : GL_RGB, n, n, 0, GL_RGBA, GL_UNSIGNED_BYTE, t);
+            if (n == 1)
+                break;
+            for (y = 0; y < n / 2; y++)
+                for (x = 0; x < n / 2; x++)
+                    for (c = 0; c < 4; c++)
+                        t[(y * (n / 2) + x) * 4 + c] = (BYTE)((t[(2*y * n + 2*x) * 4 + c] + t[(2*y * n + 2*x+1) * 4 + c]
+                            + t[((2*y+1) * n + 2*x) * 4 + c] + t[((2*y+1) * n + 2*x+1) * 4 + c]) >> 2);
+        }
+    }
+}
+
+/* Cały ekran, tekstura obrócona o (c, s), sc tekseli na piksel, przesunięcie o. */
+static void rot_quad(float c, float s, float sc, float o)
+{
+    int i;
+    sc /= 256;
+    glBegin(GL_QUADS);
+    for (i = 0; i < 4; i++) {
+        float x = i == 1 || i == 2 ? (float)g_w : 0, y = i >= 2 ? (float)g_h : 0;
+        glTexCoord2f((x * c - y * s) * sc + o, (x * s + y * c) * sc + o);
+        glVertex3f(x, y, 0);
+    }
+    glEnd();
+}
+
+static void rot_tunnel(void)
+{
+    static const float w[4][2] = { { -3, -3 }, { 3, -3 }, { 3, 3 }, { -3, 3 } };
+    int i, z;
+    glBegin(GL_QUADS);
+    for (z = 0; z < 4; z++)
+        for (i = 0; i < 4; i++) {
+            const float *a = w[i], *b = w[(i + 1) & 3];
+            float z0 = 1.0f - 6 * z, z1 = z0 - 6;
+            glTexCoord2f(0, 2.0f * z);      glVertex3f(a[0], a[1], z0);
+            glTexCoord2f(2, 2.0f * z);      glVertex3f(b[0], b[1], z0);
+            glTexCoord2f(2, 2.0f * z + 2);  glVertex3f(b[0], b[1], z1);
+            glTexCoord2f(0, 2.0f * z + 2);  glVertex3f(a[0], a[1], z1);
+        }
+    glEnd();
+}
+
+static void rot_scene(int m)
+{
+    static const float cs[8][2] = { { .866f, .5f }, { .5f, .866f }, { -.2588f, .9659f }, { -.5f, .866f },
+                                    { .7071f, .7071f }, { 0, 1 }, { .9659f, .2588f }, { -.866f, .5f } };
+    int i;
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    set_2d();
+    glColor4f(1, 1, 1, 1);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glBindTexture(GL_TEXTURE_2D, g_rt[0]);
+    glDisable(GL_DEPTH_TEST);
+    switch (m) {
+    case 0: rot_quad(.7071f, .7071f, 1, 0); break;
+    case 1: rot_quad(0, 1, 1, 0); break;
+    case 2:
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glColor4f(.25f, .25f, .25f, 1);
+        for (i = 0; i < 4; i++)
+            rot_quad(cs[i][0], cs[i][1], .8f + .1f * i, .13f * i);
+        break;
+    case 3:
+        glBindTexture(GL_TEXTURE_2D, g_rt[1]);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        for (i = 0; i < 8; i++)
+            rot_quad(cs[i][0], cs[i][1], .7f + .1f * i, .17f * i);
+        break;
+    case 4:
+        set_3d();
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glRotatef(35, 0, 0, 1);
+        glRotatef(8, 0, 1, 0);
+        rot_tunnel();
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glDepthFunc(GL_EQUAL);
+        glDepthMask(GL_FALSE);
+        glColor4f(.3f, .3f, .3f, 1);
+        glBindTexture(GL_TEXTURE_2D, g_lm);
+        rot_tunnel();
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LEQUAL);
+        break;
+    case 5:
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        rot_quad(.866f, .5f, 1, 0);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        break;
+    default:
+        rot_quad(1, 0, .5f, 0);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_DST_COLOR, GL_ZERO);
+        rot_quad(.5f, .866f, 1, .3f);
+        break;
+    }
+    glDisable(GL_BLEND);
+}
+
+static int run_rot(DWORD mult)
+{
+    static GLushort z[640 * 480];
+    DWORD m, f, i, frames = 30 * mult, h;
+    unsigned long long t0;
+    glViewport(0, 0, g_w, g_h);
+    rot_textures();
+    for (m = 0; m < 7; m++) {
+        rot_scene((int)m);
+        readback((int)(270 + m));
+        glPixelStorei(GL_PACK_ALIGNMENT, 2);
+        glReadPixels(0, 0, g_w, g_h, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, z);
+        for (i = 0, h = 2166136261u; i < g_w * g_h; i++)
+            h = (h ^ z[i]) * 16777619u;
+        t0 = now();
+        for (f = 0; f < frames; f++) {
+            rot_scene((int)m);
+            glFinish();
+            SwapBuffers(g_dc);
+            pump();
+        }
+        glFinish();
+        out("rot %lu: %lu us na klatke, suma Z %08lx\r\n", 270 + m, us(now() - t0) / frames, h);
+    }
+    CHECK(90, glGetError() == GL_NO_ERROR);
+    return 0;
+}
+
 /* ---------- d: Z zdegenerowanych trójkątów (W3.1) ---------- */
 
 static int run_degen(DWORD mult)
@@ -3441,6 +3620,8 @@ void WinMainCRTStartup(void)
                 g_degen = 1;
             else if (*a == 'e')
                 g_guard = 1;
+            else if (*a == 't')
+                g_rot = 1;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }
@@ -3449,7 +3630,7 @@ void WinMainCRTStartup(void)
     out("GLBENCH, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     build_geometry();
-    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : g_gate ? run_gate(mult) : g_zacc ? run_zacc(mult) : g_spr ? run_sprites(mult) : g_sky ? run_sky(mult) : g_degen ? run_degen(mult) : g_guard ? run_guard(mult) : run_all(mult)) < 0) {
+    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : g_gate ? run_gate(mult) : g_zacc ? run_zacc(mult) : g_spr ? run_sprites(mult) : g_sky ? run_sky(mult) : g_degen ? run_degen(mult) : g_guard ? run_guard(mult) : g_rot ? run_rot(mult) : run_all(mult)) < 0) {
         out("BLAD w kroku %d, GetLastError %lu, glGetError %04x\r\n", g_step, GetLastError(),
             g_rc ? glGetError() : 0);
         code = g_step ? g_step : 1;

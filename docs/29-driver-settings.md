@@ -20,6 +20,7 @@
 | `alphaclip=1` | 2 | off (old version) | Clip large sprites to octagon with new vertices: 139–487 px in GLBENCH, over 150/255 in game | replaced by mode 2 |
 | `alphaclip=3` | 2 | off, experimental | Bands for 64×64 splashes, up to 9/255 channel change | GLBENCH u 25.24 → 24.07 ms, [docs/36](36-blood-splatter.md) |
 | `alphacut=N` | 0 | off | Skip fragments with alpha ≤ N/255 during blending (smoke, blood, particles); each pixel changes by at most N/255 | 1024×768 23.4 → 24.4 fps at N=32 |
+| `texstrip` | 1 | **on** (level 1, since 23.12.2026) | Large triangles with a rotated texture drawn in vertical strips ([docs/41](41-texture-strips-plan.md)): up to about 1% of pixels by one RGB565 level. 1: one texture, Z unchanged; 2: two textures as well, isolated pixels with Z one step off | GLExcess scene 11 12 → 31 fps, overall +5%; Quake 3 1024×768 `r_picmip 0` with `2` 27.8 → 28.8 fps |
 | `frontsort` | 0 | off | Sort opaque groups nearest-first: changes draw order, effect like `bgdefer` | none with `bgdefer=1`, slower at 640×480 (W3.2) |
 | `sqclip=2` | 1 | off (mode 1 default) | Also clip black corners of large lights without mipmaps; not tested on Tecra | unknown |
 | `tri=0`, `tex=0`, `hw=0`, `vram=0` | 1 | off (chip renders) | Mesa software rendering (swrast) partly or entirely: different filtering, LOD, and rounding, many times slower | — (reference, diagnostics) |
@@ -59,7 +60,7 @@ Settings apply to all programs, with no per-game exceptions. `flip=1` with `lazy
 | --- | --- | --- |
 | `log` | 1 | Log `C:\TRIDTEST\TRIDGL.LOG`: `Drv*` calls, counters, `prof:` profile at context end |
 | `frametimes` | 0 | Times between SwapBuffers in log (requires `log=1`) |
-| `coverage=1`/`2`/`3` | 0 | Profile area, UV corners, Z16 samples (requires `log=1`, enables `frametimes`) |
+| `coverage=1`/`2`/`3`/`4` | 0 | Profile area, UV corners, Z16 samples, triangles for `texstrip` (requires `log=1`, enables `frametimes`) |
 | `cpuprof` | 0 | CPU profile of array path, W4.0 (requires `log=1`, about 0.5 ms/frame overhead) |
 | `grid` | 0 | 32×32 back-buffer samples at each SwapBuffers to `GRID.BIN` (waits for chip) |
 | `fullshot=N,N,…` | empty | With `grid=1`: full dumps of specified frames to `Fnnnnn.RAW` |
@@ -87,7 +88,7 @@ Settings apply to all programs, with no per-game exceptions. `flip=1` with `lazy
 
 ## 5. Default configuration summary
 
-Enabled and image-changing: `guard=1`, `bgdefer=1`, `alphaclip=2`, `lodfix=1` (toward OpenGL), and `dither=0` and `tex32=0` (16 bpp quality choices). Since 20.12.2026 fast profile: `lazyfinish=1` (`glFinish` without waiting for chip) and `flip=1`; earlier profile matched `glFinish` (`lazyfinish=0`, no `flip`). Textures go to AGP after card memory fills (`agptex=1`).
+Enabled and image-changing: `guard=1`, `bgdefer=1`, `alphaclip=2`, `texstrip=1`, `lodfix=1` (toward OpenGL), and `dither=0` and `tex32=0` (16 bpp quality choices). Since 20.12.2026 fast profile: `lazyfinish=1` (`glFinish` without waiting for chip) and `flip=1`; earlier profile matched `glFinish` (`lazyfinish=0`, no `flip`). Textures go to AGP after card memory fills (`agptex=1`).
 
 ## 6. “3D Driver” tab in Display Properties
 

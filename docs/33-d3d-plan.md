@@ -42,7 +42,7 @@ first be measured using custom lists (stage D0), since they may result from conf
 | 0x2126 | 0x01 | bit 1 (128-bit bus) clear | certain |
 | Memory clock SR16/SR17 | 0xD7 / 0x84 | (215 + 8) × 14.318 / ((4 + 2) × 2²) ≈ 133 MHz | probable: same formula on SR18/SR19 gives 65.0 MHz, pixel clock for 1024×768@60 |
 | CR28 bits 0–2 | 3 | 120 MHz in X.org, but only for SGRAM chips | needs checking for 9910 |
-| Engine clock | unknown | 260 Mpix/s color fill fits 2 pixels/clock at about 130 MHz | probable |
+| Engine clock | 133 MHz | equal to the memory clock: the rasterizer alone does 1.99 pixels per clock ([40](40-pipelines-and-memory-bus.md)) | certain |
 
 **The driver does not throttle the chip here.** `.drv` sets bus width and second port based on GR B8 straps
 (register switches `InternalBusIs128` and `EnableDualPort` from docs/03 are effectively overwritten at startup);
@@ -76,7 +76,7 @@ percent difference in memory. The rest may be explained by the driver.
 
 ### 128-bit bus and AGP: what can be changed
 
-**128-bit bus: tested on Tecra (19–20.12.2026), no gain, closed.** GR B8 bit 4 and CR5D bit 0 are straps
+**128-bit bus: tested on Tecra (19–20.12.2026), no gain, closed.** (Correction 22 Dec 2026, [40](40-pipelines-and-memory-bus.md): the VBIOS writes these bits from byte 74h in its ROM; they are not read from the board.) GR B8 bit 4 and CR5D bit 0 are straps
 read at startup. The driver takes `InternalBusIs128` and `EnableDualPort` bits from them (G+0x5E bits 2 and 3),
 overwriting the Windows registry entry, and writes 0x2126 = 0x01 (bit 1 = 128-bit). Trials (`BUS128.EXE`,
 `AGP128.EXE`, results in `work/results/d3d/`):

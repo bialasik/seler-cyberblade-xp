@@ -304,8 +304,8 @@ Największy zysk przy najmniejszym ryzyku daje 2D pod Linuksem, bo tam punkt wyj
 Te odpowiedzi zmieniają plan, a większość da się zmierzyć na Twoim egzemplarzu w godzinę.
 
 - [ ] Docelowy system: wybrany Windows 98 (11.12.2026), plan w karcie „Plan: Windows 98”.
-- [ ] Szerokość szyny pamięci: 64 czy 128 bitów?
-- [ ] Zegar pamięci (CR28 bity 0–2) i zegar rdzenia.
+- [x] Szerokość szyny pamięci: 64 bity, bez drugiego portu ([40](40-potoki-i-szyna.md)).
+- [x] Zegar pamięci i zegar rdzenia: oba 133 MHz ([40](40-potoki-i-szyna.md)).
 - [ ] Panel XGA czy SXGA+ (GR52 bity 4–5, naklejka na matrycy)?
 - [x] Capabilities Direct3D, w tym test T&L przez `TNLCAPS` ([docs/12](12-tnl.md)) i formaty ([docs/03](03-analiza-sterownika-win98.md)).
 - [x] Czy XP ma kolejkę komend lub DMA (odpowiedniki I/O 0x2300–0x23B0 z i1)? Tak: listy komend przez bus master od 0x2300 jak w i1, a kolejka zapisów w pamięci karty z i1 (0x23B0/0x23B4) w XP siedzi pod 0x2F00–0x2F08 z bitem 22 rejestru 0x2C04 (`docs/03`, `docs/05`, 12.12.2026).

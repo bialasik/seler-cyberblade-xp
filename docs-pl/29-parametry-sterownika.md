@@ -28,6 +28,7 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 | `alphaclip=1` | 2 | wyłączone (stara wersja) | Obcinanie dużych sprite'ów do ośmiokąta z nowymi wierzchołkami: 139–487 px w GLBENCH, w grze ponad 150/255 | zastąpione przez tryb 2 |
 | `alphaclip=3` | 2 | wyłączone, eksperyment | Pasy dla rozbryzgów 64×64, do 9/255 zmiany kanału | GLBENCH u 25,24 → 24,07 ms, [docs/36](36-rozbryzgi.md) |
 | `alphacut=N` | 0 | wyłączone | Pomija fragmenty z alfą ≤ N/255 przy mieszaniu (dym, krew, cząstki); każdy piksel zmienia się najwyżej o N/255 | 1024×768 23,4 → 24,4 fps przy N=32 |
+| `texstrip` | 1 | **włączone** (poziom 1, od 23.12.2026) | Duże trójkąty z obróconą teksturą rysowane pionowymi pasami ([docs/41](41-plan-pasy-tekstur.md)): do ok. 1% pikseli o jeden poziom RGB565. 1: jedna tekstura, Z bez zmian; 2: także dwie, pojedyncze piksele z Z przesuniętym o krok | GLExcess scena 11 12 → 31 fps, całość +5%; Quake 3 1024×768 `r_picmip 0` z `2` 27,8 → 28,8 fps |
 | `frontsort` | 0 | wyłączone | Sortowanie grup nieprzezroczystych od bliższych: inna kolejność rysowania, efekt jak przy `bgdefer` | przy `bgdefer=1` brak, 640×480 wolniej (W3.2) |
 | `sqclip=2` | 1 | wyłączone (tryb 1 domyślny) | Obcinanie także czarnych narożników dużych świateł bez mipmap; nie sprawdzone na Tecrze | nieznany |
 | `tri=0`, `tex=0`, `hw=0`, `vram=0` | 1 | wyłączone (układ rysuje) | Rysowanie programowe Mesy (swrast) w części albo całości: inne filtrowanie, LOD i zaokrąglenia, wielokrotnie wolniej | — (wzorzec, diagnostyka) |
@@ -68,7 +69,7 @@ Ustawienia są wspólne dla wszystkich programów, bez wyjątków dla poszczegó
 | --- | --- | --- |
 | `log` | 1 | Log `C:\TRIDTEST\TRIDGL.LOG`: wywołania `Drv*`, liczniki, profil `prof:` przy końcu kontekstu |
 | `frametimes` | 0 | Czasy między SwapBuffers do logu (wymaga `log=1`) |
-| `coverage=1`/`2`/`3` | 0 | Profil pola, narożników UV, próbek Z16 (wymaga `log=1`, włącza `frametimes`) |
+| `coverage=1`/`2`/`3`/`4` | 0 | Profil pola, narożników UV, próbek Z16, trójkątów dla `texstrip` (wymaga `log=1`, włącza `frametimes`) |
 | `cpuprof` | 0 | Profil CPU ścieżki tablic, W4.0 (wymaga `log=1`, narzut ok. 0,5 ms na klatkę) |
 | `grid` | 0 | 32×32 próbki tylnego bufora przy każdym SwapBuffers do `GRID.BIN` (czeka na układ) |
 | `fullshot=N,N,…` | puste | Przy `grid=1`: pełne zrzuty wskazanych klatek do `Fnnnnn.RAW` |
@@ -96,7 +97,7 @@ Ustawienia są wspólne dla wszystkich programów, bez wyjątków dla poszczegó
 
 ## 5. Domyślna konfiguracja w skrócie
 
-Włączone i zmieniające obraz: `guard=1`, `bgdefer=1`, `alphaclip=2`, `lodfix=1` (w stronę
+Włączone i zmieniające obraz: `guard=1`, `bgdefer=1`, `alphaclip=2`, `texstrip=1`, `lodfix=1` (w stronę
 OpenGL), oraz `dither=0` i `tex32=0` (wybory jakości 16 bpp). Od 20.12.2026 profil szybki:
 `lazyfinish=1` (`glFinish` bez czekania na układ) i `flip=1`; wcześniej profil zgodny z `glFinish`
 (`lazyfinish=0`, bez `flip`). Tekstury po zapełnieniu karty w AGP (`agptex=1`).

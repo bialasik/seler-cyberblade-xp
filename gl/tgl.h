@@ -35,7 +35,8 @@ struct tgl_cfg {
     int log;        /* 1 = log wywołań Drv* do TGL_LOG */
     int earlyclear; /* pełny Clear do wolnego układu przed pierwszym trójkątem */
     int nokick;     /* diagnostyka: listy bez wysyłania do układu (koszt CPU, obraz czarny) */
-    int coverage;   /* 1 = pole i oczekiwanie, 2 = narożniki UV, 3 = próbki Z16 */
+    int coverage;   /* 1 = pole i oczekiwanie, 2 = narożniki UV, 3 = próbki Z16,
+                     * 4 = trójkąty warte pasów pionowych (texstrip.h, docs/41) */
     int frametimes; /* 1 = czasy między SwapBuffers do logu po zakończeniu pomiaru */
     int null;       /* 1 = bez rasteryzacji, bez Clear i bez wyświetlania */
     int hw;         /* 1 = dostęp do układu przez HAL (G2: na razie tylko test przy otwarciu) */
@@ -83,6 +84,8 @@ struct tgl_cfg {
                      * (domyślnie 1, 0 wyłącza) */
     int flip;       /* 1 = SwapBuffers w pełnym ekranie przez zmianę początku obrazu (G5) */
     int flipbufs;   /* 2 = dwa bufory Flipu, 3 = potrójny bufor (docs/09) */
+    int texstrip;   /* pasy pionowe dla tekstur w poprzek ekranu (texstrip.h, docs/41): 1 = tylko
+                     * trójkąty z jedną teksturą, 2 = także z dwiema, 0 = wyłączone; domyślnie 1 */
     int sqclip;     /* 1 = obcinanie trójkątów do kwadratu tekstury z czarnym brzegiem przy
                      * mieszaniu, w którym czerń nic nie zmienia (światła dynamiczne, docs/09).
                      * 2 = dodatkowo obrys RGB dla dużych trójkątów bez mipmap */
@@ -260,6 +263,7 @@ void hwtri_zskip_check(struct __GLcontextRec *ctx);   /* zskip=3: granice wobec 
 void coverage_tri(int group, DWORD tex, DWORD blend, DWORD width, DWORD height,
                   DWORD flags, float area, int zero);
 void coverage_corners(float area, float fraction);
+void coverage_strips(int two, float area, float ns, int extra);
 void coverage_frame(DWORD cycles_ms);
 void coverage_log(void);
 

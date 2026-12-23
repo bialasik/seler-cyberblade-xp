@@ -43,7 +43,7 @@ listami (etap D0), bo mogą wynikać z ustawień, a nie z krzemu.
 | 0x2126 | 0x01 | bit 1 (szyna 128-bit) zgaszony | pewne |
 | Zegar pamięci SR16/SR17 | 0xD7 / 0x84 | (215 + 8) × 14,318 / ((4 + 2) × 2²) ≈ 133 MHz | prawdopodobne: ten sam wzór na SR18/SR19 daje 65,0 MHz, zegar obrazu 1024×768@60 |
 | CR28 bity 0–2 | 3 | w X.org 120 MHz, ale tylko dla układów z SGRAM | do sprawdzenia, czy dotyczy 9910 |
-| Zegar silnika | nieznany | wypełnianie samym kolorem 260 Mpix/s pasuje do 2 pikseli na takt przy ok. 130 MHz | prawdopodobne |
+| Zegar silnika | 133 MHz | równy zegarowi pamięci: sam rasteryzator robi 1,99 piksela na takt ([40](40-potoki-i-szyna.md)) | pewne |
 
 **Sterownik nie obcina tu układu.** `.drv` ustala szerokość szyny i drugi port na podstawie zworek
 GR B8 (przełączniki rejestru `InternalBusIs128` i `EnableDualPort` z docs/03 są w praktyce
@@ -78,7 +78,8 @@ kilka procent różnicy w pamięci. Resztę może tłumaczyć sterownik.
 ### Szyna 128-bit i AGP: co da się zmienić
 
 **Szyna 128-bit: sprawdzone na Tecrze (19–20.12.2026), bez zysku, temat zamknięty.**
-GR B8 bit 4 i CR5D bit 0 to zworki odczytywane przy starcie. Sterownik bierze z nich bity
+GR B8 bit 4 i CR5D bit 0 to konfiguracja pamięci wpisywana przez VBIOS z bajtu 74h w ROM-ie
+(poprawka 22.12.2026, [40](40-potoki-i-szyna.md); wcześniej uznaliśmy je za zworki na płycie). Sterownik bierze z nich bity
 `InternalBusIs128` i `EnableDualPort` (G+0x5E bity 2 i 3), nadpisując wpis w rejestrze Windows,
 i wpisuje 0x2126 = 0x01 (bit 1 = 128-bit). Próby (`BUS128.EXE`, `AGP128.EXE`, wyniki
 w `work/results/d3d/`):

@@ -49,6 +49,7 @@
 #include "overdraw.h"
 #include "front.h"
 #include "tricmd.h"
+#include "texstrip.h"
 #include "cpuprof.h"
 #define ZB_MARGIN (tgl_cfg.zmargin)
 #include "zbound.h"
@@ -171,6 +172,9 @@ struct hwtri {
     int units;                      /* 0, 1 albo 2 jednostki tekstur */
     int vw;                         /* słów na wierzchołek */
     struct gl_texture_object *tobj[2];
+    struct ts_unit ts[2];           /* wymiary i mipmapy dla reguły pasów (texstrip.h) */
+    struct { BYTE lw, lh, mip, nlev; DWORD bias; } ts_in[2];    /* z eval_tex, do ts[] w ts_prep */
+    BYTE ts_ready, ts_big;          /* ts[] aktualne; któraś tekstura nie mieści się w pamięci podręcznej */
     DWORD tb[TB_MAX][2];            /* blok rejestrów tekstur (rejestr, wartość) */
     int ntb;
     DWORD sent_tb[TB_MAX][2];
@@ -208,6 +212,9 @@ struct hwtri {
     DWORD ab_test, ab_hit, ab_parts;
     double ab_cut;
     double asc_saved;               /* pole obrysu trójkąta poza zawężonymi nożyczkami */
+    DWORD tstrip;                   /* texstrip: próg ts_large, TS_NEVER = stan bez pasów */
+    DWORD ts_tris, ts_parts, ts_seen, ts_full;
+    double ts_area, ts_ns;
     int zcand;                      /* zskip: test LESS/LEQUAL bez zapisu, można go pominąć */
     int zskipping;                  /* zskip=2: w regs test Z zdjęty dla udowodnionego trójkąta */
     int bgsky;                      /* bgdefer: stan tła (LEQUAL z zapisem Z16, bez mieszania) */
@@ -867,6 +874,17 @@ static GLuint eval_tex(struct hwtri *h)
         && t[0].bias <= 3 && !t[0].bord && h->tobj[0]->MinLod <= 0 && h->tobj[0]->MaxLod >= 0) {
         h->alpha = hwtex_alpha_bounds(h->tobj[0]);
         h->alpha_mip = t[0].mip != 0;
+    }
+    if (tgl_cfg.coverage == 4 || h->units <= tgl_cfg.texstrip) {
+        h->ts_ready = h->ts_big = 0;
+        for (u = 0; u < h->units; u++) {
+            h->ts_in[u].lw = (BYTE)t[u].ti->lw;
+            h->ts_in[u].lh = (BYTE)t[u].ti->lh;
+            h->ts_in[u].mip = (BYTE)t[u].mip;
+            h->ts_in[u].nlev = (BYTE)t[u].nslot;
+            h->ts_in[u].bias = t[u].bias;
+            h->ts_big |= !ts_fits(t[u].ti->lw, t[u].ti->lh, h->units);
+        }
     }
     build_tex_block(h, t);
     return 0;
@@ -2379,6 +2397,66 @@ static int ab_emit(struct hwtri *h, const GLfloat *a, const GLfloat *b,
     return 1;
 }
 
+/* texstrip (docs/41): ten sam trójkąt w rozłącznych pasach nożyczek. Każdy piksel rysuje się raz,
+ * więc mieszanie i kolejność się nie zmieniają. Przy jednej teksturze Z jest identyczne co do bitu;
+ * przy dwóch układ sam z siebie myli Z pojedynczych pikseli, a pasy to nasilają. */
+/* ts[] dopiero przy pierwszym dużym trójkącie stanu: większość stanów (modele) ich nie ma. */
+static void ts_prep(struct hwtri *h)
+{
+    int u;
+    for (u = 0; u < h->units; u++) {
+        h->ts[u].w = (GLfloat)(1u << h->ts_in[u].lw);
+        h->ts[u].h = (GLfloat)(1u << h->ts_in[u].lh);
+        h->ts[u].mip = h->ts_in[u].mip;
+        h->ts[u].nlev = h->ts_in[u].nlev;
+        h->ts[u].k4 = ts_pow4((GLfloat)((int)(h->ts_in[u].bias ^ 0x200u) - 0x200) / 32.0f);
+    }
+    h->ts_ready = 1;
+}
+
+static int ts_emit(struct hwtri *h, const GLfloat *a, const GLfloat *b, const GLfloat *c, float cc)
+{
+    struct zb_rect s = zs_rect(h);
+    struct ts_plan plan;
+    DWORD sx = h->regs[S2C84];
+    int x, e, vw = h->vw, flat = h->ctx->Light.ShadeModel == GL_FLAT;
+
+    h->ts_seen++;
+    if (!h->ts_ready)
+        ts_prep(h);
+    if (!ts_quick(h->ts, h->units, a, b, c, h->tex0, cc, s.l, s.r))
+        return 0;
+    h->ts_full++;
+    if (!ts_eval(h->ts, h->units, a, b, c, h->tex0, cc, s.l, s.t, s.r, s.b, &plan))
+        return 0;
+    h->sv_p = NULL;
+    h->run.next = NULL;
+    for (x = plan.l; x < plan.r; x = e) {
+        DWORD *p;
+        e = ts_next(&plan, x);
+        h->regs[S2C84] = 0x20000000u | (DWORD)x << 16 | (DWORD)e;
+        h->dirty = 1;
+        p = reserve(h, 1 + 3*vw);
+        p[0] = h->cmd;
+        put_vertex(p + 1, a, vw);
+        put_vertex(p + 1 + vw, b, vw);
+        put_vertex(p + 1 + 2*vw, c, vw);
+        if (flat)                           /* kolor ostatniego wierzchołka, jak w hw_tri_in */
+            p[5] = p[5 + vw] = ((const DWORD *)c)[4];
+        tri_commit(h, p + 1 + 3*vw);
+        h->ts_parts++;
+    }
+    h->regs[S2C84] = sx;
+    h->dirty = 1;
+    h->tris++;
+    h->ts_tris++;
+    h->ts_area += plan.area;
+    h->ts_ns += plan.ns;
+    if (h->opaque)
+        tgl_frame_oparea += FABSF(cc) * 0.5f;
+    return 1;
+}
+
 static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
 {
     struct hwtri *h = H_(ctx);
@@ -2433,6 +2511,14 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
                         (en & EN_ZTEST) ? h->regs[S2C28] >> 29 : 7, write,
                         group == 1 && write && !uncertain, group == 3, uncertain, &alpha);
         }
+        if (tgl_cfg.coverage == 4 && h->units && FABSF(cc) >= TS_MINCC && !ctx->Polygon.OffsetFill) {
+            struct ts_plan plan;
+            struct zb_rect s = zs_rect(h);
+            if (!h->ts_ready)
+                ts_prep(h);
+            if (ts_eval(h->ts, h->units, v0, v1, v2, h->tex0, cc, s.l, s.t, s.r, s.b, &plan))
+                coverage_strips(h->units == 2, plan.area, plan.ns, (plan.r - plan.l) / plan.strip);
+        }
         if (h->corners && !h->spec && FABSF(cc) >= 8192 && blend && !ctx->Color.AlphaEnabled
             && (h->regs[S2C04] & EN_ATEST) && !ctx->Polygon.OffsetFill)
             coverage_corners(FABSF(cc) * 0.5f, corners_estimate(h->corners, v0, v1, v2, cc));
@@ -2465,6 +2551,8 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         return;
     if (tgl_cfg.zskip >= 4 && h->zcand && FABSF(cc) >= 32768 &&
         zs_emit_bands(h, v0, v1, v2))
+        return;
+    if (ts_large(cc, h->tstrip) && !h->front && ts_emit(h, v0, v1, v2, cc))
         return;
     vw = h->vw;
     p = h->front ? front_reserve(h, v0, v1, v2) : reserve(h, 1 + 3 * vw);
@@ -2775,6 +2863,7 @@ struct hwtri *hwtri_create(GLcontext *ctx)
 
     if (!h)
         return NULL;
+    h->tstrip = TS_NEVER;
     h->ctx = ctx;
 #ifdef TGL_WORLD_PROBE
     h->world_mode = GetPrivateProfileIntA("gl", "worldprobe", 0, TGL_INI);
@@ -2900,6 +2989,11 @@ void hwtri_destroy(struct hwtri *h)
                 h->alpha_clipped, h->alpha_dropped, h->alpha_extra);
     if (tgl_cfg.alphacut)
         tgl_log("hwtri: alphacut %d: pominiętych trójkątów %lu", tgl_cfg.alphacut, h->ac_dropped);
+    if (tgl_cfg.texstrip)
+        tgl_log("hwtri: texstrip=%d: trójkątów %lu, pasów %lu, %lu tys. px, przewidywany zysk %lu ms;"
+                " sprawdzonych dużych %lu, w tym pełną regułą %lu",
+                tgl_cfg.texstrip, h->ts_tris, h->ts_parts, (DWORD)(h->ts_area / 1000), (DWORD)(h->ts_ns / 1e6),
+                h->ts_seen, h->ts_full);
     if (tgl_cfg.sqclip)
         tgl_log("hwtri: sqclip: obciętych %lu, pominiętych %lu, dodatkowych trójkątów %lu",
                 h->sq_clipped, h->sq_dropped, h->sq_extra);
@@ -2979,6 +3073,8 @@ static void update(GLcontext *ctx)
                    && !(h->regs[S2C00] & C00_STENCIL) && !ctx->Polygon.OffsetFill;
         h->sqclip = sqclip_ok(h);
         h->guard = guard_ok(h);
+        h->tstrip = !h->units || h->units > tgl_cfg.texstrip || !h->ts_big || h->unfilled
+                    || ctx->Polygon.OffsetFill ? TS_NEVER : h->units == 2 ? TS_LARGE2 : TS_LARGE1;
         bg_eval(h);
         h->light = h->sqclip && tgl_cfg.sqclip == 2 ? hwtex_light_bounds(h->tobj[0]) : NULL;
         /* EN_ATEST bez testu aplikacji oznacza bezpieczną ścieżkę alphazero. */
