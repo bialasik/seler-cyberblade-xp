@@ -54,21 +54,28 @@ These programs were tested on the Tecra with default settings at 640×480 (Surf 
 
 | Program | Library | fps |
 | --- | --- | ---: |
+| Slave Zero Demo, with Glide switched on for it (it picks Direct3D by default) | `GLIDE3X.DLL` | 69 |
 | Uprising Demo (3dfx only) | `GLIDE2X.DLL` | 55–60 |
 | Pandemonium Demo (3dfx only) | `GLIDE.DLL` | 42 |
 | Need for Speed II SE Demo (3dfx only) | `GLIDE2X.DLL` | 39 |
 | Opposing Force Demo, `blast2`, with its 3dfx driver (it picks OpenGL by default) | `GLIDE2X.DLL` | 35 |
 | Carmageddon 2 Demo, 3dfx version | `GLIDE2X.DLL` | 32 |
+| Diablo II Demo, with Glide switched on for it (it picks DirectDraw by default) | `GLIDE3X.DLL` | 25, the game's own limit |
 | 3dfx demos Donut, Valley of Ra, Wizard's Tower | `GLIDE2X.DLL` | 52, 36, 33 |
 | 3dfx demo Surf, 1024×768 | `GLIDE3X.DLL` | 46 |
 | 3dfx demo Kitty Hawk | `GLIDE3X.DLL` | 22 |
 
-Glide 3.x has been tested with these demos and 3dfx's own test programs, but not with a game yet.
+[How to switch Diablo II and Slave Zero to Glide](docs/43-glide-plan.md#diablo-ii-and-slave-zero-glide-3x-games).
 DOS games for 3dfx cards do not work yet. Test images, limits and design:
 [docs/43](docs/43-glide-plan.md).
 
 ## Recent changes
 
+- **v0.1.12**: Glide 3.x is now tested with two games. The Slave Zero demo runs at 69 fps and the
+  Diablo II demo at 25 fps, which is the game's own limit. Both also have Direct3D, so they use
+  Glide only after you enable it for them ([how](docs/43-glide-plan.md#diablo-ii-and-slave-zero-glide-3x-games)).
+  The Glide log (`log=1`) no longer repeats the same message thousands of times. Speed and
+  images are the same as in v0.1.11.
 - **v0.1.11**: Games written for 3dfx Voodoo cards now run. Three native libraries for Glide 2.x,
   3.x and 2.1 draw directly on the chip. A game made only for 3dfx cards finds a Voodoo 3 and needs
   no setup; a game that also has OpenGL or Direct3D keeps using those. The new **Glide** settings
