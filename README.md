@@ -2,7 +2,7 @@
 
 An enhanced Windows 98 graphics driver for the Trident CyberBlade XP (PCI 1023:9910)
 in the Toshiba Tecra 8200. It features a custom hardware-accelerated OpenGL implementation
-based on Mesa, a native Glide 2.x library for games written for 3dfx Voodoo cards, and an
+based on Mesa, native Glide libraries for games written for 3dfx Voodoo cards, and an
 optimized DirectDraw/Direct3D HAL that extends the original Trident driver. Read the documentation in [English](docs/) or [Polish](docs-pl/).
 
 - **`gl/` – `TRIDGL.DLL`**: hardware OpenGL driver (ICD) built on the Mesa 7.8.2 core. The
@@ -10,7 +10,8 @@ optimized DirectDraw/Direct3D HAL that extends the original Trident driver. Read
 - **`hal/` – `TRID9910.DLL`**: DirectDraw/Direct3D HAL proxy. It loads the original HAL
   (`TRI9910O.DLL`) and, in `new` mode, takes over part of the callbacks (Blt, Lock, Flip,
   status; `docs/06`). It also gives the ICD access to the chip (`hal/tridicd.h`).
-- **`glide/` – `GLIDE2X.DLL`**: Glide 2.x drawn directly by the chip, without OpenGL in between.
+- **`glide/` – `GLIDE2X.DLL`, `GLIDE3X.DLL`, `GLIDE.DLL`**: Glide 2.x, 3.x and 2.1 (for the oldest
+  games) drawn directly by the chip, without OpenGL in between.
   Games made for 3dfx cards see a Voodoo 3; games that also have OpenGL or Direct3D see no
   3dfx card and keep using those. Parts of the API layer come from
   [RetroGPU](https://github.com/ranulphus/RetroGPU) (MIT). Design and results:
@@ -46,12 +47,34 @@ In the [DirectDraw test](docs/06-new-hal-mode.md) with 1 ms of CPU work per fram
 the new HAL cut frame time in half, from **3.33 ms** with the original driver to **1.66 ms**.
 A single Blt call took **1.1–1.2 µs**, down from **8–9 µs**.
 
+### Games for 3dfx Voodoo cards
+
+These programs were tested on the Tecra with default settings at 640×480 (Surf at 1024×768) and a
+60 Hz display refresh. The numbers are averages of the game or scene itself, without loading.
+
+| Program | Library | fps |
+| --- | --- | ---: |
+| Uprising Demo (3dfx only) | `GLIDE2X.DLL` | 55–60 |
+| Pandemonium Demo (3dfx only) | `GLIDE.DLL` | 42 |
+| Need for Speed II SE Demo (3dfx only) | `GLIDE2X.DLL` | 39 |
+| Opposing Force Demo, `blast2`, with its 3dfx driver (it picks OpenGL by default) | `GLIDE2X.DLL` | 35 |
+| Carmageddon 2 Demo, 3dfx version | `GLIDE2X.DLL` | 32 |
+| 3dfx demos Donut, Valley of Ra, Wizard's Tower | `GLIDE2X.DLL` | 52, 36, 33 |
+| 3dfx demo Surf, 1024×768 | `GLIDE3X.DLL` | 46 |
+| 3dfx demo Kitty Hawk | `GLIDE3X.DLL` | 22 |
+
+Glide 3.x has been tested with these demos and 3dfx's own test programs, but not with a game yet.
+DOS games for 3dfx cards do not work yet. Test images, limits and design:
+[docs/43](docs/43-glide-plan.md).
+
 ## Recent changes
 
-- **Unreleased**: Glide 2.x for 3dfx games (`GLIDE2X.DLL`), a "Glide" settings page and
-  installer support. Need for Speed II SE, Carmageddon 2, Uprising and the 3dfx demos Valley of
-  Ra, Wizard's Tower and Donut run at 32–60 fps in 640×480. DOS games and Glide 3.x are not
-  supported yet ([docs/43](docs/43-glide-plan.md)).
+- **v0.1.11**: Games written for 3dfx Voodoo cards now run. Three native libraries for Glide 2.x,
+  3.x and 2.1 draw directly on the chip. A game made only for 3dfx cards finds a Voodoo 3 and needs
+  no setup; a game that also has OpenGL or Direct3D keeps using those. The new **Glide** settings
+  page changes this for each game and repairs the libraries when a game installer has replaced
+  them. Need for Speed II SE, Uprising, Pandemonium and Carmageddon 2 run at 32–60 fps in 640×480.
+  DOS games are not supported yet ([docs/43](docs/43-glide-plan.md)).
 - **v0.1.10**: The chip now draws OpenGL in 32 bpp too, in a window and in full screen, with a
   24-bit Z buffer and stencil or a 16-bit Z buffer. Until now the CPU drew every 32 bpp window.
   32 bpp stays slower than 16 bpp because the memory bus has to carry twice as many bytes. Two
@@ -102,7 +125,8 @@ Python 3, GNU make. The scripts need bash (Linux, macOS, WSL on Windows).
   `gl/build/tridgl.dll`, checked by `tools/pe9x.py check-icd`. Results:
   [docs/07-opengl.md](docs/07-opengl.md),
   [16 bpp performance and Quake 3 profiling](docs/09-opengl-performance-16bpp.md).
-- Glide: `cd glide && make` → `glide/build/glide2x.dll`, checked by `tools/pe9x.py check-glide`.
+- Glide: `cd glide && make` → `glide2x.dll`, `glide3x.dll` and `glide.dll` in `glide/build/`,
+  checked by `tools/pe9x.py`.
 - Settings pages: `cd cfg && make` → `cfg/build/tridcfg.dll`.
 
 ## Release packages
@@ -110,11 +134,13 @@ Python 3, GNU make. The scripts need bash (Linux, macOS, WSL on Windows).
 Download the driver ZIP and its SHA-256 checksum from [Releases](https://github.com/bialasik/seler-cyberblade-xp/releases).
 Extract the entire ZIP and run `SETUP.EXE`. Keep `T820VID8.EXE` beside it so setup can
 install the original driver if needed. Keep the extracted folder until installation finishes.
+Setup also installs the Glide libraries and both settings pages. `SETUP.EXE /u` removes the driver
+and puts back the Glide libraries that were in `C:\WINDOWS\SYSTEM` before.
 
 Pushing a version tag such as `v1.2.3` triggers GitHub Actions. It builds the HAL, ICD, Glide
-library, settings pages and installer from that tag, checks the Win98 binaries, then publishes
+libraries, settings pages and installer from that tag, checks the Win98 binaries, then publishes
 the ZIP and checksum. Tags such as `v1.2.3-rc.1` create prereleases.
-For a local package, build the four DLLs as above, run `make -C setup`, then
+For a local package, build the DLLs as above, run `make -C setup`, then
 `bash scripts/package.sh v1.2.3`. Output goes to `dist/`.
 
 ## Manual installation on Windows 98
@@ -127,9 +153,10 @@ For a local package, build the four DLLs as above, run `make -C setup`, then
    restores Microsoft's software OpenGL.
 4. Settings pages: `regedit /s cfg\tridcfg.reg` (uses the `Display\0001` key, as on the Tecra 8200;
    `cfg\untridcfg.reg` removes it).
-5. Glide: create `C:\WINDOWS\SYSTEM\SELER`, copy `GLIDE2X.DLL` there and to
-   `C:\WINDOWS\SYSTEM`, then `regedit /s glide\glide.reg`. Windows then loads the library from
-   `SELER` instead of a copy that came with a game. `glide\unglide.reg` removes the entry.
+5. Glide: create `C:\WINDOWS\SYSTEM\SELER`, copy `GLIDE2X.DLL`, `GLIDE3X.DLL` and `GLIDE.DLL`
+   there and to `C:\WINDOWS\SYSTEM`, then `regedit /s glide\glide.reg`. Windows then loads the
+   libraries from `SELER` instead of copies that came with a game. `glide\unglide.reg` removes
+   the entries.
 6. ICD settings go in `C:\TRIDTEST\TRIDGL.INI` (`[gl]` section, see `docs/29`). Restart
    Windows.
 
@@ -210,8 +237,9 @@ The list shows the programs that have looked for Glide, what they got and why. *
 **Hide Glide** for the selected game win over the setting above; **Add...** adds a game before its
 first start, and **Remove** makes the driver check its files again.
 
-Some game installers replace `GLIDE2X.DLL` in the system folder, and other games then find no 3dfx
-card. The page detects this and shows a **Repair library** button that puts the driver's file back.
+Some game installers replace `GLIDE2X.DLL`, `GLIDE3X.DLL` or `GLIDE.DLL` in the system folder, and
+other games then find no 3dfx card. The page detects this and shows a **Repair library** button that
+puts the driver's file back.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -219,7 +247,7 @@ card. The page detects this and shows a **Repair library** button that puts the 
 | Triple buffering | On (`bufs=3`) | Starts the next frame without waiting for the screen to switch. Need for Speed II SE: 28.6 → 40.4 fps. |
 | Hardware dithering | Off (`dither=0`) | Uses a fine pattern instead of colour banding when the game asks for it. |
 | Log to GLIDE.LOG | Off (`log=0`) | Writes diagnostics to `C:\TRIDTEST\GLIDE.LOG`. |
-| Gamma | 1.3 (`gamma=130`) | Brightness curve at the start of a game, as in the Voodoo 3 driver. The 3dfx demos look better at 1.7. |
+| Gamma | 1.3 (`gamma=130`) | Brightness curve at the start of a game, as in the Voodoo 3 driver. The 3dfx demos look better at 1.7. Without this entry the 3dfx variable `SST_GAMMA` works too. |
 
 ### Other HAL.INI parameters
 
@@ -245,7 +273,9 @@ Game scripts run a benchmark on the Tecra and fetch the results:
 `tools/tecra/q3/q3run.sh` (Quake 3 timedemo), `tools/tecra/ss/ssrun.sh` and `ssmenu.sh`
 (Serious Sam demos and menu), `tools/tecra/tibia/t76run.sh` (Tibia 7.6 with a local YurOTS
 server: start, log in, measure, stop), and scripts for Quake 2, Half-Life, Opposing Force,
-GLExcess and Return to Castle Wolfenstein in `tools/tecra/`.
+GLExcess and Return to Castle Wolfenstein in `tools/tecra/`. For Glide, `glide/tests/run.sh`
+compares test scenes with reference images (sources from `scripts/fetch-retrogpu.sh`), and
+`glide/tests/game.sh` starts any game with a freshly built library.
 
 ## Analysing the original driver (local only)
 
@@ -272,6 +302,7 @@ GLExcess and Return to Castle Wolfenstein in `tools/tecra/`.
 The project's MIT license excludes the original Toshiba package in `vendor/t820vid8.exe`.
 
 Own code: MIT (`LICENSE`). The OpenGL core is Mesa 7.8.2 (MIT, © Brian Paul and others),
-downloaded separately; the patches in `gl/mesa-patches/` are under Mesa's license. Trident,
-CyberBlade, Toshiba and Tecra are trademarks of their respective owners; this project is not
-affiliated with them.
+downloaded separately; the patches in `gl/mesa-patches/` are under Mesa's license. Parts of the
+Glide libraries come from RetroGPU (MIT, © The Nulph, `glide/LICENSE.RetroGPU`). Trident,
+CyberBlade, Toshiba, Tecra, 3dfx, Voodoo and Glide are trademarks of their respective owners; this
+project is not affiliated with them.
