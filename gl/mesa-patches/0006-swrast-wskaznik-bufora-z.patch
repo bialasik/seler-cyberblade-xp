@@ -1,0 +1,51 @@
+swrast: szybkie trójkąty z własnym dostępem do Z tylko dla buforów Mesy.
+
+simple_z_textured_triangle i occlusion_zless_triangle biorą adres z GetPointer bez sprawdzenia
+i idą po wierszach tak, jak leżą w buforach z malloc (co Width, od dołu do góry). Bufory
+tridgl mają inny układ, więc nie podają wskaźnika (gl/surf.c, get_pointer).
+
+--- a/src/mesa/swrast/s_triangle.c	2026-12-23 03:44:35
++++ b/src/mesa/swrast/s_triangle.c	2026-12-23 03:44:44
+@@ -980,8 +980,22 @@
+ #define USE(triFunc)  swrast->Triangle = triFunc;
+ 
+ #endif
++
++
+ 
+ 
++/**
++ * tridgl: simple_z_textured_triangle and occlusion_zless_triangle take the
++ * address from GetPointer() without checking it and step it like a malloc'd
++ * buffer (Width per row, bottom to top).  Use them only for such buffers.
++ */
++static GLboolean
++direct_depth_buffer( GLcontext *ctx )
++{
++   struct gl_renderbuffer *rb
++      = ctx->DrawBuffer->Attachment[BUFFER_DEPTH].Renderbuffer;
++   return rb && rb->Data && rb->GetPointer(ctx, rb, 0, 0);
++}
+ 
+ 
+ /*
+@@ -1015,7 +1029,8 @@
+           ctx->Depth.Test &&
+           ctx->Depth.Mask == GL_FALSE &&
+           ctx->Depth.Func == GL_LESS &&
+-          !ctx->Stencil._Enabled) {
++          !ctx->Stencil._Enabled &&
++          direct_depth_buffer(ctx)) {
+          if (ctx->Color.ColorMask[0][0] == 0 &&
+ 	     ctx->Color.ColorMask[0][1] == 0 &&
+ 	     ctx->Color.ColorMask[0][2] == 0 &&
+@@ -1071,7 +1086,8 @@
+ 		   && (envMode == GL_REPLACE || envMode == GL_DECAL)
+ 		   && ((swrast->_RasterMask == (DEPTH_BIT | TEXTURE_BIT)
+ 			&& ctx->Depth.Func == GL_LESS
+-			&& ctx->Depth.Mask == GL_TRUE)
++			&& ctx->Depth.Mask == GL_TRUE
++			&& direct_depth_buffer(ctx))
+ 		       || swrast->_RasterMask == TEXTURE_BIT)
+ 		   && ctx->Polygon.StippleFlag == GL_FALSE
+                    && ctx->DrawBuffer->Visual.depthBits <= 16) {

@@ -1302,22 +1302,20 @@ static DWORD zc_checks, zc_tiles, zc_bad, zc_logged;
 void hwtri_zskip_check(GLcontext *ctx)
 {
     static DWORD frame;
+    static unsigned short row[ZB_SIDE * ZB_TILE];
     struct hwtri *h = H_(ctx);
     unsigned short tmin[ZB_SIDE];
     unsigned tx, ty, r, x;
 
     frame++;
-    if (!h || !h->zrb || h->zfmt != 0 || zb.zrb != h->zrb || (frame & 15)
-        || !h->zrb->GetPointer)
+    if (!h || !h->zrb || h->zfmt != 0 || zb.zrb != h->zrb || (frame & 15))
         return;
     tgl_list_sync();
     zc_checks++;
     for (ty = 0; ty * ZB_TILE < zb.h; ty++) {
         memset(tmin, 0xFF, sizeof tmin);
         for (r = ty * ZB_TILE; r < (ty + 1) * ZB_TILE && r < zb.h; r++) {
-            const unsigned short *row = h->zrb->GetPointer(ctx, h->zrb, 0, (GLint)(h->H - 1 - r));
-            if (!row)
-                return;
+            h->zrb->GetRow(ctx, h->zrb, zb.w, 0, (GLint)(h->H - 1 - r), row);
             for (x = 0; x < zb.w; x++)
                 if (row[x] < tmin[x >> ZB_SHIFT])
                     tmin[x >> ZB_SHIFT] = row[x];

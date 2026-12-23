@@ -184,7 +184,10 @@ static void *get_pointer(GLcontext *ctx, struct gl_renderbuffer *rb, GLint x, GL
 {
     struct tgl_vrb *v = vrb(rb);
     (void)ctx;
-    if (!v->mem)
+    /* Bufor Z tylko przez funkcje wierszy i wartości. Gdy jest wskaźnik, swrast zakłada układ
+     * własnych buforów: depth_test_pixels (linie, punkty) liczy adres od rb->Data, u nas NULL,
+     * i do 23.12.2026 czytał i zapisywał przez to pamięć DOS-u (GLBENCH B, linia z wzorkiem). */
+    if (!v->mem || v->kind == TGL_VRB_Z16 || v->kind == TGL_VRB_Z24S8)
         return NULL;
     return row(v, y) + x * v->cpp;
 }
