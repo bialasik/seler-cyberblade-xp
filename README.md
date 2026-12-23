@@ -41,6 +41,13 @@ A single Blt call took **1.1–1.2 µs**, down from **8–9 µs**.
 
 ## Recent changes
 
+- **v0.1.9**: OpenGL draws large triangles with a rotated texture in vertical strips
+  (`texstrip=1`, on by default). The chip's texture cache is small, so a texture that runs
+  across the screen rows was fetched again on every row. GLExcess at 1024×768: scene 11
+  12 → 31 fps, scene 12 26 → 33 fps, scene 1 28 → 33 fps. Quake 3 speed is unchanged with the
+  default setting ([docs/41](docs/41-texture-strips-plan.md)). New measurements show that both
+  pixel pipelines are fully used and that the memory bus is 64-bit
+  ([docs/40](docs/40-pipelines-and-memory-bus.md)).
 - **v0.1.8**: Quake 3 in full screen is no longer too dark after a Direct3D program was killed
   or crashed. The original HAL left a flag set that kept the hi-color gamma table off until
   Windows restarted ([docs/09](docs/09-opengl-performance-16bpp.md)). The Serious Sam menu no
@@ -137,6 +144,13 @@ These settings use the `[gl]` section of `C:\TRIDTEST\TRIDGL.INI`.
 | Triple buffering | On (`flipbufs=3`) | With page flipping, allows the next frame to start while a display switch is pending. Uses extra video memory. Off selects two buffers (`flipbufs=2`). |
 | GL_SGIS_multitexture | Off (`sgis=0`) | Advertises the older SGIS multitexture extension for games such as Quake II 3.14. Enabling it can reduce performance. |
 | Log to TRIDGL.LOG | On (`log=1`) | Writes OpenGL diagnostics to `C:\TRIDTEST\TRIDGL.LOG`. |
+
+One more `[gl]` parameter has no checkbox. [docs/29](docs/29-driver-settings.md) lists all of
+them, including diagnostic ones.
+
+| Parameter | Default | What it does |
+|---|---|---|
+| `texstrip` | 1 | Draws large triangles with a rotated texture in vertical strips that fit the texture cache. `1` covers triangles with one texture and leaves the Z buffer unchanged; up to about 1% of pixels change, almost all by one colour level. `2` also covers two textures: Quake 3 at 1024×768 with `r_picmip 0` goes from 27.8 to 28.8 fps, but single pixels can get a slightly wrong depth. `0` turns it off. |
 
 ### DirectDraw and Direct3D
 
