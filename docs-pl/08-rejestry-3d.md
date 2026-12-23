@@ -123,7 +123,21 @@ orientację; drugą da się uzyskać zamianą kolejności wierzchołków (do spr
 4 zmniejsz z nasyceniem, 5 odwróć, 6 zwiększ z zawinięciem, 7 zmniejsz z zawinięciem (pewne).
 
 **Bufor W** (`ZENABLE` = USEW): oryginał zapala bit 28 i odwraca funkcję (mniejsze lub równe staje
-się większe lub równe), czyli układ porównuje wtedy 1/w (prawdopodobne).
+się większe lub równe), bo układ zapisuje wtedy 1/w, a bliżej znaczy więcej (pewne, `GLDPROBE w`,
+23.12.2026). Z wierzchołka nie ma wtedy wpływu. Przy buforze 16 bit wartość to liczba 4.12: cztery
+bity wykładnika i dwanaście mantysy.
+
+| 1/w | Zapisana wartość |
+| --- | --- |
+| 2,0 | 0xFFFF (nasycenie) |
+| 1,0 | 0xF000 |
+| 0,5 | 0xE000 |
+| 0,3 | 0xD333 |
+| 2⁻¹⁵ i mniej | 0x0000 |
+
+Między wierzchołkami 1/w zmienia się liniowo. Kody funkcji są te same co dla Z. Przy formacie 24 + 8
+liczba ma pięć bitów wykładnika i dziewiętnaście mantysy: 0x780000 dla 1/w = 1, 0x880000 dla 4, więc nie
+nasyca się przy 2.
 
 **Formaty Z zgłaszane przez HAL**: 16 bit, 32 bit (24 Z + 8 szablonu), 32 bit bez szablonu.
 Kodowanie formatu 32 bit bez szablonu w 0x2C28 nie było mierzone.
@@ -153,7 +167,12 @@ Kodowanie formatu 32 bit bez szablonu w 0x2C28 nie było mierzone.
 | 27 | culling w układzie | pewne (kodowanie) |
 | 6, 7, 18, 23, 25 | zawsze 1 w stanie D3D, znaczenie nieznane | — |
 
-Bit 5 (klucz koloru tekstury) nie zapalił się, bo tekstura testowa nie miała klucza.
+Bit 5 włącza klucz koloru tekstury (pewne, `GLDPROBE k`, 23.12.2026): teksel, którego każda składowa
+leży między 0x2D1C (dolna granica) a 0x2D18 (górna), oba ARGB 8888 i włącznie, nie jest rysowany. Zapis
+Z też jest wtedy pomijany (pewne, test `t33` w `glide/tests`). Teksturą 565 może być również sam bufor głębi.
+Teksele 565 układ rozwija przez powtórzenie bitów, z alfą 0xFF. Przy filtrze liniowym usunięte
+teksele nie zostawiają obwódki. Dla palety porównanie jest po jej odczycie; dokładny kolor nie trafił
+(różnica w najmłodszych bitach), działa za to alfa 0 we wpisie palety i zakres 0x00000000–0x00FFFFFF.
 
 ## Test alfa i mieszanie
 
@@ -207,8 +226,15 @@ zwierciadlanego = współczynnik mgły GL (255 = bez mgły), kolor RGB 888 w 0x2
 teksturowaniu jak GL `SEPARATE_SPECULAR_COLOR` (pewne).
 
 Tablica przy trybie wykładniczym rośnie od 1 do 255, czyli trzyma ilość mgły (0 = brak, 255 =
-pełna). Indeks tablicy (z czy w, skala) do sprawdzenia. Quake 3 robi mgłę własnymi przebiegami
-z teksturą, więc w G4 wystarczy mgła z wierzchołka i liniowa.
+pełna). Quake 3 robi mgłę własnymi przebiegami z teksturą, więc w G4 wystarczy mgła z wierzchołka
+i liniowa.
+
+Indeks tablicy przy trybie 0x1B (pewne, `GLDPROBE m`, 23.12.2026) zależy tylko od 1/w wierzchołka, nie od
+z, także przy buforze W. Skala jest logarytmiczna, 8 wpisów na podwojenie w. Wpis i obowiązuje do
+w = 2^(⌊i/8⌋ − 7) · 8 / (15 − i mod 8) włącznie: dla w = 1 to 0x3F, dla w = 2 0x47, a cała tablica sięga
+w = 2²⁴. Wzór zgadza się z pomiarem w 64 punktach od w = 1 do ok. 55 000. Układ nie interpoluje między
+wpisami, więc na dużych trójkątach widać progi. Słowo koloru zwierciadlanego w wierzchołku nie jest
+potrzebne.
 
 ## Z-bias
 
@@ -286,6 +312,22 @@ w bitach 2–7 rejestru 0x2D0C), pewne:
 | 0x23 | A4R4G4B4 |
 | 0x24 | X8R8G8B8 |
 | 0x25 | A8R8G8B8 |
+
+**Paleta** (pewne, `GLDPROBE pfo`, 23.12.2026). Port 0x2CC0 przyjmuje ją porcjami po 16 słów, przed każdą
+0x2CBC = bank · 0x10000 + numer pierwszego wpisu. Słowo ma kolejność ABGR (R w najmłodszym bajcie, jak
+`PALETTEENTRY`), inaczej niż reszta rejestrów. Filtr liniowy działa na kolorach po odczycie palety,
+a alfa z palety jest filtrowana i działa w teście alfa.
+
+- Bank 0 należy do jednostki 0, bank 1 do jednostki 1. Gdy w chwili ładowania 0x2C04 ma zgaszony
+  bit 9 (jedna tekstura), zapis trafia do obu banków; przy zapalonym tylko do wskazanego.
+- Przy jednej teksturze oba potoki pikseli używają palet obu jednostek na zmianę. Po rysowaniu z dwiema
+  różnymi paletami trzeba więc załadować paletę od nowa, inaczej co drugi piksel ma zły kolor
+  (prawdopodobne: wniosek z czterech kolejności ładowania).
+- Zmiana palety między trójkątami w jednej liście działa bez czekania i kosztuje ok. 6,8 µs.
+
+**Adres i pitch** (pewne, `GLDPROBE a`, 23.12.2026). Adres tekstury ma dokładność 4 bajtów, młodsze
+dwa bity układ pomija. Pitch 4 i 8 bajtów działa, także 24 i 40; 2 bajty już nie. Oryginał używa
+co najmniej 16.
 
 Formaty bump (DuDv) HAL zgłasza, ale oryginał wysyła dla nich kody zwykłych formatów 16 i 32 bit.
 Rozmiary od 1×1 do 2048×2048, także prostokątne (np. 256×8, 2048×1), przechodzą.
@@ -367,9 +409,7 @@ z dowolnym argumentem.
 - Słowa punktów i linii.
 - Format Z 32 bit bez szablonu.
 - Czy 0x2D00 ma dwa banki wybierane bitem 7.
-- Klucz koloru tekstury (0x2C04 bit 5) i jego rejestry.
 - `TEXCOORDINDEX`: nagłówki bez zmian, więc oryginał przestawia słowa wierzchołka.
-- Indeks tablicy mgły.
 - Ile gniazd ma pula poziomów i czy jest trzecia jednostka (tekstura 2048×2048 z mipmapami ma
   12 poziomów).
 

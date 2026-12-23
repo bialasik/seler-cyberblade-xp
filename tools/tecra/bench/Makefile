@@ -28,7 +28,7 @@ LIBS    := -lddraw -ldxguid -lopengl32 -lgdi32 -luser32 -lkernel32 -lgcc
 
 EXES    := build/ddtest.exe build/ddaccel.exe build/d3dbench.exe build/engtest.exe build/fliptest.exe \
            build/gdistres.exe build/capdump.exe build/listtest.exe build/glbench.exe \
-           build/stateswp.exe build/w16test.exe build/mmioscan.exe build/vgaregs.exe build/bus128.exe build/agp128.exe build/agpctl.exe build/listfb.exe build/arbtest.exe build/tricost.exe build/pipetest.exe build/texcache.exe build/marktick.exe build/tnlcaps.exe build/tlprobe.exe build/geoprobe.exe build/vbtrace.exe \
+           build/stateswp.exe build/w16test.exe build/mmioscan.exe build/vgaregs.exe build/bus128.exe build/agp128.exe build/agpctl.exe build/listfb.exe build/arbtest.exe build/tricost.exe build/pipetest.exe build/texcache.exe build/gldprobe.exe build/marktick.exe build/tnlcaps.exe build/tlprobe.exe build/geoprobe.exe build/vbtrace.exe \
            build/logwait.exe build/mklink.exe build/fpart.exe build/pslist.exe build/agpinfo.exe build/pcihdr.exe build/pciw.exe build/wctest.exe build/mtrrrd.exe build/t76go.exe build/w2dtest.exe build/scltest.exe build/gpubusy.exe build/opprobe.exe build/texscale.exe build/gammatst.exe
 
 all: $(EXES) build/tridmsr.vxd check
@@ -39,7 +39,7 @@ build/d3dbench.exe: LIBS += -ladvapi32
 build/t76go.exe: LIBS += -lwsock32
 build/gpubusy.exe: LIBS += -lwinmm
 build/mklink.exe: LIBS += -lole32 -luuid -lshell32
-build/listtest.o build/agp128.o build/agpctl.o build/listfb.o build/tricost.o build/pipetest.o build/texcache.o build/tlprobe.o build/geoprobe.o build/vbtrace.o: agplist.h
+build/listtest.o build/agp128.o build/agpctl.o build/listfb.o build/tricost.o build/pipetest.o build/texcache.o build/gldprobe.o build/tlprobe.o build/geoprobe.o build/vbtrace.o: agplist.h
 build/geoprobe.o build/vbtrace.o build/tricost.o: geotarget.h
 
 build/%.o: %.c bench.h ../tridev.h ../tridcap.h | build

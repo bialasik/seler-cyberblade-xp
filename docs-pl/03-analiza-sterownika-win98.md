@@ -276,9 +276,9 @@ Po zamknięciu bufora HAL dopełnia go słowami NOP do wielokrotności 16 bajtó
 3. Ustawia flagi w 0x2126, zakłada listy komend od nowa i oznacza cały stan 3D do ponownego wysłania.
 4. Czeka, aż 0x2800 pokaże bity 31 i 0.
 
-Czytelny opis tej procedury pozwoli nowemu sterownikowi odzyskać układ po zawieszeniu bez restartu Windows.
+Ta kolejność działa: `glide/hang.c` odzyskał nią układ w środku gry, bez restartu Windows (pewne, 23.12.2026, [43](43-plan-glide.md)). Bajt 0x2126 trzeba po resecie wpisać z powrotem.
 
-**Obejście w Blt.** Po każdym wypełnieniu, a po kopii tylko przy istniejącym kontekście Direct3D, HAL powtarza komendę dwa razy z rozmiarem 1×1 piksela. To typowy sposób na błąd sprzętu, gdy silniki 2D i 3D dzielą potok. Zanim nowy sterownik z tego zrezygnuje, trzeba sprawdzić na Tecrze, czy bez nich pojawiają się błędy obrazu.
+**Obejście w Blt.** Po każdym wypełnieniu, a po kopii tylko przy istniejącym kontekście Direct3D, HAL powtarza komendę dwa razy z rozmiarem 1×1 piksela. To typowy sposób na błąd sprzętu, gdy silniki 2D i 3D dzielą potok. Zanim nowy sterownik z tego zrezygnuje, trzeba sprawdzić na Tecrze, czy bez nich pojawiają się błędy obrazu. W liście z trójkątami to obejście nie wystarcza: kopia 2D między trójkątami potrafi zatrzymać układ mimo blitów 1×1 (pewne, [43](43-plan-glide.md)). Bezpieczna jest operacja 2D na początku listy.
 
 **Blt i lista komend.** Poprawka wcześniejszego opisu („Blt opróżnia potok i programuje silnik przez MMIO”): w trybie listy Blt wpisuje rejestry silnika 2D do bieżącego bufora jako pakiety zapisu (pewne). Bez kontekstu D3D i z kontekstem w oknie zamyka bufor po każdym blicie, a kolejny bufor uruchamia dopiero po bezczynności układu, więc w locie jest najwyżej jeden blit i CPU czeka na poprzedni. Pełne opróżnienie potoku przed blitem robi tylko z kontekstem w oknie (bez klucza koloru) i przy kopii z pamięci systemowej. Szczegóły kodowania rejestrów: `docs/06`.
 

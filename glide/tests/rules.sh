@@ -1,0 +1,43 @@
+#!/bin/sh
+# rules.sh        komu pokazuje się glide2x.dll (docs-pl/43, sekcja 3)
+#
+# GLRULE.EXE (LoadLibrary) i GLRULES.EXE (import na stałe) uruchamiane z katalogów gier na Tecrze, więc
+# biblioteka przeszukuje prawdziwe pliki tych gier. Same gry nie startują, ekran się nie zmienia.
+# Pliki testu są na końcu usuwane. Logi: work/results/glide/rules/.
+cd "$(dirname "$0")/../.." || exit 1
+o=work/results/glide/rules; mkdir -p $o; rm -f $o/log.txt
+t() { python3 -I tools/tecra/tecractl.py --agent-timeout 60 "$@" 2>&1 | grep -v "^czekam\|^agent "; }
+b=glide/tests/build; tmp=$(mktemp); bad=0
+ini() { { printf '[glide]\r\nlog=1\r\n'; for l in "$@"; do printf '%s\r\n' "$l"; done; } > "$tmp"; t put "$tmp" 'C:\TRIDTEST\GLIDE.INI' >/dev/null; }
+# want KATALOG PROGRAM WYNIK OPIS
+want() {
+    r=$(t run --timeout 60 --cwd "$1" "$1\\$2"); c=$(echo "$r" | sed -n 's/.*: kod \([0-9]*\) .*/\1/p')
+    s=$(echo "$r" | sed -n 's/.*), \(.* s\)$/\1/p')
+    [ "$c" = "$3" ] && k=OK || { k=ŹLE; bad=$((bad + 1)); }
+    printf '%-4s %-18s %-12s wynik %s, oczekiwany %s  %7s  %s\n' $k "$1" "$2" "${c:-brak}" "$3" "$s" "$4"
+    t get 'C:\TRIDTEST\GLIDE.LOG' "$tmp" >/dev/null; tr -d '\r' < "$tmp" | grep -a '^rules' >> $o/log.txt
+}
+dirs='C:\OFDEMO C:\HLDEMO C:\Q2DEMO C:\Q3ADEMO C:\TRIDTEST\GLIDE'
+for d in $dirs; do
+    t put glide/build/glide2x.dll "$d\\GLIDE2X.DLL" >/dev/null
+    t put $b/glrule.exe "$d\\GLRULE.EXE" >/dev/null
+done
+t put $b/glrules.exe 'C:\OFDEMO\GLRULES.EXE' >/dev/null
+ini
+want 'C:\OFDEMO'  GLRULE.EXE 0 "ma OpenGL i Direct3D"
+want 'C:\OFDEMO'  GLRULE.EXE 0 "drugi raz, z zapisanego wyniku"
+want 'C:\HLDEMO'  GLRULE.EXE 0 "ma OpenGL i Direct3D"
+want 'C:\Q2DEMO'  GLRULE.EXE 0 "ma OpenGL"
+want 'C:\Q3ADEMO' GLRULE.EXE 0 "ma OpenGL"
+want 'C:\TRIDTEST\GLIDE' GLRULE.EXE 1 "nic poza Glide"
+want 'C:\OFDEMO'  GLRULES.EXE 1 "import na stałe"
+t get 'C:\TRIDTEST\GLIDE.INI' $o/auto.ini >/dev/null
+ini '[games]' 'glrule.exe=1' 'C:\HLDEMO\GLRULE.EXE=0'
+want 'C:\OFDEMO'  GLRULE.EXE 1 "wpis z nazwą programu"
+want 'C:\HLDEMO'  GLRULE.EXE 0 "pełna ścieżka przed nazwą"
+ini rules=0
+want 'C:\OFDEMO'  GLRULE.EXE 1 "reguły wyłączone"
+for d in 'C:\OFDEMO' 'C:\HLDEMO' 'C:\Q2DEMO' 'C:\Q3ADEMO'; do t rm "$d\\GLIDE2X.DLL"; t rm "$d\\GLRULE.EXE"; done >/dev/null
+t rm 'C:\TRIDTEST\GLIDE\GLRULE.EXE' >/dev/null; t rm 'C:\OFDEMO\GLRULES.EXE' >/dev/null
+ini; rm -f "$tmp"
+cat $o/log.txt; echo "niezgodnych: $bad"; [ $bad = 0 ]

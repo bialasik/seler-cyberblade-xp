@@ -19,6 +19,9 @@
                         to samo dla zakładki właściwości ekranu (cfg/tridcfg.dll): prywatna
                         biblioteka, importy także z comctl32.dll, eksporty DllGetClassObject
                         i DllCanUnloadNow
+  pe9x.py fixup-glide PLIK, check-glide PLIK
+                        to samo dla bibliotek Glide (glide/glide2x.dll): prywatna biblioteka
+                        z nazwami stdcall w eksportach (_grGlideInit@0)
   pe9x.py check-imports PLIK KATALOG
                         czy każda importowana funkcja istnieje w bibliotece o tej nazwie
                         w KATALOGU (np. kopie KERNEL32.DLL, MSVCRT.DLL z Tecry)
@@ -46,6 +49,8 @@ ALLOWED_DLLS_ICD = ALLOWED_DLLS | {"msvcrt.dll"}
 # sterowania, strony arkusza z comctl32.dll.
 ALLOWED_DLLS_CFG = ALLOWED_DLLS | {"comctl32.dll"}
 REQUIRED_EXPORTS_CFG = {"DllGetClassObject", "DllCanUnloadNow"}
+REQUIRED_EXPORTS_GLIDE = {"_grGlideInit@0", "_grSstQueryHardware@4", "_grSstWinOpen@28",
+                          "_grDrawTriangle@12", "_grBufferSwap@4", "_guTexSource@4"}
 REQUIRED_EXPORTS_ICD = {"DrvCopyContext", "DrvCreateContext", "DrvCreateLayerContext",
                         "DrvDeleteContext", "DrvDescribeLayerPlane", "DrvDescribePixelFormat",
                         "DrvGetLayerPaletteEntries", "DrvGetProcAddress", "DrvReleaseContext",
@@ -181,7 +186,7 @@ def cmd_check(path, kind="hal"):
     if kind == "hal":
         need(0x80000000 <= pe.base and pe.base + pe.size_image <= 0xC0000000,
              "baza %#x+%#x poza wspólnym obszarem 0x80000000-0xBFFFFFFF" % (pe.base, pe.size_image))
-    elif kind in ("icd", "cfg"):
+    elif kind in ("icd", "cfg", "glide"):
         need(0x00400000 <= pe.base and pe.base + pe.size_image <= 0x80000000,
              "baza %#x+%#x poza prywatnym obszarem procesu" % (pe.base, pe.size_image))
     need(pe.salign == 0x1000, "wyrównanie sekcji %#x (oczekiwane 0x1000)" % pe.salign)
@@ -194,17 +199,17 @@ def cmd_check(path, kind="hal"):
     for s in pe.sections:
         if not s["chars"] & SCN_DISCARDABLE and kind == "hal":
             need(s["chars"] & SCN_SHARED, "sekcja %s bez flagi SHARED" % s["name"])
-        if kind in ("icd", "cfg"):
+        if kind in ("icd", "cfg", "glide"):
             need(not s["chars"] & SCN_SHARED, "sekcja %s współdzielona między procesami" % s["name"])
         need(s["rsize"] % pe.falign == 0, "sekcja %s: rozmiar w pliku niewyrównany" % s["name"])
     allowed = {"hal": ALLOWED_DLLS, "exe": ALLOWED_DLLS_EXE, "icd": ALLOWED_DLLS_ICD,
-               "cfg": ALLOWED_DLLS_CFG}[kind]
+               "glide": ALLOWED_DLLS_ICD, "cfg": ALLOWED_DLLS_CFG}[kind]
     imps = pe.imports()
     for dll in imps:
         need(dll.lower() in allowed, "import z %s (dozwolone: %s)" % (dll, ", ".join(sorted(allowed))))
     exps = set(pe.exports())
     required = {"hal": REQUIRED_EXPORTS, "exe": set(), "icd": REQUIRED_EXPORTS_ICD,
-                "cfg": REQUIRED_EXPORTS_CFG}[kind]
+                "glide": REQUIRED_EXPORTS_GLIDE, "cfg": REQUIRED_EXPORTS_CFG}[kind]
     for name in sorted(required):
         need(name in exps, "brak eksportu %s" % name)
 
@@ -247,7 +252,8 @@ def main(argv):
     if len(argv) == 4 and argv[1] == "check-imports":
         return cmd_check_imports(argv[2], argv[3])
     modes = {"fixup": ("fixup", "hal"), "fixup-exe": ("fixup", "exe"), "fixup-icd": ("fixup", "icd"),
-             "fixup-cfg": ("fixup", "cfg"), "check": ("check", "hal"), "check-exe": ("check", "exe"),
+             "fixup-cfg": ("fixup", "cfg"), "fixup-glide": ("fixup", "glide"),
+             "check-glide": ("check", "glide"), "check": ("check", "hal"), "check-exe": ("check", "exe"),
              "check-icd": ("check", "icd"), "check-cfg": ("check", "cfg")}
     if len(argv) != 3 or argv[1] not in modes:
         print(__doc__)

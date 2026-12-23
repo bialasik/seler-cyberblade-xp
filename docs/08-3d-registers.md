@@ -90,7 +90,17 @@ Established from original path B code (compare indices with previous triangle) a
 
 **Stencil operation:** code = D3DSTENCILOP − 1: 0 keep, 1 zero, 2 replace, 3 increment with saturation, 4 decrement with saturation, 5 invert, 6 increment with wrap, 7 decrement with wrap (certain).
 
-**W buffer** (`ZENABLE` = USEW): original sets bit 28 and reverses the function (less or equal becomes greater or equal), so chip then compares 1/w (likely).
+**W buffer** (`ZENABLE` = USEW): original sets bit 28 and reverses the function (less or equal becomes greater or equal), because the chip then stores 1/w and nearer means larger (certain, `GLDPROBE w`, 2026-12-23). Vertex z has no effect in this mode. In a 16-bit buffer the value is a 4.12 number: four exponent bits and twelve mantissa bits.
+
+| 1/w | Stored value |
+| --- | --- |
+| 2.0 | 0xFFFF (saturated) |
+| 1.0 | 0xF000 |
+| 0.5 | 0xE000 |
+| 0.3 | 0xD333 |
+| 2⁻¹⁵ and below | 0x0000 |
+
+1/w is interpolated linearly between vertices. Function codes are the same as for Z. With the 24 + 8 format the number has five exponent bits and nineteen mantissa bits: 0x780000 for 1/w = 1, 0x880000 for 4, so it does not saturate at 2.
 
 **Z formats reported by HAL:** 16-bit, 32-bit (24 Z + 8 stencil), 32-bit without stencil. Encoding of 32-bit no-stencil format in 0x2C28 was not measured.
 
@@ -119,7 +129,7 @@ Established from original path B code (compare indices with previous triangle) a
 | 27 | chip culling | certain (encoding) |
 | 6, 7, 18, 23, 25 | always 1 in D3D state, meaning unknown | — |
 
-Bit 5 (texture color key) was not set because test texture had no key.
+Bit 5 enables the texture color key (certain, `GLDPROBE k`, 2026-12-23): a texel whose every component lies between 0x2D1C (lower bound) and 0x2D18 (upper bound), both ARGB 8888 and inclusive, is not drawn. Its Z write is skipped too (certain, test `t33` in `glide/tests`). The depth buffer itself can also be bound as a 565 texture. The chip expands 565 texels by bit replication, with alpha 0xFF. With linear filtering, dropped texels leave no halo. For palettes the comparison follows the palette lookup; an exact color did not match (low bits differ), but alpha 0 in the palette entry with the range 0x00000000–0x00FFFFFF works.
 
 ## Alpha test and blending
 
@@ -163,7 +173,9 @@ Code layout (certain, `GLBENCH B`, all 72 pairs on three target formats): bits 1
 
 Vertex fog works in ICD (`GLBENCH x`, image 224 matches swrast): specular-color word alpha = GL fog factor (255 = no fog), RGB 888 color in 0x2C0C as 0x00RRGGBB, 0x2C04 bit 2. The same format bit (12) carries specular color (0x2C04 bit 3), added after texturing as GL `SEPARATE_SPECULAR_COLOR` (certain).
 
-With exponential mode the table rises from 1 to 255, so it stores fog amount (0 = none, 255 = full). Table index (from z or w, scale) to be checked. Quake 3 makes fog in its own textured passes, so G4 needs only vertex and linear fog.
+With exponential mode the table rises from 1 to 255, so it stores fog amount (0 = none, 255 = full). Quake 3 makes fog in its own textured passes, so G4 needs only vertex and linear fog.
+
+In mode 0x1B the table index (certain, `GLDPROBE m`, 2026-12-23) depends only on the vertex 1/w, not on z, also with a W buffer. The scale is logarithmic, 8 entries per doubling of w. Entry i applies up to and including w = 2^(⌊i/8⌋ − 7) · 8 / (15 − i mod 8): 0x3F for w = 1, 0x47 for w = 2, and the whole table reaches w = 2²⁴. The formula matches 64 measured points from w = 1 to about 55,000. The chip does not interpolate between entries, so large triangles show steps. The specular word in the vertex is not required.
 
 ## Z bias
 
@@ -226,6 +238,14 @@ Border mode is clamp plus a bit in 0x2D10 (unit 0: bit 15 for U, bit 14 for V) o
 | 0x23 | A4R4G4B4 |
 | 0x24 | X8R8G8B8 |
 | 0x25 | A8R8G8B8 |
+
+**Palette** (certain, `GLDPROBE pfo`, 2026-12-23). Port 0x2CC0 takes it in groups of 16 words, each preceded by 0x2CBC = bank · 0x10000 + first entry number. A word is ABGR (R in the lowest byte, like `PALETTEENTRY`), unlike the other registers. Linear filtering works on colors after palette lookup, and palette alpha is filtered and works in the alpha test.
+
+- Bank 0 belongs to unit 0, bank 1 to unit 1. If 0x2C04 bit 9 is clear (one texture) while loading, the write reaches both banks; if set, only the selected one.
+- With one texture, the two pixel pipes use the palettes of both units alternately. After drawing with two different palettes the palette must be reloaded, or every other pixel has the wrong color (likely: inferred from four load orders).
+- Changing the palette between triangles within one list works without waiting and costs about 6.8 µs.
+
+**Address and pitch** (certain, `GLDPROBE a`, 2026-12-23). Texture addresses have 4-byte granularity; the chip ignores the two low bits. Pitches of 4 and 8 bytes work, also 24 and 40; 2 bytes does not. The original uses at least 16.
 
 HAL reports bump (DuDv) formats, but original sends regular 16- and 32-bit format codes for them. Sizes from 1×1 to 2048×2048, including rectangular (e.g. 256×8, 2048×1), work.
 
@@ -293,9 +313,7 @@ In both fields, the low two bits are result scale (1×, 2×, 4×), and adding �
 - Point and line words.
 - 32-bit Z format without stencil.
 - Whether 0x2D00 has two banks selected by bit 7.
-- Texture color key (0x2C04 bit 5) and its registers.
 - `TEXCOORDINDEX`: headers did not change, so original rearranges vertex words.
-- Fog-table index.
 - Number of mip slots in pool and whether there is a third unit (2048×2048 texture with mipmaps has 12 levels).
 
 G4 will check these with images from our ICD, and some with a second sweep (32-bit desktop).

@@ -1,0 +1,3 @@
+LIBRARY GLTST2X.DLL
+EXPORTS
+    grTst@0 == _grTst@0

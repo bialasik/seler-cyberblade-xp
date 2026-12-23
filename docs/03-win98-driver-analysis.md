@@ -257,9 +257,9 @@ When closing a buffer, the HAL pads it with NOP words to a multiple of 16 bytes,
 3. Sets flags in 0x2126, recreates command lists, and marks all 3D state for resubmission.
 4. Waits for 0x2800 to show bits 31 and 0.
 
-A clear description of this procedure will let a new driver recover the chip from a hang without restarting Windows.
+The sequence works: `glide/hang.c` used it to recover the chip in the middle of a game without restarting Windows (certain, 2026-12-23, [43](43-glide-plan.md)). Byte 0x2126 must be written back after the reset.
 
-**Blt workaround.** After each fill, and after a copy only when a Direct3D context exists, the HAL repeats the command twice at 1×1 pixel size. This is a typical workaround for a hardware bug when 2D and 3D engines share a pipeline. Before removing it in a new driver, check on the Tecra whether it causes image errors without it.
+**Blt workaround.** After each fill, and after a copy only when a Direct3D context exists, the HAL repeats the command twice at 1×1 pixel size. This is a typical workaround for a hardware bug when 2D and 3D engines share a pipeline. Before removing it in a new driver, check on the Tecra whether it causes image errors without it. Inside a list with triangles the workaround is not enough: a 2D copy between triangles can stop the chip despite the 1×1 blits (certain, [43](43-glide-plan.md)). A 2D operation at the start of a list is safe.
 
 **Blt and command lists.** Correction to earlier description (“Blt drains the pipeline and programs the engine through MMIO”): in list mode, Blt writes 2D engine registers to the current buffer as write packets (certain). Without a D3D context and with a windowed context, it closes the buffer after each blit and starts the next only when the chip is idle, so at most one blit is in flight and CPU waits for the previous one. It drains the whole pipeline before a blit only with a windowed context (without color key) and for copies from system memory. Register encoding details: `docs/06`.
 
