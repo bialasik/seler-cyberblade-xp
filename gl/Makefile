@@ -57,6 +57,10 @@ $(MESA)/.tridgl-%: mesa-patches/%.patch
 	patch -s -N -p1 -d $(MESA) < $<
 	touch $@
 
+# Łatki po kolei także przy make -j: część zmienia te same pliki i równoległe nakładanie gubi zmiany.
+PREV :=
+$(foreach p,$(PATCHES:mesa-patches/%.patch=$(MESA)/.tridgl-%),$(if $(PREV),$(eval $p: | $(PREV)))$(eval PREV := $p))
+
 $(PATCHED): $(patsubst mesa-patches/%.patch,$(MESA)/.tridgl-%,$(PATCHES))
 	@test -d $(M) || { echo "brak $(MESA): uruchom scripts/fetch-mesa.sh"; exit 1; }
 	touch $@
