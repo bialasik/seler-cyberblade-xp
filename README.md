@@ -29,6 +29,8 @@ The full-screen OpenGL tests used triple buffering (`flipbufs=3`) and `lazyfinis
 | --- | --- | ---: |
 | [Quake III Arena Demo](docs/09-opengl-performance-16bpp.md) | `demo001`, 640×480, 16 bpp, full screen | **61.6 fps** |
 | [Quake III Arena Demo](docs/09-opengl-performance-16bpp.md) | `demo001`, 1024×768, 16 bpp, full screen | **29.7 fps** |
+| [Quake III Arena Demo](docs/42-opengl-32bpp.md) | `demo001`, 640×480, 32 bpp, 24-bit Z with stencil, full screen | **45.7 fps** |
+| [Quake III Arena Demo](docs/42-opengl-32bpp.md) | `demo001`, 1024×768, 32 bpp, 24-bit Z with stencil, full screen | **15.5 fps** |
 | [Serious Sam: The First Encounter Demo](docs/09-opengl-performance-16bpp.md) | 80-second intro and demo, 640×480, full screen | **50.3 fps** |
 | [Tibia 7.6](docs/11-tibia.md) (DirectDraw with a windowed Direct3D context) | in game on a local YurOTS server, maximised window, 1024×768 16 bpp desktop, **3D engine stretch** on (`scale3d=1`) | **47.9 FPS** |
 | [Tibia 7.6](docs/11-tibia.md) | same place, default settings (`scale3d=0`) | **30.8 FPS** |
@@ -41,6 +43,12 @@ A single Blt call took **1.1–1.2 µs**, down from **8–9 µs**.
 
 ## Recent changes
 
+- **v0.1.10**: The chip now draws OpenGL in 32 bpp too, in a window and in full screen, with a
+  24-bit Z buffer and stencil or a 16-bit Z buffer. Until now the CPU drew every 32 bpp window.
+  32 bpp stays slower than 16 bpp because the memory bus has to carry twice as many bytes. Two
+  new options trade Z precision for speed: `z16=1` and `zslice=8`
+  ([docs/42](docs/42-opengl-32bpp.md)). Stippled and smoothed lines with a 16-bit Z buffer no
+  longer read and write DOS memory.
 - **v0.1.9**: OpenGL draws large triangles with a rotated texture in vertical strips
   (`texstrip=1`, on by default). The chip's texture cache is small, so a texture that runs
   across the screen rows was fetched again on every row. GLExcess at 1024×768: scene 11
@@ -138,19 +146,21 @@ These settings use the `[gl]` section of `C:\TRIDTEST\TRIDGL.INI`.
 | Skip zero alpha | On (`alphazero=1`) | Skips fully transparent pixels when blending would leave the image unchanged. |
 | Early clear | On (`earlyclear=1`) | Sends buffer clears to the GPU immediately so it can start while the CPU prepares drawing commands. |
 | Staged texture updates | On (`texstage=1`) | Queues a copy when updating a texture the GPU is still using, reducing CPU waits. |
-| AGP texture overflow | On (`agptex=1`) | Stores additional textures in AGP memory when video memory fills up, keeping existing textures resident. |
+| AGP texture overflow | On (`agptex=1`) | Stores additional textures in AGP memory when video memory fills up, keeping existing textures resident. In 32 bpp textures go to AGP memory first, which leaves more video memory bandwidth for drawing. |
 | Fast glFinish | On (`lazyfinish=1`) | Lets the CPU continue before the GPU finishes. Turn this off for games that require standard OpenGL `glFinish` synchronization. |
 | Full-screen page flip | On (`flip=1`) | Displays a completed frame by switching buffers, saving a full-screen copy. |
 | Triple buffering | On (`flipbufs=3`) | With page flipping, allows the next frame to start while a display switch is pending. Uses extra video memory. Off selects two buffers (`flipbufs=2`). |
 | GL_SGIS_multitexture | Off (`sgis=0`) | Advertises the older SGIS multitexture extension for games such as Quake II 3.14. Enabling it can reduce performance. |
 | Log to TRIDGL.LOG | On (`log=1`) | Writes OpenGL diagnostics to `C:\TRIDTEST\TRIDGL.LOG`. |
 
-One more `[gl]` parameter has no checkbox. [docs/29](docs/29-driver-settings.md) lists all of
+Three more `[gl]` parameters have no checkbox. [docs/29](docs/29-driver-settings.md) lists all of
 them, including diagnostic ones.
 
 | Parameter | Default | What it does |
 |---|---|---|
 | `texstrip` | 1 | Draws large triangles with a rotated texture in vertical strips that fit the texture cache. `1` covers triangles with one texture and leaves the Z buffer unchanged; up to about 1% of pixels change, almost all by one colour level. `2` also covers two textures: Quake 3 at 1024×768 with `r_picmip 0` goes from 27.8 to 28.8 fps, but single pixels can get a slightly wrong depth. `0` turns it off. |
+| `z16` | 0 | `1` offers only 16-bit Z buffers in 32 bpp. This is the fastest 32 bpp mode: Quake 3 at 1024×768 goes from 15.5 to 21.3 fps. There is no stencil buffer, and Z precision drops to that of 16 bpp modes. |
+| `zslice` | 0 | `2`, `4`, `8` or `16`: clears a 24-bit Z buffer for real only once in that many frames. With `8`, Quake 3 at 1024×768 in 32 bpp goes from 15.5 to 16.5 fps. It costs 1–4 of the 24 Z bits. |
 
 ### DirectDraw and Direct3D
 

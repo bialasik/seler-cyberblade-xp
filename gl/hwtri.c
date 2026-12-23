@@ -26,7 +26,10 @@
  *
  * Kulling i przesunięcie Z (glPolygonOffset) liczy CPU przy kopiowaniu trójkąta, cieniowanie
  * płaskie to kolor ostatniego wierzchołka wpisany we wszystkie trzy (komenda zawsze Gouraud).
- * Clear koloru i Z16 to wypełnienia silnikiem 2D w liście.
+ * Clear koloru i Z to wypełnienia silnikiem 2D w liście.
+ *
+ * Cel koloru: RGB565, XRGB8888 albo ARGB8888 (docs/42). Przy celu z alfą mieszanie, maska
+ * i Clear obejmują też alfę celu.
  *
  * Kod własny.
  */
@@ -55,6 +58,11 @@
 #include "zbound.h"
 #include "zband.h"
 #include "alphaband.h"
+#include "sqband.h"
+
+/* Gałąź rzadka w pętli trójkątów. Bez tych podpowiedzi GCC po kilkunastu warunkach z return uznaje
+ * resztę hw_tri za zimną i optymalizuje ją pod rozmiar (kopie jako "rep movsl"). */
+#define RARE(x)     __builtin_expect(!!(x), 0)
 
 #define REG(r)      (0x7F88000Fu | (((DWORD)(r) - 0x2000u) / 4u) << 4)
 #define FMT_BASE    0xFFC30000u             /* słowo formatu: 0xFF80_0000 + stałe bity 22, 17, 16 */
@@ -135,7 +143,7 @@ static const WORD st_reg[NSTATE] = {
 /* Powody rysowania przez swrast */
 #define F_OFF       0x00001u                /* [gl] tri=0 */
 #define F_HW        0x00002u                /* brak list albo układu */
-#define F_BUF       0x00004u                /* bufory nie w pamięci karty, nie 565, FBO */
+#define F_BUF       0x00004u                /* bufory nie w pamięci karty, inny format, FBO */
 #define F_MODE      0x00008u                /* selekcja, sprzężenie zwrotne */
 #define F_TEX       0x00010u
 #define F_FOG       0x00020u
@@ -183,6 +191,16 @@ struct hwtri {
     GLfloat mrd;                    /* najmniejsza różnica Z w jednostkach [0, 1] */
     struct gl_renderbuffer *crb, *zrb;
     DWORD zfmt;
+    int cpp;                        /* bajtów na piksel celu: 2 albo 4 */
+    int dalpha;                     /* cel ma kanał alfa (ARGB8888) */
+    DWORD x84;                      /* stałe bity 0x2C84 dla formatu celu */
+    int swrites;                    /* stan rysowania może zmieniać szablon */
+    struct tgl_zmap zmap;           /* plaster Z, dla którego policzono vp i trzy wartości niżej */
+    GLfloat zbase, zinv, ztop;      /* Z w buforze = zbase + Z okna * zinv, ztop odpowiada 1 */
+    GLfloat bgtop, bgslack;         /* bgdefer: ztop i stały zapas w jednostkach 1/65535 */
+    GLfloat bgcut;                  /* bgdefer: trójkąt z całym Z poniżej na pewno nie sięga 1 */
+    int z24;                        /* trójkąty stanu idą przez z24_tri (zedge albo ownput) */
+    int zedge;                      /* zslice: test Z, który odróżnia 1 od "dalej niż plaster" */
     const struct corners *corners;
     const struct alpha_bounds *alpha, *light;
     int alpha_mip;
@@ -195,6 +213,8 @@ struct hwtri {
     DWORD *sv_p, sv_serial;
     GLuint sv_limit;                /* indeksy >= VB->Count to wierzchołki z obcinania */
     int sqclip;                     /* stan pozwala obciąć trójkąt do kwadratu tekstury */
+    int sqband;                     /* sqclip: pasy nożyczek zamiast nowych wierzchołków (Z 24 bit) */
+    int ownput;                     /* duże trójkąty stanu zapamiętać w own (Z 24 bit) */
     int guard;                      /* W4.1: viewport obejmuje nożyczki, pas ochronny dozwolony */
     DWORD guarded, guard_far;       /* trójkąty w pasie ochronnym / poza nim (obcina Mesa) */
     DWORD sq_clipped, sq_dropped, sq_extra;
@@ -207,7 +227,8 @@ struct hwtri {
     int front, front_first;         /* sortowanie grup w obrębie listy */
     int scis_empty;                 /* nożyczki puste: nic nie rysować */
     int asc_on;                     /* alphaclip=2: w regs nożyczki zawężone dla jednego trójkąta */
-    DWORD asc_80, asc_84;           /* nożyczki stanu (do przywrócenia) */
+    GLfloat asc_shift;              /* z zawężoną górą: test LEQUAL i Z bliższe o tyle (top_shift) */
+    DWORD asc_80, asc_84, asc_28;   /* nożyczki i test Z stanu (do przywrócenia) */
     DWORD asc_tris, asc_dropped;
     DWORD ab_test, ab_hit, ab_parts;
     double ab_cut;
@@ -276,25 +297,30 @@ static void eval_buffers(struct hwtri *h)
     GLcontext *ctx = h->ctx;
     struct gl_framebuffer *fb = ctx->DrawBuffer;
     struct gl_renderbuffer *c, *z;
-    DWORD coff, cpitch, zoff = 0, zpitch = 0;
+    DWORD coff, cpitch, cfmt, zoff = 0, zpitch = 0;
 
     h->crb = h->zrb = NULL;
     if (!fb || fb->Name != 0 || fb->_NumColorDrawBuffers != 1)
         return;
     c = fb->_ColorDrawBuffers[0];
     z = fb->Attachment[BUFFER_DEPTH].Renderbuffer;
-    if (!c || c->Format != MESA_FORMAT_RGB565 || !tgl_vrb_hw(c, &coff, &cpitch)
-        || c->Width != fb->Width || c->Height != fb->Height)
+    if (!c || !tgl_vrb_hw(c, &coff, &cpitch) || c->Width != fb->Width || c->Height != fb->Height)
+        return;
+    if (c->Format != MESA_FORMAT_RGB565 && c->Format != MESA_FORMAT_ARGB8888)
+        return;
+    h->cpp = c->Format == MESA_FORMAT_RGB565 ? 2 : 4;
+    h->dalpha = c->_BaseFormat == GL_RGBA;
+    cfmt = h->cpp == 2 ? 0x0C110000u : h->dalpha ? 0x0C330000u : 0x0C320000u;
+    /* Bit 29 rejestru 0x2C84 oryginał zapala tylko przy celu 16 bpp (docs/42). */
+    h->x84 = h->cpp == 2 ? 0x20000000u : 0;
+    if (cpitch > 0x1FFF)                    /* pole pitch w 0x2C54 ma 13 bitów */
         return;
     if (z) {
         if (!tgl_vrb_hw(z, &zoff, &zpitch) || z->Width != fb->Width || z->Height != fb->Height)
             return;
-        if (z->Format == MESA_FORMAT_Z16)
-            h->zfmt = 0;
-        else if (z->Format == MESA_FORMAT_Z24_S8)
-            h->zfmt = 3;
-        else
+        if (z->Format != MESA_FORMAT_Z16 && z->Format != MESA_FORMAT_Z24_S8)
             return;
+        h->zfmt = z->Format == MESA_FORMAT_Z16 ? 0 : 3;
     }
     if (fb->Width > 2047 || fb->Height > 2047)    /* pola prostokąta obcinania mają 11 bitów */
         return;
@@ -304,9 +330,9 @@ static void eval_buffers(struct hwtri *h)
     h->H = fb->Height;
     h->mrd = fb->_DepthMaxF > 0 ? 1.0f / fb->_DepthMaxF : 0;
     h->regs[S2C50] = coff;
-    h->regs[S2C54] = (cpitch & 0xFFFF) | 0x0C110000u;
+    h->regs[S2C54] = cpitch | cfmt;
     h->regs[S2C80] = 0x8000u | (h->H & 0x7FFF);
-    h->regs[S2C84] = 0x20000000u | (h->W & 0xFFFF);
+    h->regs[S2C84] = h->x84 | (h->W & 0xFFFF);
     if (z) {
         h->regs[S2C24] = zoff;
         h->regs[S2C28] = (zpitch & 0x1FFF) | 0x2000u | h->zfmt << 16;
@@ -324,7 +350,7 @@ static void eval_buffers(struct hwtri *h)
             h->scis_empty = 1;
         } else {
             h->regs[S2C80] = 0x8000u | (DWORD)(h->H - y0) | (DWORD)(h->H - y1) << 16;
-            h->regs[S2C84] = 0x20000000u | (DWORD)x1 | (DWORD)x0 << 16;
+            h->regs[S2C84] = h->x84 | (DWORD)x1 | (DWORD)x0 << 16;
         }
     }
 }
@@ -367,8 +393,13 @@ static GLuint eval_reasons(struct hwtri *h)
     return r;
 }
 
-/* Współczynnik mieszania dla celu 565 (alfa celu = 1); -1: brak odpowiednika. */
-static int blend_factor(GLenum f, int src)
+/* Współczynnik mieszania; -1: brak odpowiednika. Bity 10-14 to współczynnik koloru, 5-8 alfy
+ * (układ liczy je osobno, docs/42), więc glBlendFuncSeparate to złożenie dwóch kodów. Cel bez
+ * alfy ma alfę 1: DST_ALPHA to jeden, a ONE_MINUS_DST_ALPHA zero (bez odczytu celu). Wszystkie
+ * pary sprawdzone liczbowo w GLBENCH B. */
+#define BF_RGB 0x7C00u
+#define BF_A   0x01E0u
+static int blend_factor(GLenum f, int src, int dalpha)
 {
     switch (f) {
     case GL_ZERO:                   return 0x0000;
@@ -379,9 +410,9 @@ static int blend_factor(GLenum f, int src)
     case GL_ONE_MINUS_SRC_ALPHA:    return 0x4920;
     case GL_DST_COLOR:              return 0x1040;
     case GL_ONE_MINUS_DST_COLOR:    return 0x5140;
-    case GL_DST_ALPHA:              return 0x4100;
-    case GL_ONE_MINUS_DST_ALPHA:    return 0x0000;
-    case GL_SRC_ALPHA_SATURATE:     return src ? 0x0100 : -1;
+    case GL_DST_ALPHA:              return dalpha ? 0x0C40 : 0x4100;
+    case GL_ONE_MINUS_DST_ALPHA:    return dalpha ? 0x4D40 : 0x0000;
+    case GL_SRC_ALPHA_SATURATE:     return src ? (dalpha ? 0x1500 : 0x0100) : -1;
     default:                        return -1;
     }
 }
@@ -393,8 +424,12 @@ static GLuint eval_blend(struct hwtri *h)
     if (!(ctx->Color.BlendEnabled & 1))
         return 0;
     if (ctx->Color.BlendEquationRGB != GL_FUNC_ADD
-        || blend_factor(ctx->Color.BlendSrcRGB, 1) < 0
-        || blend_factor(ctx->Color.BlendDstRGB, 0) < 0) {
+        || blend_factor(ctx->Color.BlendSrcRGB, 1, h->dalpha) < 0
+        || blend_factor(ctx->Color.BlendDstRGB, 0, h->dalpha) < 0
+        || (h->dalpha && ctx->Color.ColorMask[0][3]
+            && (ctx->Color.BlendEquationA != GL_FUNC_ADD
+                || blend_factor(ctx->Color.BlendSrcA, 1, 1) < 0
+                || blend_factor(ctx->Color.BlendDstA, 0, 1) < 0))) {
         WHY(h, W_BLEND, 0, ctx->Color.BlendEquationRGB, ctx->Color.BlendSrcRGB,
             ctx->Color.BlendDstRGB);
         return F_BLEND;
@@ -906,11 +941,23 @@ static DWORD stencil_op(GLenum op)
 }
 
 /* Maska zapisu koloru (0x2C94): bity jak w ARGB 8888 niezależnie od formatu celu (zmierzone
- * na celu 565 w GLBENCH x: maska 0xF800 zapisała zielony, nie czerwony). Alfy cel 565 nie ma. */
-static DWORD color_mask(const GLubyte *m)
+ * na celu 565 w GLBENCH x: maska 0xF800 zapisała zielony, nie czerwony). Alfa celu, który jej
+ * nie ma, zawsze zapisywana: pełna maska to zapis całego piksela bez odczytu. */
+static DWORD color_mask(const struct hwtri *h, const GLubyte *m, DWORD *en, DWORD *c3c)
 {
-    return 0xFF000000u | (m[0] ? 0x00FF0000u : 0) | (m[1] ? 0x0000FF00u : 0)
-           | (m[2] ? 0x000000FFu : 0);
+    DWORD rgb = (m[0] ? 0x00FF0000u : 0) | (m[1] ? 0x0000FF00u : 0) | (m[2] ? 0x000000FFu : 0);
+
+    if (!h->dalpha || (m[3] && rgb) || (!m[3] && !rgb))
+        return rgb | (m[3] || !h->dalpha ? 0xFF000000u : 0);
+    /* Samo RGB albo sama alfa: maska 0x2C94 tego nie robi (0x00FFFFFF zeruje alfę, 0xFF000000 nic
+     * nie zapisuje), zachowuje je mieszanie z osobną parą zero, jeden. */
+    *en |= EN_BLEND;
+    if (rgb) {
+        *c3c = (*c3c & (BF_RGB << 16 | BF_RGB)) | (0x4100u & BF_A);
+        return rgb | 0xFF000000u;
+    }
+    *c3c = (*c3c & (BF_A << 16 | BF_A)) | (0x4100u & BF_RGB);
+    return 0xFFFFFFFFu;
 }
 
 #ifdef TGL_WORLD_PROBE
@@ -924,7 +971,7 @@ static void eval_regs(struct hwtri *h)
     int ztest = ctx->Depth.Test && h->zrb;
     int stencil = ctx->Stencil._Enabled;
 
-    if (tgl_cfg.dither && ctx->Color.DitherFlag)
+    if (tgl_cfg.dither && ctx->Color.DitherFlag && h->cpp == 2)
         en |= EN_DITHER;
     if (ztest) {
         en |= EN_ZTEST;
@@ -953,7 +1000,10 @@ static void eval_regs(struct hwtri *h)
         if (tgl_cfg.alphazero && !(en & (EN_ZWRITE | EN_ATEST | EN_DITHER)) && !stencil
             && ctx->Color.BlendSrcRGB == GL_SRC_ALPHA
             && (ctx->Color.BlendDstRGB == GL_ONE_MINUS_SRC_ALPHA
-                || ctx->Color.BlendDstRGB == GL_ONE)) {
+                || ctx->Color.BlendDstRGB == GL_ONE)
+            && (!h->dalpha || !ctx->Color.ColorMask[0][3]
+                || ctx->Color.BlendDstA == GL_ONE_MINUS_SRC_ALPHA
+                || ctx->Color.BlendDstA == GL_ONE)) {
             en |= EN_ATEST;
             /* alphacut (opcja zmieniająca obraz, domyślnie 0): pomija też fragmenty
              * z alfa <= alphacut/255, czyli zmieniające cel najwyżej o tyle poziomów. */
@@ -966,9 +1016,16 @@ static void eval_regs(struct hwtri *h)
                       && (h->units == 0 || h->aop0 == A_MOD || h->aop0 == A_SEL2);
         }
         en |= EN_BLEND;
-        h->regs[S2C3C] = (DWORD)blend_factor(ctx->Color.BlendSrcRGB, 1) << 16
-                       | (DWORD)blend_factor(ctx->Color.BlendDstRGB, 0);
+        h->regs[S2C3C] = (DWORD)blend_factor(ctx->Color.BlendSrcRGB, 1, h->dalpha) << 16
+                       | (DWORD)blend_factor(ctx->Color.BlendDstRGB, 0, h->dalpha);
+        if (h->dalpha && ctx->Color.ColorMask[0][3])
+            h->regs[S2C3C] = (h->regs[S2C3C] & (BF_RGB << 16 | BF_RGB))
+                           | ((DWORD)blend_factor(ctx->Color.BlendSrcA, 1, 1) & BF_A) << 16
+                           | ((DWORD)blend_factor(ctx->Color.BlendDstA, 0, 1) & BF_A);
     }
+    h->regs[S2C94] = 0xFFFFFFFFu;
+    if (*(const DWORD *)ctx->Color.ColorMask[0] != 0xFFFFFFFFu)     /* 4 bajty 0 albo 0xFF */
+        h->regs[S2C94] = color_mask(h, ctx->Color.ColorMask[0], &en, &h->regs[S2C3C]);
     if (h->units >= 1)
         en |= EN_TEX0;
     if (h->units == 2)
@@ -1008,10 +1065,38 @@ static void eval_regs(struct hwtri *h)
     h->regs[S2C2C] = 0x70000000u;
     h->regs[S2C30] = 0;
     h->regs[S2C38] = 0;
-    h->regs[S2C94] = color_mask(ctx->Color.ColorMask[0]);
     h->unfilled = ctx->Polygon.FrontMode != GL_FILL || ctx->Polygon.BackMode != GL_FILL;
     h->hwlines = !ctx->Line.SmoothFlag && !ctx->Line.StippleFlag;
     h->hwpoints = !ctx->Point.PointSprite;
+}
+
+/*
+ * Plastry Z (zslice, docs/42). Pełny Clear Z24S8 kosztuje układ tyle co cała warstwa koloru, więc
+ * zamiast czyścić bufor przesuwamy zakres Z okna do coraz bliższego plastra bufora i czyścimy
+ * raz na zslice klatek. Wszystko, co zostało z poprzednich klatek, leży wtedy dalej niż bieżący
+ * plaster i zachowuje się jak Z = 1. Wartości niżej to sumy potęg dwójki, więc Z okna 1 daje
+ * dokładnie ztop. 1: odwzorowanie się zmieniło i vp trzeba policzyć na nowo.
+ */
+static struct {
+    int stop;                       /* program nie nadaje się do plastrów (zmap_settle) */
+    DWORD skips, settles;           /* pominięte czyszczenia, dorównania do dokładnej 1 */
+} zm;
+
+static int zmap_sync(struct hwtri *h)
+{
+    static const struct tgl_zmap whole;
+    const struct tgl_zmap *m = h->zrb && h->zfmt == 3 ? tgl_vrb_zmap(h->zrb) : &whole;
+
+    if (h->zinv != 0 && m->k == h->zmap.k && m->n == h->zmap.n)
+        return 0;
+    h->zmap = *m;
+    h->ztop = 1.0f - (GLfloat)m->n / (GLfloat)(1 << m->k);
+    h->zinv = m->k ? (GLfloat)(TGL_ZGAP - 1) / (GLfloat)(TGL_ZGAP << m->k) : 1.0f;
+    h->zbase = h->ztop - h->zinv;
+    h->bgtop = h->ztop * 65535.0f;
+    h->bgslack = (GLfloat)(ZB_MARGIN + 1) / (GLfloat)(1 << m->k);
+    h->bgcut = (h->bgtop - h->bgslack - (GLfloat)((int)(ZB_GWRITE / 256) + 1)) / 65535.0f;
+    return 1;
 }
 
 /* x' = x - 0,5 i y' = H - y - 0,5: środki pikseli D3D w liczbach całkowitych, wiersz 0 u góry. */
@@ -1028,6 +1113,11 @@ static void eval_viewport(struct hwtri *h)
     h->vp[MAT_TY] = (GLfloat)h->H - (v->Y + hh) - 0.5f;
     h->vp[MAT_SZ] = (v->Far - v->Near) * 0.5f;
     h->vp[MAT_TZ] = (v->Far + v->Near) * 0.5f;
+    if (tgl_cfg.zslice) {
+        zmap_sync(h);
+        h->vp[MAT_SZ] *= h->zinv;
+        h->vp[MAT_TZ] = h->zbase + h->vp[MAT_TZ] * h->zinv;
+    }
     h->vp[15] = 1.0f;
 }
 
@@ -1169,7 +1259,7 @@ static DWORD *front_reserve(struct hwtri *h, const GLfloat *a, const GLfloat *b,
 
 static inline void tri_commit(struct hwtri *h, DWORD *end)
 {
-    if (h->front) {
+    if (RARE(h->front)) {
         fq.boxes[fq.count-1].end = fq.used = (unsigned)(end - fq.words);
         tgl_list.p = fq.dst + fq.used;
     } else {
@@ -1184,9 +1274,9 @@ static inline DWORD *reserve(struct hwtri *h, DWORD words)
     int dirty = tgl_list.fresh || tgl_list.owner != h || h->dirty;
     DWORD needed = words + (dirty ? 2 * (NSTATE + h->ntb) + 1 : 0);
 
-    if (needed > (DWORD)(tgl_list.end - tgl_list.p))
+    if (RARE(needed > (DWORD)(tgl_list.end - tgl_list.p)))
         tgl_list_room(needed);
-    if (tgl_list.fresh || tgl_list.owner != h || h->dirty)
+    if (RARE(tgl_list.fresh || tgl_list.owner != h || h->dirty))
         tgl_list.p = emit_state(h, tgl_list.p);
     return tgl_list.p;
 }
@@ -1215,8 +1305,8 @@ static inline void zs_restore(struct hwtri *h)
 }
 
 /* Zapis Z (śledzenie granic) albo dowód dla trójkąta bez zapisu. */
-static void zs_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const GLfloat *v2,
-                   GLfloat cc)
+static void __attribute__((noinline)) zs_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1,
+                                             const GLfloat *v2, GLfloat cc)
 {
     GLcontext *ctx = h->ctx;
     struct zb_rect r = zs_rect(h);
@@ -1360,22 +1450,142 @@ void hwtri_zskip_log(void)
     memset(&zs_all, 0, sizeof zs_all);
 }
 
+/* ------------------------------------------------- góra nożyczek przy Z 24 bit (docs/42) */
+
+/*
+ * Zawężona góra nożyczek zmienia Z trójkąta, pozostałe krawędzie wcale (GLBENCH E i G). Układ zaczyna
+ * wtedy od innego wiersza i inaczej zaokrągla: najwyżej 3 kroki 2^-24 i |dz/dx| razy ok. 1/2^20 na
+ * każdy pominięty wiersz. W Z16 to ginie, a przy Z 24 bit test na powierzchni, która już jest
+ * w buforze, gubiłby całe wiersze. Trójkąt z zawężoną górą idzie więc z testem LEQUAL i Z bliższym
+ * o TOP_BIAS + |dz/dx| * TOP_SLOPE (zapas do 1984 wierszy). Test EQUAL programu wolno tak zastąpić
+ * tylko wtedy, gdy ten sam trójkąt zapisał już Z z testem LESS albo LEQUAL: w buforze nie ma wtedy
+ * nic dalszego od niego. Pamięta to own: skróty wierzchołków dużych trójkątów, ważne do chwili,
+ * w której Z mogło się oddalić (own.gen).
+ */
+#define TOP_BIAS  (1.0f / (1 << 22))
+#define TOP_SLOPE (1.0f / 512)
+#define OWN_N     1024                      /* potęga dwójki */
+#define OWN_MINCC 4096.0f                   /* mniejszych trójkątów nie opłaca się zawężać */
+static struct {
+    DWORD key[OWN_N][2];
+    DWORD gen, hits, misses;
+} own;
+
+static inline int top_fixed(const struct hwtri *h)
+{
+    return h->zfmt == 3 && (h->regs[S2C04] & EN_ZTEST);
+}
+
+/* Funkcja testu Z, którą dostaje układ: GL_NEVER … GL_ALWAYS. */
+static inline GLenum top_func(const struct hwtri *h)
+{
+    return GL_NEVER + (h->regs[S2C28] >> 29);
+}
+
+static inline DWORD top_lequal(DWORD r28)
+{
+    return (r28 & 0x1FFFFFFFu) | (DWORD)(GL_LEQUAL - GL_NEVER) << 29;
+}
+
+/* Suma po wierzchołkach: ich kolejność nie zmienia Z (GLBENCH E). */
+static DWORD *own_key(const struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const GLfloat *v2,
+                      DWORD k[2])
+{
+    const GLfloat *v[3] = { v0, v1, v2 };
+    DWORD a = (own.gen ^ tgl_surf_lost_gen << 16) * 0x9E3779B1u;
+    DWORD b = (h->regs[S2C80] * 0x85EBCA77u ^ h->regs[S2C84]) * 0xC2B2AE3Du ^ h->regs[S2C24];
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        const DWORD *d = (const DWORD *)v[i];
+        DWORD x = d[0] * 0x9E3779B1u, y = d[1] * 0x85EBCA77u, z = d[2] * 0xC2B2AE3Du;
+        DWORD m = x ^ (y << 13 | y >> 19) ^ (z << 7 | z >> 25);
+        m = (m ^ m >> 15) * 0x27D4EB2Fu;
+        a += m ^ m >> 13;
+        b += (m ^ x) * 0x165667B1u;
+    }
+    k[0] = a;
+    k[1] = b;
+    return own.key[a & (OWN_N - 1)];
+}
+
+static void own_put(const struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const GLfloat *v2)
+{
+    DWORD k[2], *e = own_key(h, v0, v1, v2, k);
+    e[0] = k[0];
+    e[1] = k[1];
+}
+
+/* O ile przybliżyć Z trójkąta, żeby przy Z 24 bit wolno było zawęzić górę nożyczek; 0 = nie wolno.
+ * Przesunięte wartości nie mogą trafić do bufora, stąd warunek na zapis Z. cc: dwa pola trójkąta. */
+static GLfloat top_shift(const struct hwtri *h, const GLfloat *v0, const GLfloat *v1,
+                         const GLfloat *v2, GLfloat cc)
+{
+    GLenum func = top_func(h);
+    GLfloat dx, z;
+
+    if ((h->regs[S2C04] & EN_ZWRITE) || (func != GL_LEQUAL && func != GL_EQUAL) || !(FABSF(cc) >= 1))
+        return 0;
+    if (func == GL_EQUAL) {
+        DWORD k[2], *e = own_key(h, v0, v1, v2, k);
+        if (e[0] != k[0] || e[1] != k[1]) {
+            own.misses++;
+            return 0;
+        }
+        own.hits++;
+    }
+    dx = ((v0[2] - v2[2]) * (v1[1] - v2[1]) - (v1[2] - v2[2]) * (v0[1] - v2[1])) / cc;
+    z = TOP_BIAS + FABSF(dx) * TOP_SLOPE;
+    return MIN2(MIN2(v0[2], v1[2]), v2[2]) >= z ? z : 0;
+}
+
+/* Zmiana stanu z testem Z 24 bit: czy jego trójkąty zapamiętywać i czy mogą oddalić Z. */
+static void own_state(struct hwtri *h)
+{
+    GLenum func = top_func(h);
+
+    if (!(h->regs[S2C04] & EN_ZWRITE))
+        return;
+    if (func == GL_LESS || func == GL_LEQUAL)
+        h->ownput = !(h->regs[S2C04] & EN_ATEST) && !(h->regs[S2C00] & C00_STENCIL)
+                    && !h->ctx->Polygon.OffsetFill && !h->unfilled;
+    else if (func != GL_EQUAL && func != GL_NEVER)
+        own.gen++;
+}
+
+static void top_copy(const GLfloat *v[3], GLfloat copy[3][10], int vw, GLfloat shift)
+{
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        memcpy(copy[i], v[i], vw * sizeof(GLfloat));
+        copy[i][2] -= shift;
+        v[i] = copy[i];
+    }
+}
+
 /* ------------------------------------------------------------- alphaclip=2 */
 
 /* Nożyczki stanu z powrotem przed każdym prymitywem i Clear (W2.1). */
 static inline void asc_restore(struct hwtri *h)
 {
-    if (h->asc_on) {
+    if (RARE(h->asc_on)) {
         h->asc_on = 0;
         h->regs[S2C80] = h->asc_80;
         h->regs[S2C84] = h->asc_84;
+        h->regs[S2C28] = h->asc_28;
+        h->asc_shift = 0;
         h->dirty = 1;
     }
 }
 
-static inline int asc_floor(float x)
+/* Pole części wspólnej prostokąta l, t, r, b i prostokąta opisanego na trójkącie. */
+static double tri_box(const GLfloat *v0, const GLfloat *v1, const GLfloat *v2, struct zb_rect s)
 {
-    return x >= 0 ? (int)x : -(int)(-x) - ((float)(int)x != x);
+    GLfloat lx = MIN2(MIN2(v0[0], v1[0]), v2[0]), hx = MAX2(MAX2(v0[0], v1[0]), v2[0]);
+    GLfloat ly = MIN2(MIN2(v0[1], v1[1]), v2[1]), hy = MAX2(MAX2(v0[1], v1[1]), v2[1]);
+    return (double)MAX2(MIN2(hx, (GLfloat)s.r) - MAX2(lx, (GLfloat)s.l), 0)
+         * (double)MAX2(MIN2(hy, (GLfloat)s.b) - MAX2(ly, (GLfloat)s.t), 0);
 }
 
 /* W2.1 (docs/27): obrys części trójkąta z niezerową alfą (otoczka jak alphaclip) jako
@@ -1392,8 +1602,9 @@ static int asc_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const 
     int o0, o1, o2, n = 3, cur = 0, i, k;
     struct zb_rect s = zs_rect(h);
     GLfloat lx, hx, ly, hy;
-    int l, r, t, b;
-    double box, cut;
+    int l, r, t, b, top, fixed = top_fixed(h);
+    GLfloat shift = fixed ? top_shift(h, v0, v1, v2, cc) : 0;
+    double cut;
 
     o0 = alpha_out(mask, v0);
     o1 = alpha_out(mask, v1);
@@ -1435,27 +1646,28 @@ static int asc_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const 
     if (!(lx > -4096.0f && hx < 4096.0f && ly > -4096.0f && hy < 4096.0f))
         return 0;
     /* Środki pikseli w liczbach całkowitych; zapas 1 px z każdej strony. */
-    l = MAX2(asc_floor(lx) - 1, s.l);
-    t = MAX2(asc_floor(ly) - 1, s.t);
-    r = MIN2(asc_floor(hx) + 2, s.r);
-    b = MIN2(asc_floor(hy) + 2, s.b);
+    l = MAX2(px_floor(lx) - 1, s.l);
+    t = fixed && !shift ? s.t : MAX2(px_floor(ly) - 1, s.t);
+    r = MIN2(px_floor(hx) + 2, s.r);
+    b = MIN2(px_floor(hy) + 2, s.b);
     if (l >= r || t >= b) {
         h->asc_dropped++;
         return -1;
     }
     /* Zysk: obrys trójkąta w nożyczkach minus nowy prostokąt. */
-    lx = MIN2(MIN2(v0[0], v1[0]), v2[0]); hx = MAX2(MAX2(v0[0], v1[0]), v2[0]);
-    ly = MIN2(MIN2(v0[1], v1[1]), v2[1]); hy = MAX2(MAX2(v0[1], v1[1]), v2[1]);
-    box = (double)(MIN2(hx, (GLfloat)s.r) - MAX2(lx, (GLfloat)s.l))
-        * (double)(MIN2(hy, (GLfloat)s.b) - MAX2(ly, (GLfloat)s.t));
-    cut = box - (double)(r - l) * (double)(b - t);
+    top = fixed && !shift ? MAX2(t, px_floor(MIN2(MIN2(v0[1], v1[1]), v2[1]))) : t;
+    cut = tri_box(v0, v1, v2, s) - (double)(r - l) * (double)(b - top);
     if (cut < 4096.0)
         return 0;
     h->asc_80 = h->regs[S2C80];
     h->asc_84 = h->regs[S2C84];
+    h->asc_28 = h->regs[S2C28];
     h->asc_on = 1;
+    h->asc_shift = shift;
+    if (shift)
+        h->regs[S2C28] = top_lequal(h->regs[S2C28]);
     h->regs[S2C80] = 0x8000u | (DWORD)b | (DWORD)t << 16;
-    h->regs[S2C84] = 0x20000000u | (DWORD)r | (DWORD)l << 16;
+    h->regs[S2C84] = h->x84 | (DWORD)r | (DWORD)l << 16;
     h->dirty = 1;
     h->asc_tris++;
     h->asc_saved += cut;
@@ -1466,7 +1678,7 @@ static int asc_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const 
 
 static void sw_end(struct hwtri *h)
 {
-    if (h->sw_prims) {
+    if (RARE(h->sw_prims)) {
         _swrast_render_finish(h->ctx);
         h->sw_prims = 0;
     }
@@ -1494,7 +1706,7 @@ static void to_sw(struct hwtri *h, const GLfloat *v, SWvertex *d)
     memset(d, 0, sizeof *d);
     d->attrib[FRAG_ATTRIB_WPOS][0] = v[0] + 0.5f;
     d->attrib[FRAG_ATTRIB_WPOS][1] = (GLfloat)h->H - v[1] - 0.5f;
-    d->attrib[FRAG_ATTRIB_WPOS][2] = v[2] * h->ctx->DrawBuffer->_DepthMaxF;
+    d->attrib[FRAG_ATTRIB_WPOS][2] = (v[2] - h->zbase) / h->zinv * h->ctx->DrawBuffer->_DepthMaxF;
     d->attrib[FRAG_ATTRIB_WPOS][3] = v[3];
     d->color[0] = c[2];
     d->color[1] = c[1];
@@ -1551,13 +1763,15 @@ static void sw_point(struct hwtri *h, const GLfloat *v, GLfloat size)
  * krótkich kopii do AGP na Pentium III, więc każda długość ma stały rozmiar kopii. */
 static inline void put_vertex(DWORD *dst, const GLfloat *v, int words)
 {
-    memcpy(dst, v, 5 * sizeof *dst);
+    const DWORD *s = (const DWORD *)v;
+
+    dst[0] = s[0]; dst[1] = s[1]; dst[2] = s[2]; dst[3] = s[3]; dst[4] = s[4];
     switch (words) {
-    case 6:  memcpy(dst + 5, v + 5, 1 * sizeof *dst); break;
-    case 7:  memcpy(dst + 5, v + 5, 2 * sizeof *dst); break;
-    case 8:  memcpy(dst + 5, v + 5, 3 * sizeof *dst); break;
-    case 9:  memcpy(dst + 5, v + 5, 4 * sizeof *dst); break;
-    case 10: memcpy(dst + 5, v + 5, 5 * sizeof *dst); break;
+    case 6:  dst[5] = s[5]; break;
+    case 7:  dst[5] = s[5]; dst[6] = s[6]; break;
+    case 8:  dst[5] = s[5]; dst[6] = s[6]; dst[7] = s[7]; break;
+    case 9:  dst[5] = s[5]; dst[6] = s[6]; dst[7] = s[7]; dst[8] = s[8]; break;
+    case 10: dst[5] = s[5]; dst[6] = s[6]; dst[7] = s[7]; dst[8] = s[8]; dst[9] = s[9]; break;
     }
 }
 
@@ -1565,7 +1779,8 @@ static inline void put_vertex(DWORD *dst, const GLfloat *v, int words)
 /* ------------------------------------------------------------- bgdefer (W3.1, docs/27) */
 
 /*
- * Tło Z=1 (niebo) po pełnym Clear Z16 do 0xFFFF. Zamiast rysować je od razu, zbieramy jego
+ * Tło Z=1 (niebo) po pełnym Clear Z do 1 (0xFFFF w Z16, 0xFFFFFF w Z24; niżej progi w
+ * jednostkach 1/65535 dla obu). Zamiast rysować je od razu, zbieramy jego
  * słowa w RAM (ten sam stan, LEQUAL z zapisem Z, te same pasy wierzchołków) i wysyłamy
  * później: rysuje się wtedy tylko tam, gdzie nic go nie zakryło.
  * Dopóki odroczenie trwa, utrzymujemy dla każdego piksela: Z = 0xFFFF wtedy i tylko
@@ -1722,14 +1937,13 @@ static void bg_hold(struct hwtri *h, GLuint e0, GLuint e1, GLuint e2, const GLfl
 static int bg_tri(struct hwtri *h, GLuint e0, GLuint e1, GLuint e2, const GLfloat *v0,
                   const GLfloat *v1, const GLfloat *v2, GLfloat cc)
 {
-    GLfloat A, B, g16, zmax;
-    int slack;
+    GLfloat A, B, g16, zmax, slack;
 
     if (bgq.owner != h || bgq.crb != h->crb || bgq.zrb != h->zrb) {
         bg_close(BG_TARGET);
         return 0;
     }
-    if (bgq.open && h->bgsky && v0[2] == 1.0f && v1[2] == 1.0f && v2[2] == 1.0f) {
+    if (bgq.open && h->bgsky && v0[2] == h->ztop && v1[2] == h->ztop && v2[2] == h->ztop) {
         bg_hold(h, e0, e1, e2, v0, v1, v2, cc);
         return 1;
     }
@@ -1737,20 +1951,23 @@ static int bg_tri(struct hwtri *h, GLuint e0, GLuint e1, GLuint e2, const GLfloa
         bg_close(BG_STATE);
         return 0;
     }
-    /* Zapas jest najwyżej ZB_MARGIN + ZB_GWRITE/256 + 1 (zb_slack przy G < ZB_GWRITE):
-     * poniżej tego progu wynik jest pewny bez liczenia płaszczyzny (W4.2). */
+    /* Zapas jest najwyżej bgslack + ZB_GWRITE/256 (przy G < ZB_GWRITE): poniżej tego progu
+     * wynik jest pewny bez liczenia płaszczyzny (W4.2). Przy plastrach stały zapas maleje
+     * razem z nimi: w Z24S8 układ nie wychodzi ponad wierzchołki o więcej niż 1/2^24
+     * (GLBENCH d z D). */
     zmax = MAX2(MAX2(v0[2], v1[2]), v2[2]);
-    if (zmax * 65535.0f + (GLfloat)(ZB_MARGIN + (int)(ZB_GWRITE / 256) + 2) < 65535.0f)
+    if (zmax < h->bgcut)
         return 0;
+    zmax *= 65535.0f;
     /* Zapas ponad największe Z wierzchołków. Zwykły trójkąt: błąd interpolacji z GLBENCH q
      * (zb_slack). Zdegenerowany (pole < 0,5 px) i stromy: GLBENCH d, ok. 25 tys. trójkątów
      * z rozstępem Z do 0,41, wynik układu najwyżej 1 jednostkę Z16 ponad wierzchołkami. */
-    if (!zb_plane(v0, v1, v2, &A, &B, &g16) || g16 >= ZB_GWRITE) {
+    slack = h->bgslack;
+    if (!zb_plane(v0, v1, v2, &A, &B, &g16) || g16 >= ZB_GWRITE)
         bgq.steep++;
-        slack = ZB_MARGIN + 1;
-    } else
-        slack = zb_slack(g16);
-    if (!(zmax * 65535.0f + (GLfloat)slack < 65535.0f)) {
+    else
+        slack += (GLfloat)(int)(g16 * (1.0f / 256));
+    if (!(zmax + slack < h->bgtop)) {
         bg_close(BG_ZMAX);
         return 0;
     }
@@ -1761,7 +1978,7 @@ static void bg_eval(struct hwtri *h)
 {
     GLcontext *ctx = h->ctx;
     DWORD en = h->regs[S2C04];
-    int base = tgl_cfg.bgdefer && h->zfmt == 0 && h->zrb && !h->unfilled
+    int base = tgl_cfg.bgdefer && h->zrb && !h->unfilled
                && !(h->regs[S2C00] & C00_STENCIL) && !ctx->Polygon.OffsetFill
                && (en & EN_ZTEST);
     int opaque = base && (en & EN_ZWRITE) && !(en & EN_BLEND)
@@ -1772,7 +1989,7 @@ static void bg_eval(struct hwtri *h)
     h->bgnew = 1;
 }
 
-/* Po Clear: odroczenie od nowa, gdy Z16 całego bufora wypełnione 0xFFFF przez układ. */
+/* Po Clear: odroczenie od nowa, gdy Z całego bufora wypełnione jedynką przez układ. */
 static void bg_open(struct hwtri *h)
 {
     bgq.open = 1;
@@ -1796,6 +2013,8 @@ static void bg_log(void)
 
 /* ------------------------------------------------------------- linie, punkty, tryby wielokątów */
 
+static void zmap_settle(struct hwtri *h);
+
 /* Czworokąt (a, b, c, d): trójkąt (a, b, c) i (a, c, d) z jednym nowym wierzchołkiem. */
 /* Początek czworokąta albo koła (linie, punkty): koniec odroczeń i przy zskip zapis Z
  * w obrysie lx..hx, ly..hy (współrzędne układu) z najmniejszym Z prymitywu. */
@@ -1803,6 +2022,8 @@ static void prim_begin(struct hwtri *h, GLfloat lx, GLfloat ly, GLfloat hx, GLfl
 {
     bg_close(BG_STATE);
     asc_restore(h);
+    if (h->zedge && h->zmap.n && z >= h->ztop)
+        zmap_settle(h);
     if (tgl_cfg.zskip && h->zrb) {
         zs_restore(h);
         if ((h->regs[S2C04] & (EN_ZTEST | EN_ZWRITE)) == (EN_ZTEST | EN_ZWRITE)) {
@@ -2167,8 +2388,9 @@ static int sqclip_ok(struct hwtri *h)
     DWORD en = h->regs[S2C04];
 
     /* Fragment poza kwadratem nie zmienia celu tylko bez mgły, koloru zwierciadlanego
-     * i szablonu (szablon zmienia się także dla fragmentów bez wpływu na kolor). */
-    if (!tgl_cfg.sqclip || h->units != 1 || !obj || !(en & EN_BLEND) || h->spec
+     * i szablonu (szablon zmienia się także dla fragmentów bez wpływu na kolor), a czarny
+     * teksel z alfą 1 zmieniałby alfę celu. */
+    if (!tgl_cfg.sqclip || (h->dalpha && ctx->Color.ColorMask[0][3]) || h->units != 1 || !obj || !(en & EN_BLEND) || h->spec
         || (h->regs[S2C00] & C00_STENCIL)
         || (en & (EN_ZWRITE | EN_DITHER | EN_FOG | EN_SPEC)) || ctx->Light.ShadeModel == GL_FLAT
         || ctx->Polygon.OffsetFill || ctx->Color.BlendDstRGB != GL_ONE)
@@ -2200,6 +2422,61 @@ static int sqclip_ok(struct hwtri *h)
 static inline int sq_out(const GLfloat *v)
 {
     return (v[5] < 0.0f) | (v[5] > 1.0f) << 1 | (v[6] < 0.0f) << 2 | (v[6] > 1.0f) << 3;
+}
+
+/* Światło przy Z 24 bit (docs/42): układ dostaje cały trójkąt w pasach nożyczek wokół obciętego
+ * wielokąta P (sqband.h), bo wierzchołki z obcinania zmieniłyby Z. Zwraca to samo co sq_tri. */
+static int sq_bands(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const GLfloat *v2,
+                    const GLfloat P[][SQ_N], int n, float cc)
+{
+    struct zb_rect box[SB_MAX], s = zs_rect(h);
+    DWORD sx = h->regs[S2C84], sy = h->regs[S2C80], z28 = h->regs[S2C28];
+    const GLfloat *v[3] = { v0, v1, v2 };
+    GLfloat copy[3][10], shift;
+    int i, m, vw = h->vw;
+    double cut;
+
+    if (FABSF(cc) < 4 * SB_COST)            /* całe pole trójkąta tańsze niż zmiana nożyczek */
+        return 0;
+    shift = top_shift(h, v0, v1, v2, cc);
+    m = sb_plan(P, n, h->light != NULL, !shift, s, box);
+    cut = tri_box(v0, v1, v2, s);
+    if (m < 0)
+        return 0;
+    if (!m) {
+        h->sq_dropped++;
+        return -1;
+    }
+    for (i = 0; i < m; i++)
+        cut -= tri_box(v0, v1, v2, box[i]);
+    if (cut < 2 * SB_COST * (m + 1))        /* z prostokąta na trójkąt przypada najwyżej połowa */
+        return 0;
+    if (shift) {
+        top_copy(v, copy, vw, shift);
+        h->regs[S2C28] = top_lequal(z28);
+    }
+    h->sv_p = NULL;
+    h->run.next = NULL;
+    for (i = 0; i < m; i++) {
+        DWORD *p;
+        h->regs[S2C80] = 0x8000u | (DWORD)box[i].b | (DWORD)box[i].t << 16;
+        h->regs[S2C84] = h->x84 | (DWORD)box[i].r | (DWORD)box[i].l << 16;
+        h->dirty = 1;
+        p = reserve(h, 1 + 3 * vw);
+        p[0] = h->cmd;
+        put_vertex(p + 1, v[0], vw);
+        put_vertex(p + 1 + vw, v[1], vw);
+        put_vertex(p + 1 + 2 * vw, v[2], vw);
+        tri_commit(h, p + 1 + 3 * vw);
+    }
+    h->regs[S2C84] = sx;
+    h->regs[S2C80] = sy;
+    h->regs[S2C28] = z28;
+    h->dirty = 1;
+    h->tris++;
+    h->sq_clipped++;
+    h->sq_extra += m - 1;
+    return 1;
 }
 
 /* Obcięcie do kwadratu światła albo do otoczki alfa. Wartości u*r, v*r i r
@@ -2261,6 +2538,8 @@ static int sq_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1, const G
         else h->sq_dropped++;
         return -1;
     }
+    if (h->sqband && !alpha)
+        return sq_bands(h, v0, v1, v2, (const GLfloat (*)[SQ_N])P[cur], n, cc);
     p = reserve(h, 1 + 3 * vw + (n - 3) * (1 + vw));
     for (i = 0; i < n; i++) {
         DWORD *d = p + (i < 3 ? 1 + i * vw : 1 + 3 * vw + (i - 3) * (1 + vw) + 1);
@@ -2305,7 +2584,7 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2);
 static inline DWORD *tri_data(struct hwtri *h, DWORD *p, DWORD cmd,
                               const GLfloat *v, unsigned words)
 {
-    if (tgl_cfg.cmdreuse && !h->front)
+    if (RARE(tgl_cfg.cmdreuse) && !h->front)
         return tri_begin(&h->run, p, tgl_list.serial, cmd, ((const DWORD *)v)[0], words);
     *p++ = cmd;
     return p;
@@ -2366,7 +2645,7 @@ static int ab_emit(struct hwtri *h, const GLfloat *a, const GLfloat *b,
     unsigned cut;
     int i, n, vw = h->vw;
     if (h->alpha->side != 64 || (h->alpha_mip && !alpha_base(a, b, c, cc, 64)) || h->front || tgl_cfg.zskip ||
-        a[3] != b[3] || a[3] != c[3] || h->unfilled)
+        a[3] != b[3] || a[3] != c[3] || h->unfilled || top_fixed(h))
         return 0;
     h->ab_test++;
     n = ab_bands(hwtex_ab_mask(h->tobj[0]), a, b, c, cc, zs_rect(h), boxes, &cut);
@@ -2379,7 +2658,7 @@ static int ab_emit(struct hwtri *h, const GLfloat *a, const GLfloat *b,
     for (i = 0; i < n; i++) {
         DWORD *p;
         h->regs[S2C80] = 0x8000u | (DWORD)boxes[i].t << 16 | boxes[i].b;
-        h->regs[S2C84] = 0x20000000u | (DWORD)boxes[i].l << 16 | boxes[i].r;
+        h->regs[S2C84] = h->x84 | (DWORD)boxes[i].l << 16 | boxes[i].r;
         h->dirty = 1;
         p = reserve(h, 1 + 3*vw);
         p[0] = h->cmd;
@@ -2432,7 +2711,7 @@ static int ts_emit(struct hwtri *h, const GLfloat *a, const GLfloat *b, const GL
     for (x = plan.l; x < plan.r; x = e) {
         DWORD *p;
         e = ts_next(&plan, x);
-        h->regs[S2C84] = 0x20000000u | (DWORD)x << 16 | (DWORD)e;
+        h->regs[S2C84] = h->x84 | (DWORD)x << 16 | (DWORD)e;
         h->dirty = 1;
         p = reserve(h, 1 + 3*vw);
         p[0] = h->cmd;
@@ -2455,6 +2734,88 @@ static int ts_emit(struct hwtri *h, const GLfloat *a, const GLfloat *b, const GL
     return 1;
 }
 
+/* Trójkąt stanu z Z 24 bit: zapis na Z = 1 przy plastrach i skrót do own. Osobna funkcja, żeby
+ * droga Z16 nie płaciła za nic ponad jeden warunek. */
+static void __attribute__((noinline)) z24_tri(struct hwtri *h, const GLfloat *v0, const GLfloat *v1,
+                                              const GLfloat *v2, GLfloat cc)
+{
+    if (h->zedge && h->zmap.n && v0[2] >= h->ztop && v1[2] >= h->ztop && v2[2] >= h->ztop)
+        zmap_settle(h);
+    if (h->ownput && FABSF(cc) >= OWN_MINCC)
+        own_put(h, v0, v1, v2);
+}
+
+/* Trójkąt z górą nożyczek zawężoną przez asc_tri przy Z 24 bit: kopia z Z bliższym o asc_shift.
+ * Stan z h->alpha nie ma cieniowania płaskiego ani przesunięcia Z (update). */
+static void __attribute__((noinline)) asc_emit(struct hwtri *h, const GLfloat *v0, const GLfloat *v1,
+                                               const GLfloat *v2, GLfloat cc)
+{
+    const GLfloat *v[3] = { v0, v1, v2 };
+    GLfloat copy[3][10];
+    int vw = h->vw;
+    DWORD *p;
+
+    top_copy(v, copy, vw, h->asc_shift);
+    h->sv_p = NULL;
+    if (ts_large(cc, h->tstrip) && !h->front && ts_emit(h, v[0], v[1], v[2], cc))
+        return;
+    p = h->front ? front_reserve(h, v[0], v[1], v[2]) : reserve(h, 1 + 3 * vw);
+    p = tri_data(h, p, h->cmd, v[0], 3 * vw);
+    put_vertex(p, v[0], vw);
+    put_vertex(p + vw, v[1], vw);
+    put_vertex(p + 2 * vw, v[2], vw);
+    tri_commit(h, p + 3 * vw);
+    h->tris++;
+}
+
+/* coverage (diagnoza): pokrycie i warstwy z trójkąta. Poza hw_tri_in, żeby jej ramka była mała. */
+static void __attribute__((noinline)) tri_coverage(struct hwtri *h, const GLfloat *v0, const GLfloat *v1,
+                                                   const GLfloat *v2, GLfloat cc)
+{
+    GLcontext *ctx = h->ctx;
+    struct gl_texture_object *obj = h->tobj[0];
+    struct gl_texture_image *img = obj ? obj->Image[0][obj->BaseLevel] : NULL;
+    int blend = ctx->Color.BlendEnabled & 1;
+    int group = blend ? (ctx->Color.BlendDstRGB == GL_ONE ? 2 : 3) : (h->units == 2);
+    if (tgl_cfg.coverage == 3) {
+        DWORD en = h->regs[S2C04], sx = h->regs[S2C84], sy = h->regs[S2C80];
+        int write = !!(en & EN_ZWRITE);
+        int uncertain = write && (ctx->Color.AlphaEnabled || ctx->Polygon.OffsetFill);
+        struct od_alpha alpha = {0};
+        if (group == 3 && (en & EN_ATEST) && !ctx->Color.AlphaEnabled
+            && h->units == 1 && !h->spec && (h->aop0 == A_MOD || h->aop0 == A_SEL1)
+            && v0[3] == v1[3] && v0[3] == v2[3] && img
+            && img->TexFormat == MESA_FORMAT_ARGB4444 && img->_BaseFormat == GL_RGBA
+            && img->Width > 1 && img->Height > 1 && img->RowStride >= img->Width) {
+            alpha.pixels = img->Data;
+            alpha.w = img->Width;
+            alpha.h = img->Height;
+            alpha.stride = img->RowStride;
+        }
+        od_triangle(&od_grid, &od_current, v0, v1, v2, cc,
+                    (sx >> 16) & 0x1fff, sy >> 16, sx & 0xffff, sy & 0x7fff,
+                    (en & EN_ZTEST) ? h->regs[S2C28] >> 29 : 7, write,
+                    group == 1 && write && !uncertain, group == 3, uncertain, &alpha);
+    }
+    if (tgl_cfg.coverage == 4 && h->units && FABSF(cc) >= TS_MINCC && !ctx->Polygon.OffsetFill) {
+        struct ts_plan plan;
+        struct zb_rect s = zs_rect(h);
+        if (!h->ts_ready)
+            ts_prep(h);
+        if (ts_eval(h->ts, h->units, v0, v1, v2, h->tex0, cc, s.l, s.t, s.r, s.b, &plan))
+            coverage_strips(h->units == 2, plan.area, plan.ns, (plan.r - plan.l) / plan.strip);
+    }
+    if (h->corners && !h->spec && FABSF(cc) >= 8192 && blend && !ctx->Color.AlphaEnabled
+        && (h->regs[S2C04] & EN_ATEST) && !ctx->Polygon.OffsetFill)
+        coverage_corners(FABSF(cc) * 0.5f, corners_estimate(h->corners, v0, v1, v2, cc));
+    coverage_tri(group, obj ? obj->Name : 0,
+                 (DWORD)ctx->Color.BlendSrcRGB << 16 | ctx->Color.BlendDstRGB,
+                 img ? img->Width : 0, img ? img->Height : 0, h->regs[S2C04],
+                 FABSF(cc) * 0.5f,
+                 !(((const GLubyte *)&v0[4])[3] | ((const GLubyte *)&v1[4])[3]
+                   | ((const GLubyte *)&v2[4])[3]));
+}
+
 static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
 {
     struct hwtri *h = H_(ctx);
@@ -2470,9 +2831,9 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         h->culled++;
         return;
     }
-    if (h->scis_empty)
+    if (RARE(h->scis_empty))
         return;
-    if (h->unfilled) {
+    if (RARE(h->unfilled)) {
         GLuint e[3];
         e[0] = e0; e[1] = e1; e[2] = e2;
         unfilled(h, e, 3, cc);
@@ -2482,53 +2843,12 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
     if (h->world_class)
         world_scan(h, v0, v1, v2, FABSF(cc) * 0.5f);
 #endif
-    if (tgl_cfg.zskip && h->zrb)
+    if (RARE(tgl_cfg.zskip) && h->zrb)
         zs_tri(h, v0, v1, v2, cc);
-    if (tgl_cfg.coverage) {
-        struct gl_texture_object *obj = h->tobj[0];
-        struct gl_texture_image *img = obj ? obj->Image[0][obj->BaseLevel] : NULL;
-        int blend = ctx->Color.BlendEnabled & 1;
-        int group = blend ? (ctx->Color.BlendDstRGB == GL_ONE ? 2 : 3) : (h->units == 2);
-        if (tgl_cfg.coverage == 3) {
-            DWORD en = h->regs[S2C04], sx = h->regs[S2C84], sy = h->regs[S2C80];
-            int write = !!(en & EN_ZWRITE);
-            int uncertain = write && (ctx->Color.AlphaEnabled || ctx->Polygon.OffsetFill);
-            struct od_alpha alpha = {0};
-            if (group == 3 && (en & EN_ATEST) && !ctx->Color.AlphaEnabled
-                && h->units == 1 && !h->spec && (h->aop0 == A_MOD || h->aop0 == A_SEL1)
-                && v0[3] == v1[3] && v0[3] == v2[3] && img
-                && img->TexFormat == MESA_FORMAT_ARGB4444 && img->_BaseFormat == GL_RGBA
-                && img->Width > 1 && img->Height > 1 && img->RowStride >= img->Width) {
-                alpha.pixels = img->Data;
-                alpha.w = img->Width;
-                alpha.h = img->Height;
-                alpha.stride = img->RowStride;
-            }
-            od_triangle(&od_grid, &od_current, v0, v1, v2, cc,
-                        (sx >> 16) & 0x1fff, sy >> 16, sx & 0xffff, sy & 0x7fff,
-                        (en & EN_ZTEST) ? h->regs[S2C28] >> 29 : 7, write,
-                        group == 1 && write && !uncertain, group == 3, uncertain, &alpha);
-        }
-        if (tgl_cfg.coverage == 4 && h->units && FABSF(cc) >= TS_MINCC && !ctx->Polygon.OffsetFill) {
-            struct ts_plan plan;
-            struct zb_rect s = zs_rect(h);
-            if (!h->ts_ready)
-                ts_prep(h);
-            if (ts_eval(h->ts, h->units, v0, v1, v2, h->tex0, cc, s.l, s.t, s.r, s.b, &plan))
-                coverage_strips(h->units == 2, plan.area, plan.ns, (plan.r - plan.l) / plan.strip);
-        }
-        if (h->corners && !h->spec && FABSF(cc) >= 8192 && blend && !ctx->Color.AlphaEnabled
-            && (h->regs[S2C04] & EN_ATEST) && !ctx->Polygon.OffsetFill)
-            coverage_corners(FABSF(cc) * 0.5f, corners_estimate(h->corners, v0, v1, v2, cc));
-        coverage_tri(group, obj ? obj->Name : 0,
-                     (DWORD)ctx->Color.BlendSrcRGB << 16 | ctx->Color.BlendDstRGB,
-                     img ? img->Width : 0, img ? img->Height : 0, h->regs[S2C04],
-                     FABSF(cc) * 0.5f,
-                     !(((const GLubyte *)&v0[4])[3] | ((const GLubyte *)&v1[4])[3]
-                       | ((const GLubyte *)&v2[4])[3]));
-    }
+    if (RARE(tgl_cfg.coverage))
+        tri_coverage(h, v0, v1, v2, cc);
     sw_end(h);
-    if (h->acut && ((const GLubyte *)&v0[4])[3] <= tgl_cfg.alphacut
+    if (RARE(h->acut) && ((const GLubyte *)&v0[4])[3] <= tgl_cfg.alphacut
         && ((const GLubyte *)&v1[4])[3] <= tgl_cfg.alphacut
         && ((const GLubyte *)&v2[4])[3] <= tgl_cfg.alphacut) {
         h->ac_dropped++;
@@ -2536,24 +2856,31 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
     }
     if ((bgq.open || bgq.used) && bg_tri(h, e0, e1, e2, v0, v1, v2, cc))
         return;
+    if (h->z24 && (h->zedge || FABSF(cc) >= OWN_MINCC))
+        z24_tri(h, v0, v1, v2, cc);
     if (h->alpha && !h->spec && FABSF(cc) >= 8192) {
-        if (tgl_cfg.alphaclip == 2 || tgl_cfg.alphaclip == 3) {
+        /* Obcinanie geometrii (alphaclip=1) zmieniałoby Z 24 bit, zawsze więc nożyczki. */
+        if (tgl_cfg.alphaclip == 2 || tgl_cfg.alphaclip == 3 || top_fixed(h)) {
             if (asc_tri(h, v0, v1, v2, cc) < 0)
                 return;
             if (tgl_cfg.alphaclip == 3 && FABSF(cc) >= 65536 && ab_emit(h, v0, v1, v2, cc))
                 return;
+            if (h->asc_shift) {
+                asc_emit(h, v0, v1, v2, cc);
+                return;
+            }
         } else if (sq_tri(h, v0, v1, v2, h->alpha, cc))
             return;
     }
     if (h->sqclip && sq_tri(h, v0, v1, v2, NULL, cc))
         return;
-    if (tgl_cfg.zskip >= 4 && h->zcand && FABSF(cc) >= 32768 &&
+    if (RARE(tgl_cfg.zskip >= 4) && h->zcand && FABSF(cc) >= 32768 &&
         zs_emit_bands(h, v0, v1, v2))
         return;
-    if (ts_large(cc, h->tstrip) && !h->front && ts_emit(h, v0, v1, v2, cc))
+    if (RARE(ts_large(cc, h->tstrip)) && !h->front && ts_emit(h, v0, v1, v2, cc))
         return;
     vw = h->vw;
-    p = h->front ? front_reserve(h, v0, v1, v2) : reserve(h, 1 + 3 * vw);
+    p = RARE(h->front) ? front_reserve(h, v0, v1, v2) : reserve(h, 1 + 3 * vw);
     if (p == h->sv_p && tgl_list.serial == h->sv_serial && e0 < h->sv_limit
         && e1 < h->sv_limit && e2 < h->sv_limit) {
         DWORD code = 0;
@@ -2587,9 +2914,9 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
     put_vertex(p + 2 * vw, v2, vw);
     /* Lista leży w pamięci AGP z łączeniem zapisów: odczyt z niej kosztuje ok. 0,25 µs na
      * słowo, więc poprawki liczymy z wierzchołków źródłowych. */
-    if (ctx->Light.ShadeModel == GL_FLAT)
+    if (RARE(ctx->Light.ShadeModel == GL_FLAT))
         p[4] = p[4 + vw] = ((const DWORD *)v2)[4];
-    if (ctx->Polygon.OffsetFill) {
+    if (RARE(ctx->Polygon.OffsetFill)) {
         const GLfloat *vs[3] = { v0, v1, v2 };
         GLfloat off = ctx->Polygon.OffsetUnits * h->mrd, z;
         int i;
@@ -2600,7 +2927,7 @@ static void hw_tri_in(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
         }
         for (i = 0; i < 3; i++) {
             z = vs[i][2] + off;
-            z = z < 0 ? 0 : z > 1 ? 1 : z;
+            z = z < h->zbase ? h->zbase : z > h->ztop ? h->ztop : z;
             p[2 + vw * i] = *(const DWORD *)&z;
         }
     }
@@ -2707,6 +3034,8 @@ static void hw_start(GLcontext *ctx)
     CPX_BEGIN(t0);
 
     VB->AttribPtr[VERT_ATTRIB_POS] = VB->NdcPtr;
+    if (tgl_cfg.zslice && zmap_sync(h))     /* Clear zmienił plaster bez zmiany stanu GL */
+        eval_viewport(h);
     hw_install_attrs(h);
     h->sv_p = NULL;                         /* nowy VB: indeksy znaczą co innego */
     h->run.next = NULL;
@@ -2845,6 +3174,7 @@ static void span_start(GLcontext *ctx)
     /* swrast może pisać do bufora Z (rysowanie, Clear, glDrawPixels): granice zskip nieważne. */
     if (tgl_cfg.zskip && ctx->Depth.Mask)
         zb_forget(&zb);
+    own.gen++;
     if (tgl_list.ok) {
         unsigned long long t0 = tgl_tsc();
         tgl_list_flush();
@@ -2863,6 +3193,7 @@ struct hwtri *hwtri_create(GLcontext *ctx)
         return NULL;
     h->tstrip = TS_NEVER;
     h->ctx = ctx;
+    zmap_sync(h);                           /* całe Z; bez zslice nic już tego nie zmienia */
 #ifdef TGL_WORLD_PROBE
     h->world_mode = GetPrivateProfileIntA("gl", "worldprobe", 0, TGL_INI);
 #endif
@@ -2993,8 +3324,12 @@ void hwtri_destroy(struct hwtri *h)
                 tgl_cfg.texstrip, h->ts_tris, h->ts_parts, (DWORD)(h->ts_area / 1000), (DWORD)(h->ts_ns / 1e6),
                 h->ts_seen, h->ts_full);
     if (tgl_cfg.sqclip)
-        tgl_log("hwtri: sqclip: obciętych %lu, pominiętych %lu, dodatkowych trójkątów %lu",
-                h->sq_clipped, h->sq_dropped, h->sq_extra);
+        tgl_log("hwtri: sqclip: obciętych %lu, pominiętych %lu, dodatkowych trójkątów %lu,"
+                " EQUAL z dowodem %lu, bez %lu",
+                h->sq_clipped, h->sq_dropped, h->sq_extra, own.hits, own.misses);
+    if (tgl_cfg.zslice)
+        tgl_log("hwtri: zslice=%d: pominiętych czyszczeń Z %lu, dorównań do 1 %lu%s", tgl_cfg.zslice,
+                zm.skips, zm.settles, zm.stop ? ", wyłączone w trakcie" : "");
     if (tgl_cfg.guard)
         tgl_log("hwtri: guard: trójkątów w pasie ochronnym %lu, poza nim (obcina Mesa) %lu",
                 h->guarded, h->guard_far);
@@ -3029,7 +3364,8 @@ static void update(GLcontext *ctx)
         return;
     if (tgl_cfg.tri && !tgl_list.ok)
         tgl_list_open();
-    h->asc_on = 0;                          /* eval_buffers ustawia nożyczki od nowa */
+    h->asc_on = 0;                          /* eval_buffers ustawia nożyczki i test Z od nowa */
+    h->asc_shift = 0;
     {
         CPX_BEGIN(t0);
         eval_buffers(h);
@@ -3069,7 +3405,16 @@ static void update(GLcontext *ctx)
                    && (h->regs[S2C04] & (EN_ZTEST | EN_ZWRITE)) == EN_ZTEST
                    && (ctx->Depth.Func == GL_LESS || ctx->Depth.Func == GL_LEQUAL)
                    && !(h->regs[S2C00] & C00_STENCIL) && !ctx->Polygon.OffsetFill;
+        h->zedge = tgl_cfg.zslice && (h->regs[S2C04] & EN_ZTEST) && h->zfmt == 3
+                   && (ctx->Depth.Func == GL_LESS || ctx->Depth.Func == GL_EQUAL
+                       || ctx->Depth.Func == GL_GEQUAL || ctx->Depth.Func == GL_NOTEQUAL);
         h->sqclip = sqclip_ok(h);
+        h->sqband = h->ownput = 0;
+        if (top_fixed(h)) {
+            h->sqband = h->sqclip;
+            own_state(h);
+        }
+        h->z24 = h->zedge || h->ownput;
         h->guard = guard_ok(h);
         h->tstrip = !h->units || h->units > tgl_cfg.texstrip || !h->ts_big || h->unfilled
                     || ctx->Polygon.OffsetFill ? TS_NEVER : h->units == 2 ? TS_LARGE2 : TS_LARGE1;
@@ -3086,8 +3431,13 @@ static void update(GLcontext *ctx)
         h->ntb = 0;
         h->bgsafe = h->bgsky = 0;
     }
+    h->swrites = ctx->Stencil._Enabled && (ctx->Stencil.WriteMask[0] & 0xFF)
+                 && (ctx->Stencil.FailFunc[0] != GL_KEEP || ctx->Stencil.ZFailFunc[0] != GL_KEEP
+                     || ctx->Stencil.ZPassFunc[0] != GL_KEEP || ctx->Stencil._TestTwoSide);
+    if (h->swrites && h->zrb && h->zfmt == 3)
+        *tgl_vrb_stencil(h->zrb) = -1;
     h->opaque = !ctx->Color.BlendEnabled && ctx->Color.ColorMask[0][0] && ctx->Color.ColorMask[0][1]
-                && ctx->Color.ColorMask[0][2];
+                && ctx->Color.ColorMask[0][2] && (ctx->Color.ColorMask[0][3] || !h->dalpha);
     h->dirty = 1;
     if (r != h->reasons && h->logs < 40) {
         h->logs++;
@@ -3102,23 +3452,26 @@ static void update(GLcontext *ctx)
  * Wypełnienie prostokąta silnikiem 2D wprost w liście ICD, bez Blt HAL-a (G5). Tak robi
  * Clear oryginał w D3D (zapis list D3DBENCH, test clear): cel 0x2150 (offset/16, pitch/16
  * od bitu 22), kolor 0x2158, 0x215C = ~0, pozycja 0x2138, rozmiar 0x2140, 0x2128 = 0x4004,
- * komenda 0x2124 (ROP 0xF0, 16 bpp, wypełnienie), a po nim dwa razy wypełnienie 1×1 w tym
+ * komenda 0x2124 (ROP 0xF0, format, wypełnienie), a po nim dwa razy wypełnienie 1×1 w tym
  * samym miejscu; powtarzamy je jak oryginał (prawdopodobnie domykają pracę 2D przed
- * następnym 3D). Tylko bufory 16-bitowe (565 i Z16). 1: zapisane do listy.
+ * następnym 3D). v to cały piksel w formacie bufora: 16 albo 32 bity (Z24S8: Z << 8 | S,
+ * jak Clear D3D oryginału). 1: zapisane do listy.
  */
 static int list_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD v)
 {
     DWORD off, pitch, cmd, *p;
+    int cpp;
 
     if (!tgl_list.ok || !tgl_vrb_hw(rb, &off, &pitch) || (off & 15) || (pitch & 15)
         || pitch > 0x3FF0 || x < 0 || y < 0 || x + w > 0x7FFF || y + h > 0x7FFF)
         return 0;
     if (tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok)
         return 0;
-    cmd = 0xF0000000u | tgl_hw_cmd2d_extra() | 1u << 8 | 2u;
+    cpp = tgl_vrb_cpp(rb);
+    cmd = 0xF0000000u | tgl_hw_cmd2d_extra() | TGL_FMT2D(cpp) | 2u;
     p = tgl_list.p;
     *p++ = REG(0x2150); *p++ = off >> 4 | pitch >> 4 << 22;
-    *p++ = REG(0x2158); *p++ = v & 0xFFFF;
+    *p++ = REG(0x2158); *p++ = cpp == 2 ? v & 0xFFFF : v;
     *p++ = REG(0x215C); *p++ = 0xFFFFFFFFu;
     *p++ = REG(0x2138); *p++ = (DWORD)x << 16 | (DWORD)y;
     *p++ = REG(0x2140); *p++ = (DWORD)w << 16 | (DWORD)h;
@@ -3145,18 +3498,16 @@ static int hw_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD
 }
 
 /*
- * Clear czworokątem silnika 3D: bufor 24+8 (Z i szablon; wypełnienie 2D zna tylko 16 bit)
- * i kolor z maską. Rejestry na czas Clear idą jako różnice względem wysłanych, potem
- * emit_state odtwarza stan rysowania (h->dirty). Z zawsze przechodzi, szablon: ALWAYS
- * i REPLACE wartością Clear z maską zapisu, kolor przez maskę 0x2C94 (0 = bez zapisu).
+ * Wypełnienie czworokątem silnika 3D: kolor z maską, Z (zfunc i Z w jednostkach bufora) oraz
+ * szablon (ALWAYS i REPLACE wartością Clear z maską zapisu). Rejestry na ten czas idą jako
+ * różnice względem wysłanych, potem emit_state odtwarza stan rysowania (h->dirty).
  */
-static int quad_clear(struct hwtri *h, int x, int y, int w, int hh, int color, int depth,
-                      int stencil)
+static int quad_fill(struct hwtri *h, int x, int y, int w, int hh, int color, int depth,
+                     int stencil, GLenum zfunc, GLfloat z)
 {
     GLcontext *ctx = h->ctx;
     DWORD r[NSTATE], en = EN_BASE, c00 = 0x10, fmt, *p;
     GLfloat q[4][10], x0 = x - 0.5f, x1 = x + w - 0.5f, y0 = y - 0.5f, y1 = y + hh - 0.5f;
-    GLfloat z = depth ? (GLfloat)ctx->Depth.Clear : 0.0f;
     GLubyte c[4];
     int i, n;
 
@@ -3164,13 +3515,15 @@ static int quad_clear(struct hwtri *h, int x, int y, int w, int hh, int color, i
         return 0;
     asc_restore(h);
     memcpy(r, h->regs, sizeof r);
-    r[S2C94] = color ? color_mask(ctx->Color.ColorMask[0]) : 0;
+    r[S2C3C] = 0x41000000u;
+    r[S2C94] = color ? color_mask(h, ctx->Color.ColorMask[0], &en, &r[S2C3C]) : 0;
     if (depth) {
         en |= EN_ZTEST | EN_ZWRITE;
-        r[S2C28] = (r[S2C28] & 0x1FFFFFFFu) | (DWORD)(GL_ALWAYS - GL_NEVER) << 29;
+        r[S2C28] = (r[S2C28] & 0x1FFFFFFFu) | (DWORD)(zfunc - GL_NEVER) << 29;
     }
     r[S2C34] = 0xE0000000u;
-    r[S2C3C] = 0x41000000u;
+    r[S2C80] = 0x8000u | (h->H & 0x7FFF);   /* cały bufor: prostokąt wyznaczają wierzchołki */
+    r[S2C84] = h->x84 | (h->W & 0xFFFF);
     if (stencil) {
         c00 |= C00_STENCIL;
         r[S2C60] = ctx->Stencil.WriteMask[0] & 0xFF;
@@ -3217,15 +3570,107 @@ static int quad_clear(struct hwtri *h, int x, int y, int w, int hh, int color, i
     tgl_list.p = p + 6;
     h->dirty = 1;
     h->sv_p = NULL;
+    return 1;
+}
+
+/* Clear czworokątem: kolor z maską oraz Z albo szablon bufora 24+8, gdy druga składowa ma zostać,
+ * a nie znamy jej wartości (wypełnienie 2D pisze całe słowo). */
+static int quad_clear(struct hwtri *h, int x, int y, int w, int hh, int color, int depth,
+                      int stencil)
+{
+    GLfloat z = depth ? h->zbase + (GLfloat)h->ctx->Depth.Clear * h->zinv : 0.0f;
+
+    if (!quad_fill(h, x, y, w, hh, color, depth, stencil, GL_ALWAYS, z))
+        return 0;
     h->qclears++;
     return 1;
+}
+
+/* Plastry Z: rysowanie na samym Z = 1 z testem, który odróżnia 1 od "dalej niż plaster" (LESS,
+ * EQUAL, GEQUAL, NOTEQUAL). Raz na klatkę zapisujemy dokładnie 1 tam, gdzie od Clear nic nie
+ * narysowano; bufor ma wtedy to samo, co po prawdziwym czyszczeniu. Tło gier idzie z LEQUAL
+ * i tu nie trafia. Program, który robi to stale, dostaje zwykłe czyszczenie. */
+static void zmap_settle(struct hwtri *h)
+{
+    struct tgl_zmap *m = tgl_vrb_zmap(h->zrb);
+
+    if (m->exact)
+        return;
+    m->exact = 1;
+    if (quad_fill(h, 0, 0, (int)h->W, (int)h->H, 0, 1, 0, GL_LESS, h->ztop) && ++zm.settles == 16) {
+        zm.stop = 1;
+        tgl_log("hwtri: zslice wyłączone: program rysuje na Z = 1 z testem innym niż LEQUAL");
+    }
+}
+
+/* Pełny Clear Z24S8. top: do 1; keep: szablon już jest taki, jaki ma być. 1: bufora nie trzeba
+ * czyścić. 0: trzeba, a odwzorowanie jest już takie jak po czyszczeniu. */
+static int zmap_clear(struct hwtri *h, int top, int keep)
+{
+    struct tgl_zmap *m = tgl_vrb_zmap(h->zrb);
+    int k = 0, skip = 0;
+
+    if (top && !zm.stop)
+        while (1 << k < tgl_cfg.zslice)
+            k++;
+    if (k && keep && m->k == k && m->n + 1 < 1 << k) {
+        m->n++;
+        m->exact = 0;
+        zm.skips++;
+        skip = 1;
+    } else {
+        m->k = k;
+        m->n = 0;
+        m->exact = 1;
+    }
+    if (zmap_sync(h))
+        eval_viewport(h);
+    return skip;
+}
+
+/* Po Clear szablonu (albo Clear słowem Z24S8 z szablonem s): co wiemy o całym buforze. */
+static void stencil_cleared(struct hwtri *h, int s, int full)
+{
+    int *su = tgl_vrb_stencil(h->zrb);
+
+    if (h->swrites || (!full && *su != s))
+        *su = -1;                           /* rysowanie bez zmiany stanu może go zaraz zmienić */
+    else
+        *su = s;
+}
+
+/* Z okna na wartość bufora o danej liczbie bitów, tak jak zamienia ją układ przy rysowaniu
+ * (część całkowita Z * 2^bity, PIPETEST z), dla wypełnienia 2D. */
+static DWORD z_fill_value(const struct hwtri *h, GLclampd z, int bits)
+{
+    double one = (double)(1u << bits), v = (h->zbase + z * h->zinv) * one;
+
+    return v >= one - 1 ? (1u << bits) - 1 : (DWORD)v;
+}
+
+/* Bajt szablonu, który ma zostać w Z24S8 po Clear Z (i szablonu, gdy jest w masce); -1: nie
+ * jest wspólny dla całego bufora i trzeba czyścić samo Z (quad_clear). */
+static int clear_stencil_byte(const struct hwtri *h, GLbitfield mask)
+{
+    const GLcontext *ctx = h->ctx;
+    int su = tgl_vrb_stencil(h->zrb)[0], wm = ctx->Stencil.WriteMask[0] & 0xFF;
+
+    if (!ctx->DrawBuffer->Attachment[BUFFER_STENCIL].Renderbuffer)
+        return 0;                           /* format bez szablonu */
+    if (!(mask & BUFFER_BIT_STENCIL) || !wm)
+        return su;
+    if (wm == 0xFF)
+        return ctx->Stencil.Clear & 0xFF;
+    return su < 0 ? -1 : (su & ~wm) | (ctx->Stencil.Clear & wm);
 }
 
 GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
 {
     struct hwtri *h = H_(ctx);
     struct gl_framebuffer *fb = ctx->DrawBuffer;
-    int x, y, w, hh, did = 0, flushed = 0, qc = 0, qd = 0, qs = 0, zfull = 0;
+    int x, y, w, hh, did = 0, flushed = 0, qc = 0, qd = 0, qs = 0, zfull = 0, full;
+    const GLubyte *cm = ctx->Color.ColorMask[0];
+    int call = cm[0] && cm[1] && cm[2] && (cm[3] || !(h && h->dalpha));
     GLbitfield cbit;
 
     tgl_list_take();
@@ -3235,12 +3680,22 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
     /* Odroczone tło przed Clear. Clear koloru albo szablonu odroczenia nie kończy:
      * piksele z Z = 0xFFFF nadal mają kolor sprzed tła. Clear Z zaczyna je od nowa. */
     hwtri_bg_flush(!!(mask & BUFFER_BIT_DEPTH));
+    if (mask & BUFFER_BIT_DEPTH)
+        own.gen++;
     x = fb->_Xmin;
     w = fb->_Xmax - fb->_Xmin;
     hh = fb->_Ymax - fb->_Ymin;
     y = (int)fb->Height - fb->_Ymax;
     if (w <= 0 || hh <= 0)
         return mask & ~(BUFFER_BITS_COLOR | BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL);
+    /* Bufory zamaskowane w całości: nic do zrobienia, także przez swrast. */
+    if (!cm[0] && !cm[1] && !cm[2] && !(cm[3] && h->dalpha))
+        mask &= ~BUFFER_BITS_COLOR;
+    if (!ctx->Depth.Mask)
+        mask &= ~BUFFER_BIT_DEPTH;
+    if (h->zfmt == 3 && !(ctx->Stencil.WriteMask[0] & 0xFF))
+        mask &= ~BUFFER_BIT_STENCIL;
+    full = !x && !y && (GLuint)w == h->W && (GLuint)hh == h->H;
     cbit = 1u << fb->_ColorDrawBufferIndexes[0];
     /* Gdy Clear Z nie pójdzie przez układ, swrast i tak wyzeruje granice (span_start). */
     if (tgl_cfg.zskip && (mask & BUFFER_BIT_DEPTH) && h->zrb && ctx->Depth.Mask) {
@@ -3252,11 +3707,26 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
         od_clear(&od_grid, &od_current, x, y, w, hh, !!(mask & cbit),
                  (mask & BUFFER_BIT_DEPTH) && h->zrb && ctx->Depth.Mask,
                  (unsigned)(ctx->Depth.Clear * 65535));
-    /* Kolor z maską, Z 24 bit i szablon: czworokąt 3D (quad_clear). */
-    if ((mask & cbit) && (ctx->Color.ColorMask[0][0] || ctx->Color.ColorMask[0][1]
-                          || ctx->Color.ColorMask[0][2])
-        && !(ctx->Color.ColorMask[0][0] && ctx->Color.ColorMask[0][1]
-             && ctx->Color.ColorMask[0][2]))
+    /* Z24S8: całe słowo naraz (Z << 8 | szablon) wypełnieniem 2D, gdy wiadomo, jaki szablon ma
+     * zostać: format bez szablonu, Clear obu albo szablon wszędzie ten sam (docs/42). */
+    if ((mask & BUFFER_BIT_DEPTH) && h->zrb && h->zfmt == 3) {
+        int s = clear_stencil_byte(h, mask), su = *tgl_vrb_stencil(h->zrb);
+        int top = ctx->Depth.Clear >= 1.0;
+
+        zfull = top && full;
+        if (zmap_sync(h))
+            eval_viewport(h);
+        if (full && zmap_clear(h, top, !(mask & BUFFER_BIT_STENCIL) || (s >= 0 && s == su))) {
+            mask &= ~(BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL);
+        } else if (s >= 0 && hw_fill(h->zrb, x, y, w, hh,
+                                     z_fill_value(h, ctx->Depth.Clear, 24) << 8 | (DWORD)s, &flushed)) {
+            did++;
+            mask &= ~(BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL);
+            stencil_cleared(h, s, full);
+        }
+    }
+    /* Kolor z maską, samo Z 24 bit albo sam szablon: czworokąt 3D (quad_clear). */
+    if ((mask & cbit) && !call)
         qc = 1;
     if ((mask & BUFFER_BIT_DEPTH) && h->zrb && h->zfmt == 3 && ctx->Depth.Mask)
         qd = 1;
@@ -3269,31 +3739,39 @@ GLbitfield hwtri_clear(GLcontext *ctx, GLbitfield mask)
             mask &= ~cbit;
         if (qd)
             mask &= ~BUFFER_BIT_DEPTH;
-        if (qs)
+        if (qs) {
+            int wm = ctx->Stencil.WriteMask[0] & 0xFF, su = *tgl_vrb_stencil(h->zrb);
             mask &= ~BUFFER_BIT_STENCIL;
+            if (wm != 0xFF && su < 0)
+                stencil_cleared(h, -1, full);
+            else
+                stencil_cleared(h, (wm == 0xFF ? 0 : su & ~wm) | (ctx->Stencil.Clear & wm), full);
+        }
     }
-    if ((mask & cbit) && ctx->Color.ColorMask[0][0] && ctx->Color.ColorMask[0][1]
-        && ctx->Color.ColorMask[0][2]) {
-        GLubyte c[3];
+    if ((mask & cbit) && call) {
+        GLubyte c[4];
+        DWORD v;
         UNCLAMPED_FLOAT_TO_UBYTE(c[0], ctx->Color.ClearColor[0]);
         UNCLAMPED_FLOAT_TO_UBYTE(c[1], ctx->Color.ClearColor[1]);
         UNCLAMPED_FLOAT_TO_UBYTE(c[2], ctx->Color.ClearColor[2]);
+        UNCLAMPED_FLOAT_TO_UBYTE(c[3], ctx->Color.ClearColor[3]);
+        v = h->cpp == 2 ? (DWORD)(((c[0] & 0xF8) << 8) | ((c[1] & 0xFC) << 3) | (c[2] >> 3))
+                        : (DWORD)c[3] << 24 | (DWORD)c[0] << 16 | (DWORD)c[1] << 8 | c[2];
         did++;
-        if (hw_fill(h->crb, x, y, w, hh,
-                    ((c[0] & 0xF8) << 8) | ((c[1] & 0xFC) << 3) | (c[2] >> 3), &flushed))
+        if (hw_fill(h->crb, x, y, w, hh, v, &flushed))
             mask &= ~cbit;
     }
     if ((mask & BUFFER_BIT_DEPTH) && h->zrb && h->zfmt == 0 && ctx->Depth.Mask) {
-        DWORD zv = (DWORD)(ctx->Depth.Clear * fb->_DepthMaxF);
+        DWORD zv = z_fill_value(h, ctx->Depth.Clear, 16);
         did++;
         if (hw_fill(h->zrb, x, y, w, hh, zv, &flushed)) {
             mask &= ~BUFFER_BIT_DEPTH;
-            zfull = zv == 0xFFFFu && !x && !y && (GLuint)w == h->W && (GLuint)hh == h->H;
+            zfull = zv == 0xFFFFu && full;
         }
     }
     if (did)
         h->clears++;
-    if (tgl_cfg.earlyclear && did && !flushed && !(qc || qd || qs) && (GLuint)w == h->W && (GLuint)hh == h->H)
+    if (tgl_cfg.earlyclear && did && !flushed && !(qc || qd || qs) && full)
         tgl_list_after_clear();
     if (mask & (BUFFER_BITS_COLOR | BUFFER_BIT_DEPTH | BUFFER_BIT_STENCIL))
         h->swclears++;

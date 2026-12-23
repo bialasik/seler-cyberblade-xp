@@ -37,6 +37,24 @@ void tgl_clipper_free(void *clipper);
 /* G4: położenie w pamięci karty dla układu (0: układ nie może tu rysować) i wypełnienie
  * prostokąta przez Blt (COLORFILL dla koloru, DEPTHFILL dla Z; y od góry). */
 int tgl_vrb_hw(struct gl_renderbuffer *rb, DWORD *off, DWORD *pitch);
+/* Bajty na piksel (tylko dla naszych: tgl_vrb_is). */
+int tgl_vrb_cpp(const struct gl_renderbuffer *rb);
+/* Z24S8: wartość szablonu wspólna dla całego bufora, -1 gdy nieznana. Wtedy Clear samego Z
+ * jest jednym wypełnieniem 32-bitowym (hwtri_clear). Zapis przez procesor gasi ją w surf.c,
+ * rysowanie z szablonem w hwtri.c. Nowy bufor ma szablon nieokreślony, więc dowolny (0). */
+int *tgl_vrb_stencil(struct gl_renderbuffer *rb);
+/* Z24S8 przy zslice (docs/42): Z okna [0, 1] leży w buforze w plastrze n z 2^k równych, licząc od
+ * najdalszego. Każda wartość dalej niż plaster (z poprzednich klatek) znaczy "wyczyszczone do 1",
+ * więc pełny Clear Z do 1 to zwykle samo przejście do bliższego plastra. k = 0: zwykły bufor.
+ * Najbliższa 1/64 plastra zostaje pusta, żeby Z bliskie 0 z zaokrągleniem układu nie weszło
+ * w zakres następnej klatki. Funkcje wierszy (swrast) przeliczają Z same. Układ zapisuje
+ * część całkowitą Z * 2^24 (PIPETEST z), więc Z okna 1 to dokładnie koniec plastra.
+ * exact: piksele nietknięte od Clear mają dokładnie Z = 1, a nie "dalej" (hwtri.c, zmap_settle). */
+struct tgl_zmap {
+    int k, n, exact;
+};
+#define TGL_ZGAP 64
+struct tgl_zmap *tgl_vrb_zmap(struct gl_renderbuffer *rb);
 int tgl_vrb_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWORD value);
 void tgl_vrb_grid(struct gl_renderbuffer *rb);   /* grid=1: próbki tylnego bufora */
 void tgl_grid_dump(void);
@@ -58,6 +76,9 @@ struct tgl_tsurf {
 };
 /* 0: OK, 1: brak pamięci karty, -1: inny błąd */
 int  tgl_tsurf_create(struct tgl_tsurf *t, int w, int h, int fmt);
+/* Głębia pulpitu w bitach (0: nieznana). */
+int tgl_surf_desktop_bpp(void);
+
 /* To samo w pamięci AGP (agptex, docs/09): 1 = brak miejsca w stercie AGP. */
 int  tgl_tsurf_create_agp(struct tgl_tsurf *t, int w, int h, int fmt);
 void tgl_tsurf_free(struct tgl_tsurf *t);

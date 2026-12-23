@@ -34,6 +34,7 @@ EXES    := build/ddtest.exe build/ddaccel.exe build/d3dbench.exe build/engtest.e
 all: $(EXES) build/tridmsr.vxd check
 
 build/d3dbench.o: vbbench.h
+build/glbench.o: glb32.inc
 build/d3dbench.exe: LIBS += -ladvapi32
 build/t76go.exe: LIBS += -lwsock32
 build/gpubusy.exe: LIBS += -lwinmm

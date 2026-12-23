@@ -59,8 +59,9 @@
  *   d   zamiast testów: Z zdegenerowanych trójkątów (W3.1): 2000×mnożnik trójkątów o polu
  *       poniżej 0,5 px (dwa wierzchołki wspólne, prawie współliniowe, mikroskopijne) i cienkich
  *       (pole 0,5–4 px), Z wierzchołków 0,95–0,9999 z rozstępem do 1e-4 (co czwarty do 3e-3),
- *       każdy sam po Clear Z do 0, ALWAYS z zapisem; odczyt Z16 obrysu: piksele zapisane,
- *       największe przekroczenie Z wierzchołków w górę i w dół, zapisy 0xFFFF
+ *       każdy sam po Clear Z do 0, ALWAYS z zapisem; odczyt Z obrysu (16 albo, z D, 24 bity):
+ *       piksele zapisane, największe przekroczenie Z wierzchołków w górę i w dół w jednostkach
+ *       bufora, zapisy 0xFFFF
  *   e   zamiast testów: pas ochronny (W4.1, guard=1): kliny 50…2100 px za bokami ekranu,
  *       pokój w perspektywie, drugi przebieg EQUAL, mniejszy viewport; zrzuty GLB260-263,
  *       czas klatki pokoju z dwoma przebiegami
@@ -69,6 +70,14 @@
  *       SRC_ALPHA, 274 tunel w perspektywie z przechyłem i drugim przebiegiem EQUAL, 275 bez
  *       mipmap, filtr NEAREST, 276 warstwa DST_COLOR/ZERO; odczyt glReadPixels do GLR270-276,
  *       suma kontrolna Z i czas klatki każdego obrazu (niezależne od SwapBuffers)
+ *   h   pełny ekran w 32 bpp (jak f, ze zmianą głębi pulpitu na czas testu; docs/42)
+ *   H   1024x768 zamiast 640x480 (z f albo h)
+ *   A   format z 8 bitami alfy; D  z buforem Z 24 bit
+ *   B   zamiast testów: cel 32 bpp i 16 bpp sprawdzony liczbowo (glb32.inc, docs/42): Clear,
+ *       gradient, wszystkie pary mieszania, maski, szablon po Clear Z; szablon wymaga s
+ *   E   zamiast testów: co zmienia Z tego samego trójkąta, test EQUAL po zmianie kolejności
+ *       wierzchołków i nożyczek (glb32.inc, docs/42); G  to samo liczbowo na 400 losowych
+ *       trójkątach (o ile kroków 2^-24 zmienia Z górna krawędź nożyczek, czy zmieniają inne)
  *   1-9 mnożnik liczby klatek (podstawa: 30 klatek na test)
  *
  * Każda klatka: glClear koloru i Z, scena, SwapBuffers; czas z QueryPerformanceCounter
@@ -160,6 +169,7 @@ static HGLRC g_rc;
 static int g_full, g_generic, g_stencil, g_shots, g_short, g_readback, g_fill, g_mip, g_mipbias;
 static int g_mipunit1;                /* opcja y: m na jednostce 1 */
 static int g_dlight, g_feat, g_comb, g_gate, g_zacc, g_spr, g_sky, g_degen, g_guard, g_rot;
+static int g_bpp, g_alpha, g_depth24, g_b32, g_inv;
 static DWORD g_read_us;
 static DWORD g_w = 640, g_h = 480;
 static int g_step;
@@ -263,7 +273,8 @@ static int choose_format(void)
     pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
     pfd.iPixelType = PFD_TYPE_RGBA;
     pfd.cColorBits = (BYTE)bpp;
-    pfd.cDepthBits = 16;
+    pfd.cDepthBits = g_depth24 ? 24 : 16;
+    pfd.cAlphaBits = g_alpha ? 8 : 0;
     pfd.cStencilBits = g_stencil ? 8 : 0;
     pfd.iLayerType = PFD_MAIN_PLANE;
 
@@ -327,6 +338,10 @@ static int init(void)
         dm.dmPelsWidth = g_w;
         dm.dmPelsHeight = g_h;
         dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        if (g_bpp) {
+            dm.dmBitsPerPel = (DWORD)g_bpp;
+            dm.dmFields |= DM_BITSPERPEL;
+        }
         if (ChangeDisplaySettingsA(&dm, CDS_FULLSCREEN) != DISP_CHANGE_SUCCESSFUL) {
             out("pelny ekran 640x480 niedostepny, okno\r\n");
             g_full = 0;
@@ -3079,9 +3094,10 @@ static int run_degen(DWORD mult)
     static const char *const kname[6] = { "wspolny wierzcholek", "prawie wspolliniowe",
                                           "mikroskopijne", "cienkie 0,5-4 px", "cienkie, rozstep do 0,5",
                                           "strome, pole 4-100 px, rozstep do 0,5" };
-    static GLushort zb[64 * 64];
+    static GLuint zb[64 * 64];
     DWORD tris[6] = {0}, pix[6] = {0}, ffff[6] = {0}, over8[6] = {0};
-    double up[6] = {0}, down[6] = {0}, rel[6] = {0};
+    double up[6] = {0}, down[6] = {0}, rel[6] = {0}, one;
+    GLint bits = 16;
     int t;
 
     glViewport(0, 0, g_w, g_h);
@@ -3097,7 +3113,9 @@ static int run_degen(DWORD mult)
     glDepthFunc(GL_ALWAYS);
     glDepthMask(GL_TRUE);
     glClearDepth(0.0);
-    glPixelStorei(GL_PACK_ALIGNMENT, 2);
+    glGetIntegerv(GL_DEPTH_BITS, &bits);
+    one = bits == 24 ? 16777215.0 : 65535.0;
+    out("degen: bufor Z %d bit, jednostka 1/%lu\r\n", bits, (DWORD)one);
     for (t = 0; t < 2000 * (int)mult; t++) {
         double v[3][2], z[3], cc, zmin, zmax, base, span;
         int i, x, y, x0, y0, x1, y1, k = t % 6, w, h;
@@ -3164,33 +3182,33 @@ static int run_degen(DWORD mult)
         w = x1 - x0; h = y1 - y0;
         if (w > 64) w = 64;
         if (h > 64) h = 64;
-        glReadPixels(x0, y0, w, h, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, zb);
+        glReadPixels(x0, y0, w, h, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, zb);
         for (y = 0; y < h; y++)
             for (x = 0; x < w; x++) {
-                GLushort zz = zb[y * w + x];
+                GLuint zz = zb[y * w + x] >> (32 - bits);
                 double e;
                 if (!zz)
                     continue;
                 pix[k]++;
-                if (zz == 0xFFFF)
+                if (zz == (GLuint)one)
                     ffff[k]++;
-                e = (double)zz - zmax * 65535.0;
+                e = (double)zz - zmax * one;
                 if (e > up[k]) up[k] = e;
-                if (e / ((zmax - zmin) * 65535.0 + 1) > rel[k]) rel[k] = e / ((zmax - zmin) * 65535.0 + 1);
+                if (e / ((zmax - zmin) * one + 1) > rel[k]) rel[k] = e / ((zmax - zmin) * one + 1);
                 if (e > 8) over8[k]++;
-                e = zmin * 65535.0 - (double)zz;
+                e = zmin * one - (double)zz;
                 if (e > down[k]) down[k] = e;
-                if ((zz == 0xFFFF || zz > zmax * 65535.0 + 8) && g_zlog < 20) {
+                if ((zz == (GLuint)one || e > 8 || zz > zmax * one + 8) && g_zlog < 20) {
                     g_zlog++;
                     out("degen: t %d (%s, cc %d/1000) piksel %d,%d z %u, Z wierzcholkow %u..%u\r\n",
                         t, kname[k], (int)(cc * 1000), x0 + x, y0 + y, zz,
-                        (unsigned)(zmin * 65535.0), (unsigned)(zmax * 65535.0));
+                        (unsigned)(zmin * one), (unsigned)(zmax * one));
                 }
             }
     }
     for (t = 0; t < 6; t++)
         out("degen: %s: trojkatow %lu, pikseli %lu, ponad Z wierzcholkow najwyzej %d (ponad 8: %lu),"
-            " ponizej najwyzej %d, zapisow 0xFFFF %lu, przekroczenie/(rozstep+1) najwyzej %d/1000\r\n",
+            " ponizej najwyzej %d, zapisow 1,0 %lu, przekroczenie/(rozstep+1) najwyzej %d/1000\r\n",
             kname[t], tris[t], pix[t], (int)(up[t] + 0.999), over8[t], (int)(down[t] + 0.999), ffff[t],
             (int)(rel[t] * 1000));
     return glGetError() ? -1 : 0;
@@ -3567,6 +3585,8 @@ done:
 #undef PB_CHECK
 }
 
+#include "glb32.inc"
+
 void WinMainCRTStartup(void)
 {
     char *p = bench_args(), *a, *path = "C:\\TRIDTEST\\GLBENCH.TXT";
@@ -3622,6 +3642,20 @@ void WinMainCRTStartup(void)
                 g_guard = 1;
             else if (*a == 't')
                 g_rot = 1;
+            else if (*a == 'h')
+                g_full = 1, g_bpp = 32;
+            else if (*a == 'H')
+                g_w = 1024, g_h = 768;
+            else if (*a == 'A')
+                g_alpha = 1;
+            else if (*a == 'D')
+                g_depth24 = 1;
+            else if (*a == 'B')
+                g_b32 = 1;
+            else if (*a == 'E')
+                g_inv = 1;
+            else if (*a == 'G')
+                g_inv = 2;
             else if (*a >= '1' && *a <= '9')
                 mult = (DWORD)(*a - '0');
         }
@@ -3630,7 +3664,7 @@ void WinMainCRTStartup(void)
     out("GLBENCH, mnoznik %lu, QPF %lu, pierscien %s\r\n", mult, bench_qpf(),
         bench_ring() ? "tak" : "nie");
     build_geometry();
-    if (init() < 0 || (pb ? run_pb() : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : g_gate ? run_gate(mult) : g_zacc ? run_zacc(mult) : g_spr ? run_sprites(mult) : g_sky ? run_sky(mult) : g_degen ? run_degen(mult) : g_guard ? run_guard(mult) : g_rot ? run_rot(mult) : run_all(mult)) < 0) {
+    if (init() < 0 || (pb ? run_pb() : g_b32 ? run_b32() : g_inv ? (g_inv > 1 ? run_law() : run_inv()) : g_mip ? run_mip() : make_textures() < 0 ? -1 : g_dlight ? run_dlight() : g_feat ? run_feat() : g_comb ? run_comb() : g_gate ? run_gate(mult) : g_zacc ? run_zacc(mult) : g_spr ? run_sprites(mult) : g_sky ? run_sky(mult) : g_degen ? run_degen(mult) : g_guard ? run_guard(mult) : g_rot ? run_rot(mult) : run_all(mult)) < 0) {
         out("BLAD w kroku %d, GetLastError %lu, glGetError %04x\r\n", g_step, GetLastError(),
             g_rc ? glGetError() : 0);
         code = g_step ? g_step : 1;

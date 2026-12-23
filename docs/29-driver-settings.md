@@ -15,12 +15,14 @@
 | `bgdefer` | 1 | **on** (since 19.12.2026) | Sky (Z=1) drawn after occluding world: sky color at occluder edges, dozens of pixels per frame by 1–2 levels (up to 9/255) | 1024×768 24.0 → 24.8 fps |
 | `alphaclip` | 2 | **on** (mode 2, since 19.12.2026) | Large blended sprites drawn with scissors matching nonzero-alpha outline: 49–163 px in GLBENCH v, up to 15/255, like `glScissor` itself | 1024×768 23.8 → 24.0 fps, p95 63.1 → 60.7 ms |
 | `dither` | 0 | **hardware dithering off** | No hardware dithering with `GL_DITHER` (enabled by default in OpenGL): visible bands instead of pattern at 16 bpp; `dither=1` enables chip dithering and disables `alphazero` then | about 0.7 fps (alphazero active) |
-| `tex32` | 0 | **16-bit textures** | Textures without explicit size (`GL_RGB`, `GL_RGBA`) use RGB565/ARGB4444 instead of 8888: lower texture color depth, like TNT2-class 16 bpp drivers | less card memory and bandwidth |
+| `tex32` | 0 | **16-bit textures** | Textures without explicit size (`GL_RGB`, `GL_RGBA`) use RGB565/ARGB4444 instead of 8888: lower texture color depth, like TNT2-class 16 bpp drivers. Same with a 32 bpp desktop | less card memory and bandwidth; Quake 3 in 32 bpp with `tex32=1`: 640×480 45.7 → 44.3 fps |
 | `lodfix` | 1 | **on** | Mipmap level choice shifted by +2/32…+3/32 so thresholds match OpenGL rule (chip underestimates lambda by 0–0.086). Image closer to OpenGL than without fix; GLBENCH unchanged | — (correctness) |
-| `alphaclip=1` | 2 | off (old version) | Clip large sprites to octagon with new vertices: 139–487 px in GLBENCH, over 150/255 in game | replaced by mode 2 |
-| `alphaclip=3` | 2 | off, experimental | Bands for 64×64 splashes, up to 9/255 channel change | GLBENCH u 25.24 → 24.07 ms, [docs/36](36-blood-splatter.md) |
+| `alphaclip=1` | 2 | off (old version) | Clip large sprites to octagon with new vertices: 139–487 px in GLBENCH, over 150/255 in game; with Z24S8 works like 2 ([docs/42](42-opengl-32bpp.md)) | replaced by mode 2 |
+| `alphaclip=3` | 2 | off, experimental | Bands for 64×64 splashes, up to 9/255 channel change; Z16 only, with Z24S8 works like 2 | GLBENCH u 25.24 → 24.07 ms, [docs/36](36-blood-splatter.md) |
 | `alphacut=N` | 0 | off | Skip fragments with alpha ≤ N/255 during blending (smoke, blood, particles); each pixel changes by at most N/255 | 1024×768 23.4 → 24.4 fps at N=32 |
 | `texstrip` | 1 | **on** (level 1, since 23.12.2026) | Large triangles with a rotated texture drawn in vertical strips ([docs/41](41-texture-strips-plan.md)): up to about 1% of pixels by one RGB565 level. 1: one texture, Z unchanged; 2: two textures as well, isolated pixels with Z one step off | GLExcess scene 11 12 → 31 fps, overall +5%; Quake 3 1024×768 `r_picmip 0` with `2` 27.8 → 28.8 fps |
+| `z16` | 0 | off | 32 bpp only ([docs/42](42-opengl-32bpp.md)): offer only formats with a 16-bit Z buffer. Z precision as in 16 bpp (close surfaces may flicker), no stencil | Quake 3 in 32 bpp: 640×480 45.7 → 55.0 fps, 1024×768 15.5 → 21.3 fps |
+| `zslice=N` | 0 | off | 32 bpp with 24+8 Z only ([docs/42](42-opengl-32bpp.md)): Z buffer cleared every N-th frame (N = 2, 4, 8, 16), Z loses 1–4 of its 24 bits, stencil stays. GLBENCH scenes unchanged beyond chip noise | Quake 3 in 32 bpp with `zslice=8`: 640×480 45.7 → 47.9 fps, 1024×768 15.5 → 16.5 fps |
 | `frontsort` | 0 | off | Sort opaque groups nearest-first: changes draw order, effect like `bgdefer` | none with `bgdefer=1`, slower at 640×480 (W3.2) |
 | `sqclip=2` | 1 | off (mode 1 default) | Also clip black corners of large lights without mipmaps; not tested on Tecra | unknown |
 | `tri=0`, `tex=0`, `hw=0`, `vram=0` | 1 | off (chip renders) | Mesa software rendering (swrast) partly or entirely: different filtering, LOD, and rounding, many times slower | — (reference, diagnostics) |
@@ -44,11 +46,11 @@
 | `cmdreuse` | 0 | off | Skips repeated headers of subsequent triangles in one list. Independent of `vreuse`. [Validation](31-triangle-command-continuation.md) | 4 B per skipped header before alignment |
 | `alphazero` | 1 | on (only without dithering) | Alpha > 0 test during blending where transparent fragment changes nothing | disables itself with `dither=1` (otherwise image would change) |
 | `sqclip` | 1 | on | Dynamic lights clipped to square texture with black edge | 1024×768 22.7 → 23.4 fps |
-| `lazyfinish` | 1 | **on** (since 20.12.2026, user decision) | `glFlush`, `glFinish`, and copy do not wait for chip; **deviation from** `glFinish` specification (profile E, docs/27): returns before chip work ends (ICD pixel readback, GDI in `.drv`, and HAL still wait for lists). Waiting `glFinish` variant adds nothing in Quake 3 because game calls `glFinish` each frame (average 2.7 ms wait) | with `flip=1` (20.12.2026): 640×480 fullscreen 51.1 → 60.0 fps, 1024×768 24.8 → 29.2, 640×480 window 48.3 → 57.5 |
+| `lazyfinish` | 1 | **on** (since 20.12.2026, user decision) | `glFlush`, `glFinish`, and copy do not wait for chip; **deviation from** `glFinish` specification (profile E, docs/27): returns before chip work ends (ICD pixel readback, GDI in `.drv`, and HAL still wait for lists already handed to the chip; a program that reads the screen through GDI right after SwapBuffers may still see the previous frame, because the ICD thread launches the last copy a moment later). Waiting `glFinish` variant adds nothing in Quake 3 because game calls `glFinish` each frame (average 2.7 ms wait) | with `flip=1` (20.12.2026): 640×480 fullscreen 51.1 → 60.0 fps, 1024×768 24.8 → 29.2, 640×480 window 48.3 → 57.5 |
 | `flip` | 1 | **on** (since 20.12.2026) | In fullscreen, change image origin instead of copying | alone: 640×480 51.1 → 51.0 fps, 1024×768 24.8 → 25.3; gain mainly with `lazyfinish=1` |
 | `flipbufs` | 3 | **three buffers** (since 20.12.2026) | With `flip=1`, triple buffering: next frame draws to buffer removed from screen a frame earlier and does not wait for screen change acceptance. No vsync, so no extra control latency; 0.6 MB (640×480) to 1.5 MB (1024×768) extra card memory. If memory is short: two buffers | Quake 3 640×480 fullscreen 59.7 → 61.6 fps, 1024×768 unchanged (29.7); Serious Sam 48.7 → 49.6 |
-| `texstage` | 1 | on | Change texture in use through staging buffer and 2D copy in list, without waiting for chip (16 bpp desktop) | Quake 2 with `sgis=1` 39.1 → 42.4 fps |
-| `agptex` | 1 | on (since 20.12.2026) | When card memory fills, new texture goes to AGP memory (DirectDraw heap, AGP address in level registers, flag 2 in 0x2D0C/0x2D04) instead of evicting others; eviction only when AGP is full. `agptex=2`: diagnostic, AGP first. `agptex=3`: diagnostic, AGP first only for single-level textures (lightmaps; Quake 3 time unchanged, [38](38-second-texture-unit.md)). GLBENCH image with textures in AGP identical ([docs/09](09-opengl-performance-16bpp.md)) | Quake 3 `r_picmip 0`: 640×480 44.3 → 46.6 fps, 1024×768 22.5 → 23.4, no evictions; `r_picmip 1` unchanged. Upload to AGP fast with `agpwc=1` |
+| `texstage` | 1 | on | Change texture in use through staging buffer and 2D copy in list, without waiting for chip | Quake 2 with `sgis=1` 39.1 → 42.4 fps |
+| `agptex` | 1 | on (since 20.12.2026) | In 32 bpp new textures go to AGP right away, and textures changed during the game move back to the card ([docs/42](42-opengl-32bpp.md)). In 16 bpp: when card memory fills, new texture goes to AGP memory (DirectDraw heap, AGP address in level registers, flag 2 in 0x2D0C/0x2D04) instead of evicting others; eviction only when AGP is full. `agptex=2`: diagnostic, AGP first. `agptex=3`: diagnostic, AGP first only for single-level textures (lightmaps; Quake 3 time unchanged, [38](38-second-texture-unit.md)). `agptex=4`: card first in 32 bpp too. GLBENCH image with textures in AGP identical ([docs/09](09-opengl-performance-16bpp.md)) | Quake 3 `r_picmip 0`: 640×480 44.3 → 46.6 fps, 1024×768 22.5 → 23.4, no evictions; `r_picmip 1` unchanged. Upload to AGP fast with `agpwc=1`. In 32 bpp 640×480 44.1 → 46.0 fps |
 | `sgis` | 0 | off | `GL_SGIS_multitexture` in `GL_EXTENSIONS` | Quake 2 3.14 with it 42.4 fps, without 51.3 |
 | `zskip=1`/`2` | 0 | off | Z bounds in RAM; 2 removes Z test for proven triangles | 1024×768 −0.33 ms, 640×480 +1.9 ms CPU |
 
@@ -62,8 +64,8 @@ Settings apply to all programs, with no per-game exceptions. `flip=1` with `lazy
 | `frametimes` | 0 | Times between SwapBuffers in log (requires `log=1`) |
 | `coverage=1`/`2`/`3`/`4` | 0 | Profile area, UV corners, Z16 samples, triangles for `texstrip` (requires `log=1`, enables `frametimes`) |
 | `cpuprof` | 0 | CPU profile of array path, W4.0 (requires `log=1`, about 0.5 ms/frame overhead) |
-| `grid` | 0 | 32×32 back-buffer samples at each SwapBuffers to `GRID.BIN` (waits for chip) |
-| `fullshot=N,N,…` | empty | With `grid=1`: full dumps of specified frames to `Fnnnnn.RAW` |
+| `grid` | 0 | 32×32 back-buffer samples at each SwapBuffers to `GRID.BIN` (waits for chip); samples in 16 bpp only |
+| `fullshot=N,N,…` | empty | With `grid=1`: full dumps of specified frames to `Fnnnnn.RAW`, in 16 and 32 bpp (buffer pixels, 2 or 4 bytes) |
 | `delayus=N` | 0 | Wait N µs at SwapBuffers (align run speeds) |
 | `guardlim=N` | 2048 | Guard band `guard` limit in pixels |
 | `zmargin=N` | 8 | Z margin (Z16 units) for `zskip` and `bgdefer` |
@@ -88,7 +90,7 @@ Settings apply to all programs, with no per-game exceptions. `flip=1` with `lazy
 
 ## 5. Default configuration summary
 
-Enabled and image-changing: `guard=1`, `bgdefer=1`, `alphaclip=2`, `texstrip=1`, `lodfix=1` (toward OpenGL), and `dither=0` and `tex32=0` (16 bpp quality choices). Since 20.12.2026 fast profile: `lazyfinish=1` (`glFinish` without waiting for chip) and `flip=1`; earlier profile matched `glFinish` (`lazyfinish=0`, no `flip`). Textures go to AGP after card memory fills (`agptex=1`).
+Enabled and image-changing: `guard=1`, `bgdefer=1`, `alphaclip=2`, `texstrip=1`, `lodfix=1` (toward OpenGL), and `dither=0` and `tex32=0` (16 bpp quality choices). Since 20.12.2026 fast profile: `lazyfinish=1` (`glFinish` without waiting for chip) and `flip=1`; earlier profile matched `glFinish` (`lazyfinish=0`, no `flip`). Textures go to AGP after card memory fills (`agptex=1`), and right away in 32 bpp. In 32 bpp Z has 24 bits plus stencil; `z16=1` and `zslice=8` trade part of that precision for speed.
 
 ## 6. “3D Driver” tab in Display Properties
 

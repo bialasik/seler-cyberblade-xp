@@ -86,7 +86,7 @@ $(B)/%.o: %.c $(PATCHED)
 $(OWN_O): tgl.h
 $(B)/coverage.o $(B)/hwtri.o: overdraw.h
 $(B)/hwtri.o $(B)/hwtex.o: alphaband.h zbound.h
-$(B)/hwtri.o: front.h zbound.h zband.h tricmd.h texstrip.h
+$(B)/hwtri.o: front.h zbound.h zband.h tricmd.h texstrip.h sqband.h
 # Prywatna diagnostyka Quake III, osobne katalogi wynikowe (docs/35).
 ifneq ($(filter probe scan,$(WORLD)),)
 ifeq ($(B),build)

@@ -103,10 +103,10 @@ orientację; drugą da się uzyskać zamianą kolejności wierzchołków (do spr
 | Rejestr | Zawartość | Pewność |
 | --- | --- | --- |
 | 0x2C50 | adres celu w pamięci karty (bajty) | pewne |
-| 0x2C54 | pitch celu w bajtach, przy wymianie pitch oba sterowniki czyszczą bity 0–12. Przy COPY w bitach 16–31 jest 0x0C11 dla 565, 0x0C32 dla XRGB8888 i 0x0C33 dla ARGB8888 | 565 z pomiaru, 32 bpp z [analizy 6046 i 6077](13-architektura-i-wydajnosc.md) |
-| 0x2C80 | prostokąt obcinania w pionie: bity 0–10 = dół (wiersz za prostokątem), 16–26 = góra, bit 15 = 1; oryginał wpisuje dół = wysokość celu, góra = 0 | pewne (G1; góra z ICD Tridenta 6077, nożyczki w `GLBENCH x`) |
-| 0x2C84 | prostokąt obcinania w poziomie: bity 0–10 = prawa (kolumna za prostokątem), 16–26 = lewa, bit 29 = 1 | pewne (jw.) |
-| 0x2C94 | maska zapisu koloru w układzie bitów ARGB 8888 także przy celu 565 (0x00FF0000 = R, 0x0000FF00 = G, 0x000000FF = B; 0 = bez zapisu koloru) | pewne (`GLBENCH x`, 13.12.2026: maska 0xF800 zapisała G) |
+| 0x2C54 | pitch celu w bajtach, przy wymianie pitch oba sterowniki czyszczą bity 0–12. Przy COPY w bitach 16–31 jest 0x0C11 dla 565, 0x0C32 dla XRGB8888 i 0x0C33 dla ARGB8888 | pewne (32 bpp: `GLBENCH B`, 23.12.2026, [42](42-opengl-32bpp.md)) |
+| 0x2C80 | prostokąt obcinania w pionie: bity 0–10 = dół (wiersz za prostokątem), 16–26 = góra, bit 15 = 1; oryginał wpisuje dół = wysokość celu, góra = 0. Inna góra zmienia też Z rysowanych trójkątów (do 3 kroków 2⁻²⁴ i ułamek nachylenia), bo układ zaczyna liczyć od innego wiersza; dół, lewa i prawa Z nie zmieniają ([42](42-opengl-32bpp.md), sekcja 5) | pewne (G1; góra z ICD Tridenta 6077, nożyczki w `GLBENCH x`, wpływ na Z w `GLBENCH G`) |
+| 0x2C84 | prostokąt obcinania w poziomie: bity 0–10 = prawa (kolumna za prostokątem), 16–26 = lewa, bit 29 = 1 przy celu 565, 0 przy celu 32 bpp (tak zapisuje HAL 6046) | pewne (jw.) |
+| 0x2C94 | maska zapisu koloru w układzie bitów ARGB 8888 także przy celu 565 (0x00FF0000 = R, 0x0000FF00 = G, 0x000000FF = B; 0 = bez zapisu koloru). Przy celu ARGB8888 dwie wartości nie działają jak maska: 0x00FFFFFF zapisuje alfę 0, a 0xFF000000 nic nie zapisuje. Samo RGB i samą alfę robi mieszanie (niżej) | pewne (`GLBENCH x`, 13.12.2026: maska 0xF800 zapisała G; `GLBENCH B`, 23.12.2026) |
 | 0x2C24 | adres bufora Z (bajty) | pewne |
 | 0x2C28 | bity 0–12 = pitch Z w bajtach; bit 13 = 1 zawsze; bity 16–17 = format (0 = 16 bit, 3 = 24 bit Z + 8 bit szablonu); bit 28 = bufor W; bity 29–31 = funkcja Z | pewne |
 | 0x2C2C | stała 0x70000000 wysyłana przed buforem Z | pewne |
@@ -160,8 +160,8 @@ Bit 5 (klucz koloru tekstury) nie zapalił się, bo tekstura testowa nie miała 
 **0x2C34**: bity 29–31 = funkcja testu alfa, bity 16–23 = wartość odniesienia (pewne).
 **0x2C30, 0x2C38**: zero we wszystkich przebiegach.
 
-**0x2C3C, współczynniki mieszania** (pewne dla celu 565): bity 16–31 = współczynnik źródła,
-bity 0–15 = współczynnik celu, ten sam kod w obu połówkach.
+**0x2C3C, współczynniki mieszania** (pewne dla 565, XRGB8888 i ARGB8888): bity 16–31 = współczynnik
+źródła, bity 0–15 = współczynnik celu, ten sam kod w obu połówkach.
 
 | Współczynnik | Kod |
 | --- | --- |
@@ -173,14 +173,21 @@ bity 0–15 = współczynnik celu, ten sam kod w obu połówkach.
 | 1 − alfa źródła | 0x4920 |
 | kolor celu | 0x1040 |
 | 1 − kolor celu | 0x5140 |
-| alfa źródła z nasyceniem (jako źródło) | 0x0100 |
+| alfa celu | 0x0C40 |
+| 1 − alfa celu | 0x4D40 |
+| alfa źródła z nasyceniem (jako źródło) | 0x1500, bez alfy celu 0x0100 |
 
-Wzór: bity 5 i 6 wybierają piksel (0x20 źródło, 0x40 cel), bity 10, 11, 12 wybierają składową
-(kolor źródła, alfa źródła, kolor celu), a „1 −” dokłada 0x4100 (prawdopodobne). Cel 565 nie ma
-alfy, więc oryginał zamienia alfę celu na jedynkę (0x4100), a 1 − alfa celu na zero.
-ICD i HAL 6077 zawierają 0x0C40 dla alfy celu, 0x4D40 dla jej dopełnienia
-i 0x1500 dla SRC_ALPHA_SATURATE ([13](13-architektura-i-wydajnosc.md)).
-Wynik na celu z alfą wymaga potwierdzenia na Tecrze. D3D BOTHSRCALPHA i
+Budowa kodu (pewne, `GLBENCH B`, wszystkie 72 pary na trzech formatach celu): bity 10–14
+(maska 0x7C00) to współczynnik koloru, a bity 5–8 (0x01E0) osobny współczynnik alfy.
+
+| Pole | 0 | 1 | 2 | 3 | 4 | 5 | „1 −” |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| kolor, bity 10–12 | zero | kolor źródła | alfa źródła | alfa celu | kolor celu | min(As, 1 − Ad) | bit 14 |
+| alfa, bity 5–6 | zero | alfa źródła | alfa celu | | | | bit 8 |
+
+„1 − zero” to jeden (0x4100). Oba pola można złożyć z różnych kodów, więc układ sam robi
+`glBlendFuncSeparate`. Tak samo zachowuje się kolor albo alfę celu: pole z parą zero, jeden.
+Cel bez alfy: oryginał zamienia alfę celu na jedynkę (0x4100), a 1 − alfa celu na zero. D3D BOTHSRCALPHA i
 BOTHINVSRCALPHA to złożenie dwóch kodów.
 
 ## Mgła
@@ -358,7 +365,6 @@ z dowolnym argumentem.
 
 - Który wierzchołek daje kolor przy cieniowaniu płaskim (bit 5 komendy).
 - Słowa punktów i linii.
-- Alfa celu w mieszaniu (cel 32 bit) i kodowanie celu 32 bit w 0x2C54.
 - Format Z 32 bit bez szablonu.
 - Czy 0x2D00 ma dwa banki wybierane bitem 7.
 - Klucz koloru tekstury (0x2C04 bit 5) i jego rejestry.

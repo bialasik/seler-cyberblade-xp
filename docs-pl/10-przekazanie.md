@@ -3,6 +3,15 @@
 Dokument dla kolejnego agenta. Zasady prawne i bezpieczeństwa są w `CLAUDE.md`; tutaj jest to,
 czego nie widać w kodzie: stan stanowiska, sposób pracy, wyniki, ślepe uliczki i otwarte tematy.
 
+**Aktualizacja 23.12.2026 (32 bpp).** [OpenGL w 32 bpp](42-opengl-32bpp.md): ICD rysuje układem także
+przy celu 32 bpp, w oknie i z Flipem, z buforem Z24S8 albo Z16, z szablonem i alfą celu. Quake 3
+`demo001` w 32 bpp z Z24S8: 45,7 fps w 640×480 i 15,5 w 1024×768, 16 bpp bez zmian. Ogranicza
+przepustowość pamięci karty, nie sterownik. Opcje dla szybkości, domyślnie wyłączone: `z16=1`
+(55,0 i 21,3 fps) i `zslice=8` (47,9 i 16,5 fps). Po drodze naprawione dwa błędy: swrast z Z16
+czytał i zapisywał pamięć DOS-u (linie z wzorkiem i wygładzone, także w 16 bpp), a `sqclip`
+i `alphaclip` przy Z24S8 gubiły piksele, bo górna krawędź nożyczek zmienia w układzie Z trójkąta.
+Nowe testy: `GLBENCH` `h H A D B E G`, `PIPETEST f g z`.
+
 **Aktualizacja 22.12.2026 (potoki i szyna).** [Potoki, szyna, pamięć podręczna tekstur](40-potoki-i-szyna.md):
 oba potoki pracują (1,99 piksela na takt przy 133 MHz), szyna pamięci ma 64 bity i nie ma drugiego
 portu. Rezerwa to tekstury biegnące w poprzek wierszy ekranu: rysowanie pasami 64 px skraca czas
@@ -85,10 +94,11 @@ Priorytetem jest wydajność przy zachowaniu zgodności w wielu programach.
 - Na Tecrze teraz:
   - `C:\WINDOWS\SYSTEM\TRID9910.DLL`: nasz pośrednik HAL, `C:\TRIDTEST\HAL.INI`: `mode=new`, grupy
     `blt lock flip status queue` włączone (nie zmieniany w ostatnich sesjach).
-  - `C:\WINDOWS\SYSTEM\TRIDGL.DLL`: ICD z 23.12.2026, `texstrip=1`, `lazyfinish=1` i `flip=1` domyślnie
-    (`docs/29`), 2 077 696 B, SHA-256 `1faaff36…`; wydanie v0.1.9 plus dwie niezacommitowane zmiany w `gl/`
-    (powtórzone prostokąty w pbufferze, zapis `GRID.BIN`).
-  - `C:\TRIDTEST\TRIDGL.INI`: `[gl] log=1`, `null=0`, `vram=1`, `zalways=1` (log do `C:\TRIDTEST\TRIDGL.LOG`).
+  - `C:\WINDOWS\SYSTEM\TRIDGL.DLL`: ICD z 23.12.2026 z obsługą 32 bpp (`docs/42`), `texstrip=1`,
+    `lazyfinish=1` i `flip=1` domyślnie (`docs/29`), 2 095 616 B, SHA-256 `138fd035…`. Zawiera też dwie
+    starsze zmiany w `gl/` (powtórzone prostokąty w pbufferze, zapis `GRID.BIN`). Poprzedni ICD (`1faaff36…`):
+    `C:\TRIDTEST\TGLPRE32.BAK` i `work/tecra/bak-tridgl-pre32/`.
+  - `C:\TRIDTEST\TRIDGL.INI`: `[gl] log=1` (log do `C:\TRIDTEST\TRIDGL.LOG`).
   - Quake 3 Arena Demo 1.11 w `C:\Q3ADEMO` (uruchamiać z `--cwd C:\Q3ADEMO`, inaczej brak
     `default.cfg`). W `DEMOQ3\SCREENSHOTS` i `C:\TRIDTEST\Q3G0` leżą stare zrzuty do usunięcia.
   - Programy testowe w `C:\TRIDTEST` (`GLBENCH.EXE` z opcjami `z`, `p`, `m`, `l`, `MMIOSCAN.EXE`, ...).
@@ -164,8 +174,8 @@ Opisy w `docs/09`, kod nieudanych prób w `git stash`:
    w oknie (E1), zmiany trybu, wygaszony ekran (Blt zwraca `DDERR_SURFACEBUSY`, odczyt pamięci
    karty daje jedynki), długie pętle stabilności, zestaw zgodności OpenGL (glean). Test DOS wymaga
    użytkownika przy Tecrze.
-2. **32 bpp:** dziś bufory 32-bitowe rysuje procesor (`eval_buffers` w `gl/hwtri.c` przyjmuje
-   tylko 565). Kodowanie celu 32-bitowego jest w `docs/08`.
+2. **32 bpp:** zrobione ([docs/42](42-opengl-32bpp.md)). Zostaje decyzja użytkownika, czy `zslice=8` ma być
+   domyślne (Z 21 zamiast 24 bitów).
 3. **Wydajność 1024×768:** `coverage=3` zmierzył ok. 325 tys. nadpisań
    świata na klatkę i 0,6 tys. pikseli powtórnego Clear bez użycia. Patrz koniec
    docs/09. Na Tecrze jest ICD z poprawką powrotu na pulpit po Flipie

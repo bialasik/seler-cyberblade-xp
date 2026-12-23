@@ -73,10 +73,10 @@ Established from original path B code (compare indices with previous triangle) a
 | Register | Contents | Confidence |
 | --- | --- | --- |
 | 0x2C50 | render target address in card memory (bytes) | certain |
-| 0x2C54 | target pitch in bytes; on pitch change both drivers clear bits 0–12. For COPY, bits 16–31 are 0x0C11 for 565, 0x0C32 for XRGB8888, 0x0C33 for ARGB8888 | 565 measured; 32 bpp from [analysis of 6046 and 6077](13-architecture-and-performance.md) |
-| 0x2C80 | vertical clip rectangle: bits 0–10 = bottom (row after rectangle), 16–26 = top, bit 15 = 1; original writes bottom = target height, top = 0 | certain (G1; top from Trident 6077 ICD, scissor in `GLBENCH x`) |
-| 0x2C84 | horizontal clip rectangle: bits 0–10 = right (column after rectangle), 16–26 = left, bit 29 = 1 | certain (same) |
-| 0x2C94 | color write mask in ARGB 8888 bit layout even for 565 target (0x00FF0000 = R, 0x0000FF00 = G, 0x000000FF = B; 0 = no color write) | certain (`GLBENCH x`, 13 Dec 2026: mask 0xF800 wrote G) |
+| 0x2C54 | target pitch in bytes; on pitch change both drivers clear bits 0–12. For COPY, bits 16–31 are 0x0C11 for 565, 0x0C32 for XRGB8888, 0x0C33 for ARGB8888 | certain (32 bpp: `GLBENCH B`, 23 Dec 2026, [42](42-opengl-32bpp.md)) |
+| 0x2C80 | vertical clip rectangle: bits 0–10 = bottom (row after rectangle), 16–26 = top, bit 15 = 1; original writes bottom = target height, top = 0. A different top also changes the Z of the triangles drawn (up to 3 steps of 2⁻²⁴ and a fraction of the slope), because the chip starts from a different row; bottom, left and right do not ([42](42-opengl-32bpp.md), section 5) | certain (G1; top from Trident 6077 ICD, scissor in `GLBENCH x`, effect on Z in `GLBENCH G`) |
+| 0x2C84 | horizontal clip rectangle: bits 0–10 = right (column after rectangle), 16–26 = left, bit 29 = 1 for a 565 target, 0 for a 32 bpp target (as HAL 6046 writes it) | certain (same) |
+| 0x2C94 | color write mask in ARGB 8888 bit layout even for 565 target (0x00FF0000 = R, 0x0000FF00 = G, 0x000000FF = B; 0 = no color write). On an ARGB8888 target two values do not act as a mask: 0x00FFFFFF writes alpha 0 and 0xFF000000 writes nothing. RGB only and alpha only are done by blending (below) | certain (`GLBENCH x`, 13 Dec 2026: mask 0xF800 wrote G; `GLBENCH B`, 23 Dec 2026) |
 | 0x2C24 | Z buffer address (bytes) | certain |
 | 0x2C28 | bits 0–12 = Z pitch in bytes; bit 13 = always 1; bits 16–17 = format (0 = 16-bit, 3 = 24-bit Z + 8-bit stencil); bit 28 = W buffer; bits 29–31 = Z function | certain |
 | 0x2C2C | constant 0x70000000 sent before Z buffer | certain |
@@ -125,7 +125,7 @@ Bit 5 (texture color key) was not set because test texture had no key.
 
 **0x2C34:** bits 29–31 = alpha-test function, bits 16–23 = reference value (certain). **0x2C30, 0x2C38:** zero in all runs.
 
-**0x2C3C, blend factors** (certain for 565 target): bits 16–31 = source factor, bits 0–15 = destination factor, same code in both halves.
+**0x2C3C, blend factors** (certain for 565, XRGB8888 and ARGB8888): bits 16–31 = source factor, bits 0–15 = destination factor, same code in both halves.
 
 | Factor | Code |
 | --- | --- |
@@ -137,9 +137,18 @@ Bit 5 (texture color key) was not set because test texture had no key.
 | 1 − source alpha | 0x4920 |
 | destination color | 0x1040 |
 | 1 − destination color | 0x5140 |
-| saturated source alpha (as source) | 0x0100 |
+| destination alpha | 0x0C40 |
+| 1 − destination alpha | 0x4D40 |
+| saturated source alpha (as source) | 0x1500, without destination alpha 0x0100 |
 
-Pattern: bits 5 and 6 choose pixel (0x20 source, 0x40 destination), bits 10, 11, 12 choose component (source color, source alpha, destination color), and “1 −” adds 0x4100 (likely). A 565 destination has no alpha, so original maps destination alpha to one (0x4100), and 1 − destination alpha to zero. ICD and HAL 6077 contain 0x0C40 for destination alpha, 0x4D40 for its complement, and 0x1500 for SRC_ALPHA_SATURATE ([13](13-architecture-and-performance.md)). Result on alpha target must be confirmed on Tecra. D3D BOTH SRC ALPHA and BOTH INVSRCALPHA combine two codes.
+Code layout (certain, `GLBENCH B`, all 72 pairs on three target formats): bits 10–14 (mask 0x7C00) are the color factor, bits 5–8 (0x01E0) a separate alpha factor.
+
+| Field | 0 | 1 | 2 | 3 | 4 | 5 | “1 −” |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| color, bits 10–12 | zero | source color | source alpha | destination alpha | destination color | min(As, 1 − Ad) | bit 14 |
+| alpha, bits 5–6 | zero | source alpha | destination alpha | | | | bit 8 |
+
+“1 − zero” is one (0x4100). The two fields can hold different codes, so the chip does `glBlendFuncSeparate` by itself. Destination color or alpha is preserved the same way: a zero, one pair in its field. For a target without alpha, the original maps destination alpha to one (0x4100) and 1 − destination alpha to zero. D3D BOTH SRC ALPHA and BOTH INVSRCALPHA combine two codes.
 
 ## Fog
 
@@ -282,7 +291,6 @@ In both fields, the low two bits are result scale (1×, 2×, 4×), and adding �
 
 - Which vertex supplies color for flat shading (command bit 5).
 - Point and line words.
-- Destination alpha in blending (32-bit target) and 32-bit target encoding in 0x2C54.
 - 32-bit Z format without stencil.
 - Whether 0x2D00 has two banks selected by bit 7.
 - Texture color key (0x2C04 bit 5) and its registers.

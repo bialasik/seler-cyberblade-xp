@@ -3,7 +3,11 @@
  * Kod własny, kodowanie z docs/08. Tylko rejestry używane na co dzień przez ICD: bez zegarów,
  * timingów i konfiguracji pamięci.
  *
- *   PIPETEST [plik_wyników] [s]        s: tylko paski (szerokość kroku rasteryzatora)
+ *   PIPETEST [plik_wyników] [s|f|g|z]   s: tylko paski (szerokość kroku rasteryzatora)
+ *                                      f: tylko formaty: kolor 16 i 32 bpp razy cztery formaty Z
+ *                                         i bit 29 rejestru 0x2C84 (docs/42)
+ *                                      g: odstęp między początkiem koloru a początkiem Z
+ *                                      z: Z wierzchołka a słowo w buforze Z24S8 (docs/42)
  *
  * Własne listy w pożyczonym buforze AGP (agplist.h), cel 1024x768 poza ekranem. Każdy wariant
  * to N prostokątów na cały cel w jednej liście; czas to najkrótszy z trzech przebiegów.
@@ -64,7 +68,26 @@ static DWORD g_time[NV], g_pix0[NV], g_z0[NV], g_bad[NV];
 static const BYTE g_w[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32 };
 #define NW (sizeof g_w)
 static DWORD g_strip[2][4][NW];
-static DWORD g_fb16, g_only_strips, g_repeat = 2;
+static DWORD g_fb16, g_only_strips, g_only_formats, g_repeat = 2;
+/* [kolor 16/32][format Z][tryb][bit 29] */
+static const BYTE g_fmode[] = { ZNONE, ZREJ, ZTEST, ZWRITE, ZONLYW };
+#define NFM (sizeof g_fmode)
+static const BYTE g_zbytes[4] = { 2, 3, 4, 4 };
+static DWORD g_zfmt, g_no29;                /* format Z z 0x2C28, 0x2C84 bez bitu 29 */
+static struct { DWORD us, pix, z, bad; } g_fmt[2][4][NFM][2];
+/* Odstępy koloru i Z: pole 1024x384, od 1,5 MB co 128 KB, potem drobno co 1 KB. */
+#define GAP_HT      384u
+#define GAP_COARSE  34u
+#define GAP_FINE    16u
+#define GAPS        (GAP_COARSE + GAP_FINE)
+static DWORD g_gaps, g_gap_us[3][GAPS], g_gap_bad;
+/* Z wierzchołka: granice ósmych zakresu, ich sąsiedzi i kilka zwykłych wartości. */
+static const float g_zv[] = { 0.f, 0.125f, 0.25f, 0.375f, 0.5f, 0.625f, 0.75f, 0.875f, 0.99999994f, 1.f,
+                              0.12500001f, 0.24999999f, 0.87499994f, 0.87500006f, 0.1f, 0.3f, 0.7f,
+                              0.9f, 0.999f, 0.00001f, 0.876953125f, 0.751953125f };
+#define NZV (sizeof g_zv / sizeof g_zv[0])
+static DWORD g_zconv, g_zraw[2][NZV];
+static float g_rect_z = 0.5f;
 
 static DWORD bits(float f)
 {
@@ -96,7 +119,7 @@ static DWORD *state(DWORD *p, const struct variant *v, DWORD zoff)
     SET(0x2c04, en);
     SET(0x2c2c, 0x70000000);
     SET(0x2c24, target_off + zoff);
-    SET(0x2c28, WD * 2 | 0x2000u | zf << 29);
+    SET(0x2c28, WD * g_zbytes[g_zfmt] | 0x2000u | g_zfmt << 16 | zf << 29);
     SET(0x2c30, 0);
     SET(0x2c34, v->never ? 0u : 0xe0000000u);
     SET(0x2c38, 0);
@@ -104,7 +127,7 @@ static DWORD *state(DWORD *p, const struct variant *v, DWORD zoff)
     SET(0x2c50, target_off);
     SET(0x2c54, (v->bpp == 32 ? 0x0c320000u : 0x0c110000u) | pitch);
     SET(0x2c80, 0x8000 | HT);
-    SET(0x2c84, 0x20000000 | WD);
+    SET(0x2c84, (g_no29 ? 0u : 0x20000000u) | WD);
     SET(0x2c94, v->cmask ? 0xffffffffu : 0u);
     /* Jak w ICD (gl/hwtri.c): gniazdo 0 dla jednostki 0, gniazdo 1 dla jednostki 1, bez mipmap. */
     for (i = 0; i < v->units; i++) {
@@ -133,7 +156,7 @@ static DWORD *vert(DWORD *p, const struct variant *v, float x, float y)
 
     *p++ = bits(x - 0.5f);
     *p++ = bits(y - 0.5f);
-    *p++ = bits(0.5f);
+    *p++ = bits(g_rect_z);
     *p++ = bits(1.f);
     *p++ = v->blend == ALPHAB ? 0x8000ff00u : v->blend == ADDB ? 0xff000800u : 0xff00ff00u;
     if (v->units) {
@@ -194,6 +217,108 @@ static void restore(void)
     run_list((DWORD)(p - g_buf));
 }
 
+/* Kolor 16 i 32 bpp z każdym formatem Z: sam kolor, Z odrzuca, test, test z zapisem, zapis bez
+ * testu (ALWAYS). */
+static void formats(void)
+{
+    volatile DWORD *c = target.lpSurface;
+    DWORD b, f, m, n, j, *p;
+
+    for (b = 0; b < 2; b++)
+        for (f = 0; f < 4; f++)
+            for (m = 0; m < NFM; m++)
+                for (n = 0; n < 2; n++) {
+                    struct variant v = V[3];
+                    DWORD size = WD * HT * (b ? 4u : 2u), zs = WD * HT * g_zbytes[f], want, bad = 0;
+
+                    if (!m && f)
+                        continue;           /* bez Z format nie ma znaczenia */
+                    v.bpp = b ? 32 : 16;
+                    v.z = g_fmode[m];
+                    g_zfmt = f;
+                    g_no29 = n;
+                    for (j = 0; j < size / 4; j += 977)
+                        c[j] = 0;
+                    if (v.z)
+                        for (j = 0; j < zs / 4; j++)
+                            c[size / 4 + j] = v.z == ZREJ ? 0 : 0xffffffffu;
+                    p = state(g_buf, &v, size);
+                    *p++ = format(&v);
+                    for (j = 0; j < g_repeat; j++)
+                        p = rect(p, &v, 0, 0, WD, HT);
+                    g_fmt[b][f][m][n].us = time_list((DWORD)(p - g_buf));
+                    if (!g_fmt[b][f][m][n].us)
+                        return;
+                    g_fmt[b][f][m][n].pix = want = c[0];
+                    g_fmt[b][f][m][n].z = v.z ? c[size / 4] : 0;
+                    for (j = 0; j < size / 4; j += 977)
+                        bad += c[j] != want;
+                    g_fmt[b][f][m][n].bad = bad + ((want != 0) == (v.z == ZREJ) ? 1000u : 0u);
+                }
+}
+
+static DWORD gap_of(DWORD i)
+{
+    return 0x180000u + (i < GAP_COARSE ? i * 0x20000u : (i - GAP_COARSE) * 1024u);
+}
+
+static void gaps(void)
+{
+    static const struct { BYTE bpp, zfmt; } f[3] = { { 16, 0 }, { 32, 0 }, { 32, 3 } };
+    volatile DWORD *c = target.lpSurface;
+    DWORD i, k, j, *p;
+
+    for (k = 0; k < 3; k++)
+        for (i = 0; i < GAPS; i++) {
+            struct variant v = V[3];
+            DWORD gap = gap_of(i), zs = WD * GAP_HT * g_zbytes[f[k].zfmt];
+
+            if (gap + zs > PROBE_SIDE * PROBE_SIDE * 2u)
+                continue;
+            v.bpp = f[k].bpp;
+            v.z = ZWRITE;
+            g_zfmt = f[k].zfmt;
+            for (j = 0; j < zs / 4; j++)
+                c[gap / 4 + j] = 0xffffffffu;
+            p = state(g_buf, &v, gap);
+            *p++ = format(&v);
+            for (j = 0; j < g_repeat; j++)
+                p = rect(p, &v, 0, 0, WD, GAP_HT);
+            g_gap_us[k][i] = time_list((DWORD)(p - g_buf));
+            if (!g_gap_us[k][i])
+                return;
+            j = c[gap / 4 + zs / 4 - 1];
+            if (j != (g_zfmt ? 0x800000ffu : 0x80008000u))
+                g_gap_bad++;
+        }
+    g_zfmt = 0;
+}
+
+/* Prostokąt o stałym Z, ALWAYS z zapisem; słowo z bufora Z16 i Z24S8. */
+static void zconv(void)
+{
+    volatile DWORD *c = target.lpSurface;
+    struct variant v = V[3];
+    DWORD k, i, zoff = WD * HT * 4u, *p;
+
+    v.bpp = 32;
+    v.z = ZONLYW;
+    for (k = 0; k < 2; k++)
+        for (i = 0; i < NZV; i++) {
+            g_zfmt = k ? 3 : 0;
+            g_rect_z = g_zv[i];
+            c[zoff / 4] = 0x5a5a5a5a;
+            p = state(g_buf, &v, zoff);
+            *p++ = format(&v);
+            p = rect(p, &v, 0, 0, 16, 16);
+            if (!run_list((DWORD)(p - g_buf)))
+                return;
+            g_zraw[k][i] = c[zoff / 4];
+        }
+    g_zfmt = 0;
+    g_rect_z = 0.5f;
+}
+
 static void execute(const char *tests)
 {
     TRIDEV_RING *ring = bench_ring_ptr();
@@ -202,9 +327,26 @@ static void execute(const char *tests)
     DWORD i, j, m, a, *p;
 
     g_only_strips = tests && *tests == 's';
+    g_only_formats = tests && *tests == 'f';
+    g_gaps = tests && *tests == 'g';
+    g_zconv = tests && *tests == 'z';
     g_poll_gap_us = 3;
-    if (target.lPitch < 0 || 0x40000u + WD * HT * 6 > PROBE_SIDE * PROBE_SIDE * 2u) {
+    if (target.lPitch < 0 || 0x40000u + WD * HT * 8 > PROBE_SIDE * PROBE_SIDE * 2u) {
         g_stuck = 1;
+        return;
+    }
+    if (g_gaps || g_zconv) {
+        if (g_gaps)
+            gaps();
+        else
+            zconv();
+        restore();
+        return;
+    }
+    if (g_only_formats) {
+        formats();
+        g_zfmt = g_no29 = 0;
+        restore();
         return;
     }
     /* Tekstury: jeden kolor (biały), żeby wynik był znany niezależnie od filtra. */
@@ -278,10 +420,43 @@ static void execute(const char *tests)
 
 static void report(void)
 {
-    DWORD i, m, a;
+    DWORD i, m, a, f;
 
     out("cel %08lx, %lux%lu, %lu warstw na liste, MCLK %lu kHz (z SR16/SR17)\r\n",
         target_off, WD, HT, g_repeat, MCLK_KHZ);
+    if (g_gaps) {
+        out("odstep;kolor 16 Z16 us;kolor 32 Z16 us;kolor 32 Z24S8 us (1024x%lu, zle Z: %lu)\r\n",
+            GAP_HT, g_gap_bad);
+        for (i = 0; i < GAPS; i++)
+            out("%06lx;%lu;%lu;%lu\r\n", gap_of(i), g_gap_us[0][i], g_gap_us[1][i], g_gap_us[2][i]);
+        return;
+    }
+    if (g_zconv) {
+        out("Z wierzcholka (bity float);Z16 (dwa piksele);Z24S8;Z24 razy 2^24;razy 2^24-1\r\n");
+        for (i = 0; i < NZV; i++)
+            out("%08lx;%08lx;%08lx;%08lx;%08lx\r\n", bits(g_zv[i]), g_zraw[0][i], g_zraw[1][i],
+                (DWORD)(g_zv[i] * 16777216.0), (DWORD)(g_zv[i] * 16777215.0 + 0.5));
+        return;
+    }
+    if (g_only_formats) {
+        static const char *const zn[4] = { "16", "24", "32", "24+8" };
+        static const char *const mn[NFM] = { "bez Z", "Z odrzuca", "Z test", "Z test+zapis",
+                                              "Z zawsze+zapis" };
+
+        out("kolor;Z;tryb;bit 29: us;Mpix/s;piksel;Z;bledy;bez bitu 29: us;Mpix/s;bledy\r\n");
+        for (i = 0; i < 2; i++)
+            for (f = 0; f < 4; f++)
+                for (m = f ? 1 : 0; m < NFM; m++) {
+                    DWORD t = g_fmt[i][f][m][0].us, u = g_fmt[i][f][m][1].us;
+                    DWORD pix = WD * HT * g_repeat;
+
+                    out("%s;%s;%s;%lu;%lu;", i ? "32" : "16", zn[f], mn[m], t, t ? pix / t : 0);
+                    out("%08lx;%08lx;%lu;", g_fmt[i][f][m][0].pix, g_fmt[i][f][m][0].z,
+                        g_fmt[i][f][m][0].bad);
+                    out("%lu;%lu;%lu\r\n", u, u ? pix / u : 0, g_fmt[i][f][m][1].bad);
+                }
+        return;
+    }
     out("nazwa;us;Mpix/s;setne piksela na takt;piksel;Z;bledy\r\n");
     for (i = 0; !g_only_strips && i < NV; i++) {
         DWORD pix = WD * HT * g_repeat, t = g_time[i];

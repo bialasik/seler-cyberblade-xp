@@ -45,6 +45,8 @@ struct ttex {
     int tf;                         /* TGL_TF_* poziomów w karcie */
     DWORD code;
     int first, nlev;                /* poziomy first .. first + nlev - 1 w karcie */
+    GLint maxlev;                   /* _MaxLevel i format poziomów, dla których to policzono; */
+    gl_format mfmt;                 /* ważne przy nlev, dirty == 0; NONE: tekstura z paletą */
     GLuint w[HWTEX_MAXLEV], h[HWTEX_MAXLEV];
     struct tgl_tsurf lev[HWTEX_MAXLEV];
     DWORD bytes;
@@ -55,6 +57,7 @@ struct ttex {
     int used;                       /* trafiła do listy od ostatniego końca pracy układu */
     DWORD used_epoch;               /* numer listy, w której była ostatnio */
     DWORD frame;
+    int dynamic;                    /* zmieniana po pierwszym użyciu z AGP: zostaje w karcie */
     DWORD black;                    /* bity poziomów (od first) z czarnym brzegiem (RGB = 0) */
     struct corners corners;
     struct alpha_bounds alpha, light;
@@ -70,7 +73,8 @@ static struct {
     DWORD frame;
     DWORD bytes, peak;
     DWORD loads, load_bytes, evicts, oom, fails, parts;
-    DWORD agp_bytes, agp_peak, agp_tex, agp_oom;    /* agptex: zapas w pamięci AGP */
+    DWORD agp_bytes, agp_peak, agp_tex, agp_oom;    /* tekstury w pamięci AGP (agptex) */
+    DWORD agp_moved;                /* przeniesione z AGP do karty po zmianie */
     DWORD loc_peak;                 /* szczyt w samej pamięci karty (bytes liczy też AGP) */
     int logged;
     DWORD shared_hash;              /* skrót palety wspólnej, 0: nieznany */
@@ -368,11 +372,23 @@ static int tex_alloc_in(struct ttex *t, int agp)
     return 0;
 }
 
-/* Najpierw pamięć karty. Gdy jej brak, przy agptex sterta AGP (bez usuwania innych tekstur,
- * docs/09); dopiero gdy i tam brak miejsca, usuwamy najdawniej użytą teksturę i próbujemy
- * od nowa. agptex=2 (diagnoza): najpierw AGP, potem karta. agptex=3 (diagnoza, docs/38):
- * najpierw AGP tylko dla tekstur z jednym poziomem (mapy światła Quake 3), żeby ich odczyt
- * przez drugą jednostkę nie konkurował z Z i kolorem o pamięć karty. */
+/* Czy tekstura ma iść najpierw do AGP. W 32 bpp kolor i Z zajmują całą szynę pamięci karty,
+ * a tekstury z AGP przychodzą drugą drogą (docs/42). Tekstury zmieniane w trakcie gry zostają
+ * w karcie, bo tylko tam zmiana idzie kopią 2D w liście, bez czekania na układ. W 16 bpp
+ * najpierw karta. agptex=2 (diagnoza): zawsze AGP, 3 (docs/38): tylko tekstury z jednym
+ * poziomem, 4: zawsze karta. */
+static int agp_first(const struct ttex *t)
+{
+    switch (tgl_cfg.agptex) {
+    case 1:  return !t->dynamic && tgl_surf_desktop_bpp() == 32;
+    case 2:  return 1;
+    case 3:  return t->nlev == 1;
+    default: return 0;
+    }
+}
+
+/* Pamięć według agp_first, a gdy w niej brak miejsca, druga (bez usuwania innych tekstur,
+ * docs/09); dopiero gdy i tam brak, usuwamy najdawniej użytą teksturę i próbujemy od nowa. */
 static int tex_alloc(struct ttex *t, struct ttex *keep)
 {
     int i, r, agp = 0, synced = 0;
@@ -380,7 +396,7 @@ static int tex_alloc(struct ttex *t, struct ttex *keep)
     t->bytes = 0;
     for (;;) {
         int k, n = 0, order[2];
-        order[n++] = tgl_cfg.agptex == 2 || (tgl_cfg.agptex == 3 && t->nlev == 1);
+        order[n++] = agp_first(t);
         if (tgl_cfg.agptex)
             order[n++] = !order[0];
         r = 1;
@@ -575,8 +591,8 @@ static void tex_load(struct ttex *t, int i, const struct tdst *to)
  * tekstury, więc układ zmienia ją w kolejności z rysowaniem (mapy świateł Quake 2 przy
  * światłach dynamicznych: kilkanaście zmian na klatkę). Wiersze bufora przydzielane po kolei;
  * wiersz wolny, gdy lista z jego kopią jest skończona (epoki list jak przy teksturach).
- * Silnik 2D kopiuje piksele pulpitu, więc tylko przy pulpicie 16 bpp; teksele 8 i 32 bit
- * jako pary albo połówki pikseli 16 bit.
+ * Kopie zawsze w formacie 16 bpp, także przy pulpicie 32 bpp (format należy do operacji 2D,
+ * docs/42); teksele 8 i 32 bit jako pary albo połówki pikseli 16 bit.
  */
 #define STAGE_W     512             /* pikseli 16 bit w wierszu */
 #define STAGE_H     256
@@ -589,21 +605,6 @@ static struct {
     int nrec;
     DWORD copies, bytes, waits, fallback;
 } st;
-
-static int desk16(void)
-{
-    static int v = -1;
-    static DWORD gen;
-
-    if (v < 0 || gen != tgl_surf_lost_gen) {
-        HDC dc = GetDC(NULL);
-        v = dc && GetDeviceCaps(dc, BITSPIXEL) == 16;
-        if (dc)
-            ReleaseDC(NULL, dc);
-        gen = tgl_surf_lost_gen;
-    }
-    return v;
-}
 
 static int stage_ready(void)
 {
@@ -661,7 +662,7 @@ static int stage_level(struct ttex *t, int i, const struct gl_color_table *pal)
     struct tdst to;
     int y0;
 
-    if (!(t->part & (1u << (t->first + i))) || !desk16() || lv->agp || (lv->off & 15)
+    if (!(t->part & (1u << (t->first + i))) || lv->agp || (lv->off & 15)
         || (lv->pitch & 15) || lv->pitch > 0x3FF0)
         return 0;                           /* kopia 2D tylko do pamięci karty */
     load_rect(t, i, img, &r);
@@ -696,7 +697,7 @@ static int stage_level(struct ttex *t, int i, const struct gl_color_table *pal)
         tex_load(t, i, &to);
     __asm__ __volatile__("lock; addl $0, (%%esp)" ::: "memory");
     if (!tgl_list_copy2d(TGL_SURF2D(lv->off, lv->pitch), (int)x0, (int)r.y0,
-                         TGL_SURF2D(st.s.off, st.s.pitch), 0, y0, (int)w16, (int)h)) {
+                         TGL_SURF2D(st.s.off, st.s.pitch), 0, y0, (int)w16, (int)h, 2)) {
         st.fallback++;
         return 0;                           /* bufor pośredni zapisany na próżno; ładujemy wprost */
     }
@@ -736,6 +737,15 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
         return 0;
     first = obj->BaseLevel;
     img = obj->Image[0][first];
+    /* Bez zmian od ostatniego pełnego sprawdzenia: każda zmiana obrazów gasi to przez dirty (mark),
+     * a wyładowanie przez nlev. Sprawdzanie poziomów od nowa to do 20 linii pamięci na teksturę. */
+    if (t->nlev && !t->dirty && t->first == first && t->maxlev == obj->_MaxLevel && img
+        && img->TexFormat == t->mfmt && t->lost_gen == tgl_surf_lost_gen) {
+        t->part = 0;
+        t->frame = tx.frame;
+        lru_front(t);
+        return &t->layout;
+    }
     if (!img || img->Border || !img->Data || img->Width > 2048 || img->Height > 2048
         || (img->Width & (img->Width - 1)) || (img->Height & (img->Height - 1)))
         return 0;
@@ -786,6 +796,14 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
         if (!same)
             tex_unload(t);
     }
+    mask = (n >= 32 ? ~0u : (1u << n) - 1) << first;
+    if ((t->dirty & mask) && t->nlev && t->lev[0].agp && tgl_cfg.agptex == 1 && !t->dynamic) {
+        t->dynamic = 1;
+        if (tgl_surf_desktop_bpp() == 32) {
+            tex_unload(t);
+            tx.agp_moved++;
+        }
+    }
     /* Zmiana trybu ekranu albo DOS: powierzchnie odtworzone bez zawartości. */
     if (t->nlev && t->lost_gen != tgl_surf_lost_gen) {
         for (i = 0; i < t->nlev; i++) {
@@ -828,7 +846,6 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
         tex_layout(t);
     }
     t->lost_gen = tgl_surf_lost_gen;
-    mask = (n >= 32 ? ~0u : (1u << n) - 1) << first;
     if (t->dirty & mask) {
         hwtri_bg_flush(1);
         for (i = 0; i < n; i++)
@@ -862,6 +879,8 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
     }
     t->dirty = 0;
     t->part = 0;
+    t->maxlev = obj->_MaxLevel;
+    t->mfmt = pal ? MESA_FORMAT_NONE : img->TexFormat;
     t->frame = tx.frame;
     lru_front(t);
 
@@ -932,8 +951,9 @@ void hwtex_log_stats(void)
             tx.parts, tx.evicts, tx.oom, tx.fails);
     if (tx.agp_tex || tx.agp_oom)
         tgl_log("hwtex: w AGP %lu KB (szczyt %lu KB, razem z kartą %lu KB), tekstur umieszczonych"
-                " w AGP %lu, braku miejsca w AGP %lu", tx.agp_bytes >> 10, tx.agp_peak >> 10,
-                tx.peak >> 10, tx.agp_tex, tx.agp_oom);
+                " w AGP %lu, przeniesionych do karty po zmianie %lu, braku miejsca w AGP %lu",
+                tx.agp_bytes >> 10, tx.agp_peak >> 10, tx.peak >> 10, tx.agp_tex, tx.agp_moved,
+                tx.agp_oom);
     if (tx.pal_sets)
         tgl_log("hwtex: zmian palet %lu, przeładowań tekstur z paletą po zmianie zawartości %lu",
                 tx.pal_sets, tx.pal_reloads);

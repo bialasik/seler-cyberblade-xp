@@ -65,7 +65,7 @@ struct tgl_cfg {
     int cpuprof;    /* W4.0: profil CPU ścieżki tablic (cpuprof.c), tylko przy log=1 */
     int grid;       /* diagnostyka: próbki obrazu przy SwapBuffers do GRID.BIN (surf.c) */
     DWORD fullshot[16];     /* przy grid: numery klatek (jak w GRID.BIN) z pełnym zrzutem
-                             * tylnego bufora do C:\TRIDTEST\Fnnnnn.RAW (RGB565, wiersze od góry) */
+                             * tylnego bufora do C:\TRIDTEST\Fnnnnn.RAW (piksele bufora, wiersze od góry) */
     int nfullshot;
     int delayus;    /* diagnostyka: aktywne czekanie przy każdym SwapBuffers (µs), do wyrównania
                      * szybkości przebiegów przy porównaniu obrazu */
@@ -77,13 +77,18 @@ struct tgl_cfg {
     int guardlim;   /* granica pasa w pikselach: -guardlim … guardlim-1 */
     int sgis;       /* 1: GL_SGIS_multitexture w GL_EXTENSIONS (wrappery w icd.c są zawsze) */
     int texstage;   /* 1 (domyślnie): zmiana tekstury w użyciu kopią 2D w liście (hwtex.c), 0: czekanie */
-    int agptex;     /* 1 (domyślnie): po zapełnieniu pamięci karty tekstury w AGP zamiast usuwania
-                     * innych (hwtex.c, docs/09); 2: diagnoza, najpierw AGP; 3: diagnoza, najpierw
-                     * AGP dla tekstur z jednym poziomem (mapy światła, docs/38) */
+    int agptex;     /* 1 (domyślnie): w 16 bpp tekstury w AGP po zapełnieniu pamięci karty (docs/09),
+                     * w 32 bpp najpierw w AGP (docs/42); 2: diagnoza, zawsze najpierw AGP; 3:
+                     * diagnoza, najpierw AGP dla tekstur z jednym poziomem (docs/38); 4: zawsze
+                     * najpierw karta; 0: bez AGP */
     int bgdefer;    /* W3.1: tło Z=1 po pełnym Clear Z16 zbierane i wysyłane po zasłaniającym świecie
                      * (domyślnie 1, 0 wyłącza) */
     int flip;       /* 1 = SwapBuffers w pełnym ekranie przez zmianę początku obrazu (G5) */
     int flipbufs;   /* 2 = dwa bufory Flipu, 3 = potrójny bufor (docs/09) */
+    int z16;        /* 1 = w 32 bpp tylko formaty z buforem Z 16 bit, bez szablonu (docs/42) */
+    int zslice;     /* 2, 4, 8, 16: bufor Z24S8 dzielony na tyle plastrów, prawdziwe czyszczenie co
+                     * tyle pełnych Clear Z do 1 (docs/42); 0 (domyślnie): wyłączone. Zmniejsza
+                     * dokładność Z o 1-4 bity */
     int texstrip;   /* pasy pionowe dla tekstur w poprzek ekranu (texstrip.h, docs/41): 1 = tylko
                      * trójkąty z jedną teksturą, 2 = także z dwiema, 0 = wyłączone; domyślnie 1 */
     int sqclip;     /* 1 = obcinanie trójkątów do kwadratu tekstury z czarnym brzegiem przy
@@ -188,8 +193,11 @@ void  tgl_list_sync(void);                  /* lista do układu i koniec jego pr
 #define TGL_REG(r)  (0x7F88000Fu | (((DWORD)(r) - 0x2000u) / 4u) << 4)
 /* Słowo celu albo źródła silnika 2D (0x2150, 0x2154): offset/16 w karcie, pitch/16 od bitu 22. */
 #define TGL_SURF2D(off, pitch)  ((DWORD)(off) >> 4 | (DWORD)(pitch) >> 4 << 22)
-/* Kopia 16 bpp silnikiem 2D w liście (bez czekania); 1: zapisana. */
-int   tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h);
+/* Format piksela w słowie komendy 2D (0x2124 bity 8-15): 1 = 16 bpp, 2 = 32 bpp. Należy do
+ * operacji, nie do trybu ekranu (tak liczą go HAL i ICD Tridenta 6077, docs/42). */
+#define TGL_FMT2D(cpp)  ((DWORD)((cpp) >> 1) << 8)
+/* Kopia silnikiem 2D w liście (bez czekania), cpp = bajtów na piksel (2 albo 4); 1: zapisana. */
+int   tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h, int cpp);
 
 /* hw.c: profil czasu (G5). Sumy cykli RDTSC i liczby wywołań w kategoriach; kategorie
  * mogą się zawierać (np. TP_FILL w TP_CLEAR, TP_KICKWAIT w TP_FLUSH). */

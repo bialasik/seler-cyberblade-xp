@@ -43,7 +43,7 @@ The chip defect with two textures:
 - On a plane without strips: 0–2 pixels per screen; on a grid of 64 px quads 0–5; on a 32 px grid 15–31. With 64 px strips: 11–300 depending on angle and scale, up to 0.04% of the screen.
 - How many such pixels Quake 3 frames have today was not measured.
 
-**What follows.** Only one texture meets the plan's criterion (identical Z). The option therefore gets two levels: `texstrip=1` for one texture only, `texstrip=2` for two as well. The Quake 3 world uses two textures, so it needs level 2 and a separate image review. Color still differs by at most 2/31.
+**What follows.** Only one texture meets the plan's criterion (identical Z). The option therefore gets two levels: `texstrip=1` for one texture only, `texstrip=2` for two as well. The Quake 3 world uses two textures, so it needs level 2 and a separate image review. Color still differs by at most 2/31. These measurements used Z16. With Z24S8 the left and right scissor edges do not change Z either: 0 pixels on 800 random untextured triangles ([42](42-opengl-32bpp.md), section 5).
 
 Gain with perspective and one texture, 64 px strips: wall 18.8 → 11.6 ms, ceiling 7.9 → 4.5 ms, tilted floor 6.7 → 4.1 ms, plain floor 5.4 → 5.0 ms, random triangles 39.8 → 35.0 and 33.2 → 31.3 ms.
 

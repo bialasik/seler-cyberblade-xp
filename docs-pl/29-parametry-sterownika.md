@@ -23,12 +23,14 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 | `bgdefer` | 1 | **włączone** (od 19.12.2026) | Niebo (Z=1) rysowane po zasłaniającym świecie: kolor nieba przy krawędziach zasłon, kilkadziesiąt pikseli na klatkę o 1–2 poziomy (do 9/255) | 1024×768 24,0 → 24,8 fps |
 | `alphaclip` | 2 | **włączone** (tryb 2, od 19.12.2026) | Duże sprite'y z mieszaniem rysowane z nożyczkami do obrysu niezerowej alfy: 49–163 px w GLBENCH v, do 15/255, jak sam `glScissor` | 1024×768 23,8 → 24,0 fps, p95 63,1 → 60,7 ms |
 | `dither` | 0 | **dithering wyłączony** | Bez sprzętowego ditheringu przy `GL_DITHER` (domyślnie włączonym w OpenGL): w 16 bpp widoczne pasma zamiast rastra; `dither=1` włącza dithering układu i wyłącza wtedy `alphazero` | ok. 0,7 fps (alphazero działa) |
-| `tex32` | 0 | **tekstury w 16 bitach** | Tekstury bez podanego rozmiaru (`GL_RGB`, `GL_RGBA`) w RGB565/ARGB4444 zamiast 8888: mniejsza głębia kolorów tekstur, jak w sterownikach 16 bpp klasy TNT2 | mniej pamięci karty i przepustowości |
+| `tex32` | 0 | **tekstury w 16 bitach** | Tekstury bez podanego rozmiaru (`GL_RGB`, `GL_RGBA`) w RGB565/ARGB4444 zamiast 8888: mniejsza głębia kolorów tekstur, jak w sterownikach 16 bpp klasy TNT2. Tak samo przy pulpicie 32 bpp | mniej pamięci karty i przepustowości; Quake 3 w 32 bpp z `tex32=1`: 640×480 45,7 → 44,3 fps |
 | `lodfix` | 1 | **włączone** | Wybór poziomu mipmapy przesunięty o +2/32…+3/32, żeby progi zgadzały się z regułą OpenGL (układ zaniża lambda o 0–0,086). Obraz bliżej OpenGL niż bez poprawki; GLBENCH z bez zmian | — (poprawność) |
-| `alphaclip=1` | 2 | wyłączone (stara wersja) | Obcinanie dużych sprite'ów do ośmiokąta z nowymi wierzchołkami: 139–487 px w GLBENCH, w grze ponad 150/255 | zastąpione przez tryb 2 |
-| `alphaclip=3` | 2 | wyłączone, eksperyment | Pasy dla rozbryzgów 64×64, do 9/255 zmiany kanału | GLBENCH u 25,24 → 24,07 ms, [docs/36](36-rozbryzgi.md) |
+| `alphaclip=1` | 2 | wyłączone (stara wersja) | Obcinanie dużych sprite'ów do ośmiokąta z nowymi wierzchołkami: 139–487 px w GLBENCH, w grze ponad 150/255; przy Z24S8 działa jak 2 ([docs/42](42-opengl-32bpp.md)) | zastąpione przez tryb 2 |
+| `alphaclip=3` | 2 | wyłączone, eksperyment | Pasy dla rozbryzgów 64×64, do 9/255 zmiany kanału; tylko Z16, przy Z24S8 działa jak 2 | GLBENCH u 25,24 → 24,07 ms, [docs/36](36-rozbryzgi.md) |
 | `alphacut=N` | 0 | wyłączone | Pomija fragmenty z alfą ≤ N/255 przy mieszaniu (dym, krew, cząstki); każdy piksel zmienia się najwyżej o N/255 | 1024×768 23,4 → 24,4 fps przy N=32 |
 | `texstrip` | 1 | **włączone** (poziom 1, od 23.12.2026) | Duże trójkąty z obróconą teksturą rysowane pionowymi pasami ([docs/41](41-plan-pasy-tekstur.md)): do ok. 1% pikseli o jeden poziom RGB565. 1: jedna tekstura, Z bez zmian; 2: także dwie, pojedyncze piksele z Z przesuniętym o krok | GLExcess scena 11 12 → 31 fps, całość +5%; Quake 3 1024×768 `r_picmip 0` z `2` 27,8 → 28,8 fps |
+| `z16` | 0 | wyłączone | Tylko 32 bpp ([docs/42](42-opengl-32bpp.md)): formaty wyłącznie z buforem Z 16 bit. Dokładność Z jak w 16 bpp (przy bliskich powierzchniach może migotać), brak szablonu | Quake 3 w 32 bpp: 640×480 45,7 → 55,0 fps, 1024×768 15,5 → 21,3 fps |
+| `zslice=N` | 0 | wyłączone | Tylko 32 bpp z Z 24+8 ([docs/42](42-opengl-32bpp.md)): bufor Z czyszczony co N-tą klatkę (N = 2, 4, 8, 16), Z traci 1–4 z 24 bitów, szablon zostaje. Sceny GLBENCH bez zmian ponad szum układu | Quake 3 w 32 bpp z `zslice=8`: 640×480 45,7 → 47,9 fps, 1024×768 15,5 → 16,5 fps |
 | `frontsort` | 0 | wyłączone | Sortowanie grup nieprzezroczystych od bliższych: inna kolejność rysowania, efekt jak przy `bgdefer` | przy `bgdefer=1` brak, 640×480 wolniej (W3.2) |
 | `sqclip=2` | 1 | wyłączone (tryb 1 domyślny) | Obcinanie także czarnych narożników dużych świateł bez mipmap; nie sprawdzone na Tecrze | nieznany |
 | `tri=0`, `tex=0`, `hw=0`, `vram=0` | 1 | wyłączone (układ rysuje) | Rysowanie programowe Mesy (swrast) w części albo całości: inne filtrowanie, LOD i zaokrąglenia, wielokrotnie wolniej | — (wzorzec, diagnostyka) |
@@ -52,11 +54,11 @@ wizualnie niewidoczne; zgodnie z zasadą planu (docs/27) włączał je użytkown
 | `cmdreuse` | 0 | wyłączone | Pomija powtórzone nagłówki kolejnych trójkątów w jednej liście. Niezależne od `vreuse`. [Weryfikacja](31-kontynuacja-komend.md) | 4 B na pominięty nagłówek przed wyrównaniem |
 | `alphazero` | 1 | włączone (tylko bez ditheringu) | Test alfa > 0 przy mieszaniu, w którym przezroczysty fragment nic nie zmienia | przy `dither=1` sam się wyłącza (inaczej zmieniałby obraz) |
 | `sqclip` | 1 | włączone | Światła dynamiczne obcięte do kwadratu tekstury z czarnym brzegiem | 1024×768 22,7 → 23,4 fps |
-| `lazyfinish` | 1 | **włączone** (od 20.12.2026, decyzja użytkownika) | `glFlush`, `glFinish` i kopia bez czekania na układ; **odstępstwo od specyfikacji** `glFinish` (profil E, docs/27): wraca przed końcem pracy układu (odczyt pikseli w ICD, GDI w `.drv` i HAL i tak czekają na listy). Wariant z czekającym `glFinish` nic nie daje w Quake 3, bo gra woła `glFinish` co klatkę (średnio 2,7 ms czekania) | z `flip=1` (20.12.2026): 640×480 pełny ekran 51,1 → 60,0 fps, 1024×768 24,8 → 29,2, okno 640×480 48,3 → 57,5 |
+| `lazyfinish` | 1 | **włączone** (od 20.12.2026, decyzja użytkownika) | `glFlush`, `glFinish` i kopia bez czekania na układ; **odstępstwo od specyfikacji** `glFinish` (profil E, docs/27): wraca przed końcem pracy układu (odczyt pikseli w ICD, GDI w `.drv` i HAL i tak czekają na listy już oddane układowi; program, który tuż po SwapBuffers czyta ekran przez GDI, może jednak zobaczyć poprzednią klatkę, bo ostatnią kopię uruchamia dopiero wątek ICD). Wariant z czekającym `glFinish` nic nie daje w Quake 3, bo gra woła `glFinish` co klatkę (średnio 2,7 ms czekania) | z `flip=1` (20.12.2026): 640×480 pełny ekran 51,1 → 60,0 fps, 1024×768 24,8 → 29,2, okno 640×480 48,3 → 57,5 |
 | `flip` | 1 | **włączone** (od 20.12.2026) | W pełnym ekranie zmiana początku obrazu zamiast kopii | sam: 640×480 51,1 → 51,0 fps, 1024×768 24,8 → 25,3; zysk głównie razem z `lazyfinish=1` |
 | `flipbufs` | 3 | **trzy bufory** (od 20.12.2026) | Przy `flip=1` potrójny bufor: następna klatka rysuje do bufora zdjętego z ekranu klatkę wcześniej i nie czeka na przyjęcie zmiany ekranu. Bez vsync, więc bez dodatkowego opóźnienia sterowania; 0,6 MB (640×480) do 1,5 MB (1024×768) pamięci karty więcej. Brak pamięci: dwa bufory | Quake 3 640×480 pełny ekran 59,7 → 61,6 fps, 1024×768 bez zmian (29,7); Serious Sam 48,7 → 49,6 |
-| `texstage` | 1 | włączone | Zmiana tekstury w użyciu przez bufor pośredni i kopię 2D w liście, bez czekania na układ (pulpit 16 bpp) | Quake 2 z `sgis=1` 39,1 → 42,4 fps |
-| `agptex` | 1 | włączone (od 20.12.2026) | Gdy pamięć karty jest pełna, nowa tekstura trafia do pamięci AGP (sterta DirectDraw, adres AGP w rejestrach poziomów, flaga 2 w 0x2D0C/0x2D04) zamiast usuwania innych; dopiero przy pełnym AGP usuwanie. `agptex=2`: diagnoza, najpierw AGP. `agptex=3`: diagnoza, najpierw AGP tylko tekstury z jednym poziomem (mapy światła; Quake 3 bez zmiany czasu, [38](38-druga-jednostka-tekstur.md)). Obraz GLBENCH z teksturami w AGP identyczny ([docs/09](09-wydajnosc-opengl-16bpp.md)) | Quake 3 `r_picmip 0`: 640×480 44,3 → 46,6 fps, 1024×768 22,5 → 23,4, bez usunięć; `r_picmip 1` bez zmian. Wczytywanie do AGP szybkie przy `agpwc=1` |
+| `texstage` | 1 | włączone | Zmiana tekstury w użyciu przez bufor pośredni i kopię 2D w liście, bez czekania na układ | Quake 2 z `sgis=1` 39,1 → 42,4 fps |
+| `agptex` | 1 | włączone (od 20.12.2026) | W 32 bpp nowe tekstury idą od razu do AGP, a zmieniane w trakcie gry wracają do karty ([docs/42](42-opengl-32bpp.md)). W 16 bpp: gdy pamięć karty jest pełna, nowa tekstura trafia do pamięci AGP (sterta DirectDraw, adres AGP w rejestrach poziomów, flaga 2 w 0x2D0C/0x2D04) zamiast usuwania innych; dopiero przy pełnym AGP usuwanie. `agptex=2`: diagnoza, najpierw AGP. `agptex=3`: diagnoza, najpierw AGP tylko tekstury z jednym poziomem (mapy światła; Quake 3 bez zmiany czasu, [38](38-druga-jednostka-tekstur.md)). `agptex=4`: najpierw karta także w 32 bpp. Obraz GLBENCH z teksturami w AGP identyczny ([docs/09](09-wydajnosc-opengl-16bpp.md)) | Quake 3 `r_picmip 0`: 640×480 44,3 → 46,6 fps, 1024×768 22,5 → 23,4, bez usunięć; `r_picmip 1` bez zmian. Wczytywanie do AGP szybkie przy `agpwc=1`. W 32 bpp 640×480 44,1 → 46,0 fps |
 | `sgis` | 0 | wyłączone | `GL_SGIS_multitexture` w `GL_EXTENSIONS` | Quake 2 3.14 z nim 42,4 fps, bez 51,3 |
 | `zskip=1`/`2` | 0 | wyłączone | Granice Z w RAM; 2 zdejmuje test Z dla udowodnionych trójkątów | 1024×768 −0,33 ms, 640×480 +1,9 ms CPU |
 
@@ -71,8 +73,8 @@ Ustawienia są wspólne dla wszystkich programów, bez wyjątków dla poszczegó
 | `frametimes` | 0 | Czasy między SwapBuffers do logu (wymaga `log=1`) |
 | `coverage=1`/`2`/`3`/`4` | 0 | Profil pola, narożników UV, próbek Z16, trójkątów dla `texstrip` (wymaga `log=1`, włącza `frametimes`) |
 | `cpuprof` | 0 | Profil CPU ścieżki tablic, W4.0 (wymaga `log=1`, narzut ok. 0,5 ms na klatkę) |
-| `grid` | 0 | 32×32 próbki tylnego bufora przy każdym SwapBuffers do `GRID.BIN` (czeka na układ) |
-| `fullshot=N,N,…` | puste | Przy `grid=1`: pełne zrzuty wskazanych klatek do `Fnnnnn.RAW` |
+| `grid` | 0 | 32×32 próbki tylnego bufora przy każdym SwapBuffers do `GRID.BIN` (czeka na układ); próbki tylko w 16 bpp |
+| `fullshot=N,N,…` | puste | Przy `grid=1`: pełne zrzuty wskazanych klatek do `Fnnnnn.RAW`, w 16 i 32 bpp (piksele bufora, 2 albo 4 bajty) |
 | `delayus=N` | 0 | Czekanie N µs przy SwapBuffers (wyrównanie szybkości przebiegów) |
 | `guardlim=N` | 2048 | Granica pasa ochronnego `guard` w pikselach |
 | `zmargin=N` | 8 | Zapas Z (jednostki Z16) dla `zskip` i `bgdefer` |
@@ -100,7 +102,8 @@ Ustawienia są wspólne dla wszystkich programów, bez wyjątków dla poszczegó
 Włączone i zmieniające obraz: `guard=1`, `bgdefer=1`, `alphaclip=2`, `texstrip=1`, `lodfix=1` (w stronę
 OpenGL), oraz `dither=0` i `tex32=0` (wybory jakości 16 bpp). Od 20.12.2026 profil szybki:
 `lazyfinish=1` (`glFinish` bez czekania na układ) i `flip=1`; wcześniej profil zgodny z `glFinish`
-(`lazyfinish=0`, bez `flip`). Tekstury po zapełnieniu karty w AGP (`agptex=1`).
+(`lazyfinish=0`, bez `flip`). Tekstury po zapełnieniu karty w AGP (`agptex=1`), a przy 32 bpp w AGP od razu. W 32 bpp Z ma 24 bity
+i jest szablon; `z16=1` i `zslice=8` zamieniają część tej dokładności na szybkość.
 
 ## 6. Zakładka „3D Driver” we właściwościach ekranu
 

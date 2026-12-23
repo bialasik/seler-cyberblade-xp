@@ -162,6 +162,8 @@ struct tgl_vrb {
     BYTE *mem;                      /* wiersz pamięci 0 = górny wiersz bufora */
     LONG pitch;
     int cpp;
+    int stencil;                    /* Z24S8: wspólna wartość szablonu, -1 nieznana (surf.h) */
+    struct tgl_zmap zmap;           /* Z24S8: plaster zakresu Z (zslice, surf.h) */
     int sysmem;                     /* powierzchnia w pamięci systemowej */
     int hwok;                       /* hwoff sprawdzony: układ może tu rysować (G4) */
     DWORD hwoff;                    /* przesunięcie celu rysowania w pamięci karty w bajtach */
@@ -396,7 +398,44 @@ static void put_mono_values_8888(GLcontext *ctx, struct gl_renderbuffer *rb, GLu
 
 /* --- Z16 (GLushort) i Z24S8 (GLuint, Z << 8 | S): kopie słów --- */
 
-#define ZFUNCS(T, sfx)                                                                         \
+/* Słowo Z24S8 z bufora na wartość okna i odwrotnie (plastry, surf.h). Odczyt i zapis tej samej
+ * wartości nie zmienia Z w plastrze, a dalsze zamienia na 1: przy zapisie samego szablonu Mesa
+ * przepisuje całe słowo. */
+static inline GLuint zmap_get(const struct tgl_vrb *v, GLuint w)
+{
+    GLuint k = (GLuint)v->zmap.k, part, base, z;
+
+    if (!k)
+        return w;
+    part = 1u << (24 - k);
+    base = ((1u << k) - 1 - (GLuint)v->zmap.n) * part + part / TGL_ZGAP;
+    z = w >> 8;
+    if (z == 0xFFFFFFu)                     /* Clear do 1 i Z okna 1 w najdalszym plastrze */
+        return w;
+    z = z < base ? 0 : z - base;
+    z = z >= part - part / TGL_ZGAP ? 0xFFFFFFu
+        : ((z << k) * TGL_ZGAP + (TGL_ZGAP - 2)) / (TGL_ZGAP - 1);
+    return z << 8 | (w & 0xFF);
+}
+
+static inline GLuint zmap_put(const struct tgl_vrb *v, GLuint w)
+{
+    GLuint k = (GLuint)v->zmap.k, part, end, z = w >> 8;
+
+    if (!k)
+        return w;
+    part = 1u << (24 - k);
+    end = ((1u << k) - (GLuint)v->zmap.n) * part;           /* za końcem plastra: Z okna 1 */
+    if (z == 0xFFFFFFu)
+        z = v->zmap.n ? end : z;
+    else
+        z = end - part + part / TGL_ZGAP + (z * (TGL_ZGAP - 1) / TGL_ZGAP >> k);
+    return z << 8 | (w & 0xFF);
+}
+
+#define PLAIN(v, w) ((void)(v), (w))
+
+#define ZFUNCS(T, sfx, GET, PUT)                                                               \
 static void get_row_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x,       \
                           GLint y, void *values)                                              \
 {                                                                                             \
@@ -405,7 +444,7 @@ static void get_row_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, 
     GLuint i;                                                                                 \
     (void)ctx;                                                                                \
     for (i = 0; i < n; i++)                                                                   \
-        d[i] = s[i];                                                                          \
+        d[i] = GET(vrb(rb), s[i]);                                                            \
 }                                                                                             \
 static void get_values_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n,             \
                              const GLint x[], const GLint y[], void *values)                  \
@@ -415,7 +454,7 @@ static void get_values_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint 
     GLuint i;                                                                                 \
     (void)ctx;                                                                                \
     for (i = 0; i < n; i++)                                                                   \
-        d[i] = ((const T *)row(v, y[i]))[x[i]];                                               \
+        d[i] = GET(v, ((const T *)row(v, y[i]))[x[i]]);                                       \
 }                                                                                             \
 static void put_row_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x,       \
                           GLint y, const void *values, const GLubyte *mask)                   \
@@ -424,16 +463,18 @@ static void put_row_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, 
     const T *s = values;                                                                      \
     GLuint i;                                                                                 \
     (void)ctx;                                                                                \
+    vrb(rb)->stencil = -1;                                                                    \
     for (i = 0; i < n; i++)                                                                   \
         if (!mask || mask[i])                                                                 \
-            d[i] = s[i];                                                                      \
+            d[i] = PUT(vrb(rb), s[i]);                                                        \
 }                                                                                             \
 static void put_mono_row_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n, GLint x,  \
                                GLint y, const void *value, const GLubyte *mask)               \
 {                                                                                             \
-    T *d = (T *)row(vrb(rb), y) + x, p = *(const T *)value;                                   \
+    T *d = (T *)row(vrb(rb), y) + x, p = PUT(vrb(rb), *(const T *)value);                     \
     GLuint i;                                                                                 \
     (void)ctx;                                                                                \
+    vrb(rb)->stencil = -1;                                                                    \
     for (i = 0; i < n; i++)                                                                   \
         if (!mask || mask[i])                                                                 \
             d[i] = p;                                                                         \
@@ -446,25 +487,27 @@ static void put_values_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint 
     const T *s = values;                                                                      \
     GLuint i;                                                                                 \
     (void)ctx;                                                                                \
+    v->stencil = -1;                                                                          \
     for (i = 0; i < n; i++)                                                                   \
         if (!mask || mask[i])                                                                 \
-            ((T *)row(v, y[i]))[x[i]] = s[i];                                                 \
+            ((T *)row(v, y[i]))[x[i]] = PUT(v, s[i]);                                         \
 }                                                                                             \
 static void put_mono_values_##sfx(GLcontext *ctx, struct gl_renderbuffer *rb, GLuint n,        \
                                   const GLint x[], const GLint y[], const void *value,        \
                                   const GLubyte *mask)                                        \
 {                                                                                             \
     struct tgl_vrb *v = vrb(rb);                                                              \
-    T p = *(const T *)value;                                                                  \
+    T p = PUT(v, *(const T *)value);                                                          \
     GLuint i;                                                                                 \
     (void)ctx;                                                                                \
+    v->stencil = -1;                                                                          \
     for (i = 0; i < n; i++)                                                                   \
         if (!mask || mask[i])                                                                 \
             ((T *)row(v, y[i]))[x[i]] = p;                                                    \
 }
 
-ZFUNCS(GLushort, z16)
-ZFUNCS(GLuint, z24s8)
+ZFUNCS(GLushort, z16, PLAIN, PLAIN)
+ZFUNCS(GLuint, z24s8, zmap_get, zmap_put)
 
 /* --- przydział --- */
 
@@ -554,6 +597,8 @@ static GLboolean vrb_storage(GLcontext *ctx, struct gl_renderbuffer *rb, GLenum 
     }
     rb->Width = w;
     rb->Height = h;
+    v->stencil = 0;                         /* zawartość nieokreślona: przyjmujemy 0 */
+    v->zmap.k = v->zmap.n = 0;
     hw_locate(v);
     tgl_log("surf: bufor %d %ux%u: %08lx, pitch %ld%s, w karcie %s%06lx", v->kind, w, h,
             (DWORD)v->mem, (long)v->pitch, v->sysmem ? " (pamięć systemowa)" : "",
@@ -652,6 +697,28 @@ int tgl_vrb_hw(struct gl_renderbuffer *rb, DWORD *off, DWORD *pitch)
     *off = v->hwoff;
     *pitch = (DWORD)v->pitch;
     return 1;
+}
+
+int tgl_vrb_cpp(const struct gl_renderbuffer *rb)
+{
+    return ((const struct tgl_vrb *)rb)->cpp;
+}
+
+int *tgl_vrb_stencil(struct gl_renderbuffer *rb)
+{
+    return &vrb(rb)->stencil;
+}
+
+struct tgl_zmap *tgl_vrb_zmap(struct gl_renderbuffer *rb)
+{
+    return &vrb(rb)->zmap;
+}
+
+/* Bufor koloru w formacie ekranu, do pokazania kopią 2D albo Flipem. */
+static int vrb_shown(const struct tgl_vrb *v)
+{
+    return v->hwok && g.ppf.dwRGBBitCount == (DWORD)v->cpp * 8
+        && (v->kind == TGL_VRB_RGB565 || v->kind == TGL_VRB_XRGB8888 || v->kind == TGL_VRB_ARGB8888);
 }
 
 /* Wypełnienie prostokąta (współrzędne od góry) przez Blt naszego HAL-a: kolor (COLORFILL)
@@ -803,6 +870,7 @@ int tgl_vrb_validate(struct gl_renderbuffer *rb)
     flip_leave(v, "utrata powierzchni", 0);
     tgl_surf_lost_gen++;
     v->mem = NULL;
+    v->zmap.k = v->zmap.n = 0;
     if (IDirectDrawSurface7_Restore(v->surf) != DD_OK || !surf_addr(v))
         return -1;
     hw_locate(v);
@@ -816,6 +884,7 @@ int tgl_vrb_validate(struct gl_renderbuffer *rb)
  * siatce ze zmienną fazą, w RAM; na końcu do C:\TRIDTEST\GRID.BIN. Służy do porównania
  * obrazu gry między wersjami ICD (tools/tecra/q3/gridcmp.py). Układ musi już stać.
  * Rekord: numer, szerokość, wysokość, faza x, faza y (DWORD), potem 1024 słowa.
+ * W 32 bpp tylko pełne zrzuty wskazanych klatek (fullshot).
  */
 #define GRID_N      32
 #define GRID_FRAMES 1600
@@ -830,13 +899,8 @@ void tgl_vrb_grid(struct gl_renderbuffer *rb)
     DWORD sx, sy, i, j;
 
     grid_frame++;
-    if (!tgl_vrb_is(rb) || !v->mem || v->cpp != 2 || rb->Width < GRID_N || rb->Height < GRID_N)
+    if (!tgl_vrb_is(rb) || !v->mem || rb->Width < GRID_N || rb->Height < GRID_N)
         return;
-    if (!grid)
-        grid = calloc(GRID_FRAMES, sizeof *grid);
-    if (!grid || grid_count >= GRID_FRAMES)
-        return;
-    r = &grid[grid_count++];
     for (i = 0; i < (DWORD)tgl_cfg.nfullshot; i++)
         if (tgl_cfg.fullshot[i] == grid_frame) {
             char name[32];
@@ -846,10 +910,17 @@ void tgl_vrb_grid(struct gl_renderbuffer *rb)
             f = CreateFileA(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
             if (f != INVALID_HANDLE_VALUE) {
                 for (j = 0; j < rb->Height; j++)
-                    WriteFile(f, v->mem + j * v->pitch, rb->Width * 2, &n, NULL);
+                    WriteFile(f, v->mem + j * v->pitch, rb->Width * v->cpp, &n, NULL);
                 CloseHandle(f);
             }
         }
+    if (v->cpp != 2)
+        return;
+    if (!grid)
+        grid = calloc(GRID_FRAMES, sizeof *grid);
+    if (!grid || grid_count >= GRID_FRAMES)
+        return;
+    r = &grid[grid_count++];
     sx = rb->Width / GRID_N;
     sy = rb->Height / GRID_N;
     r->frame = grid_frame;
@@ -924,8 +995,7 @@ static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG 
     RECT win;
 
     tgl_list_take();
-    if (!tgl_cfg.lpresent || !tgl_list.ok || !v->hwok || v->kind != TGL_VRB_RGB565
-        || g.ppf.dwRGBBitCount != 16 || !tgl_hw_fb(&fb, &fbsize))
+    if (!tgl_cfg.lpresent || !tgl_list.ok || !vrb_shown(v) || !tgl_hw_fb(&fb, &fbsize))
         return 0;
     present_throttle();
     pg = ((LPDDRAWI_DDRAWSURFACE_INT)g.primary)->lpLcl->lpGbl;
@@ -962,7 +1032,7 @@ static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG 
         if (r.right <= r.left || r.bottom <= r.top)
             continue;
         if (!tgl_list_copy2d(dst, r.left, r.top, src, r.left - p.x, r.top - p.y,
-                             r.right - r.left, r.bottom - r.top)) {
+                             r.right - r.left, r.bottom - r.top, v->cpp)) {
             /* Nie powinno się zdarzyć po sprawdzeniu wyżej; zostaje ślad w logu. */
             tgl_log("surf: kopia na ekran przerwana przy prostokącie %lu z %lu", i,
                     (DWORD)rd.h.nCount);
@@ -1050,7 +1120,7 @@ static void flip_leave(struct tgl_vrb *v, const char *why, int cur)
     src = cur ? fl.off[fl.tgt] : disp < 0 ? fl.p_off : fl.off[disp];
     if (src != fl.p_off && tgl_list.ok && tgl_list_room(24) == TGL_HW_OK && tgl_list.ok
         && tgl_list_copy2d(TGL_SURF2D(fl.p_off, fl.v->pitch), 0, 0, TGL_SURF2D(src, fl.v->pitch),
-                           0, 0, (int)fl.v->base.Width, (int)fl.v->base.Height)) {
+                           0, 0, (int)fl.v->base.Width, (int)fl.v->base.Height, fl.v->cpp)) {
         tgl_list_flush();
         tgl_list_idle(1000);
     }
@@ -1081,6 +1151,11 @@ void tgl_surf_flip_off(void)
     flip_leave(NULL, "zamknięcie ICD", 0);
 }
 
+int tgl_surf_desktop_bpp(void)
+{
+    return (int)g.ppf.dwRGBBitCount;
+}
+
 static int full_clip(LPDIRECTDRAWCLIPPER c, LONG w, LONG h)
 {
     struct { RGNDATAHEADER h; RECT r[4]; } rd;
@@ -1102,8 +1177,7 @@ static int present_flip(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, HWND hwnd, POI
     DWORD fb, fbsize, poff = 0;
     int ok;
 
-    ok = tgl_cfg.flip && tgl_list.ok && v->hwok && v->kind == TGL_VRB_RGB565
-        && g.ppf.dwRGBBitCount == 16 && tgl_hw_fb(&fb, &fbsize)
+    ok = tgl_cfg.flip && tgl_list.ok && vrb_shown(v) && tgl_hw_fb(&fb, &fbsize)
         && p.x == 0 && p.y == 0 && w == GetSystemMetrics(SM_CXSCREEN)
         && h == GetSystemMetrics(SM_CYSCREEN)
         && (LONG)v->base.Width == w && (LONG)v->base.Height == h
@@ -1177,7 +1251,7 @@ static int present_flip(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, HWND hwnd, POI
         present_throttle();
         if (tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok
             || !tgl_list_copy2d(TGL_SURF2D(d, v->pitch), 0, 0, TGL_SURF2D(v->hwoff, v->pitch), 0, 0,
-                                (int)w, (int)h))
+                                (int)w, (int)h, v->cpp))
             return 0;
         fl_copies++;
         fl.copied = 1;
@@ -1196,7 +1270,8 @@ static int present_flip(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, HWND hwnd, POI
             if (i != fl.tgt
                 && (tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok
                     || !tgl_list_copy2d(TGL_SURF2D(fl.off[i], v->pitch), 0, 0,
-                                        TGL_SURF2D(v->hwoff, v->pitch), 0, 0, (int)w, (int)h)))
+                                        TGL_SURF2D(v->hwoff, v->pitch), 0, 0, (int)w, (int)h,
+                                        v->cpp)))
                 return 0;
         fl.copied = 0;
     }

@@ -67,7 +67,8 @@ Dlaczego tak: rdzeń Mesy daje poprawność na poziomie specyfikacji (z niego ko
   `glColorTableEXT`, `0003` `Driver.Render.ClipTri` (pas ochronny, W4.1 w docs/27), `0004`
   liczniki czasu w `t_draw.c` (diagnostyka `cpuprof`, bez kosztu przy wyłączonym), `0005` stały
   bufor kontekstu tnl dla tablic przekonwertowanych na float i indeksów zamiast `malloc`/`free`
-  przy każdym rysowaniu (W4.2 w docs/27; obraz bez zmian).
+  przy każdym rysowaniu (W4.2 w docs/27; obraz bez zmian), `0006` dwie szybkie funkcje trójkątów
+  z buforem Z w swrast tylko dla buforów samej Mesy ([docs/42](42-opengl-32bpp.md), sekcja 7).
 - Nasze pliki: `gl/icd.c` (eksporty `Drv*`, formaty pikseli, log), `gl/swctx.c` (kontekst Mesy,
   bufory programowe, kopia na ekran przez `SetDIBitsToDevice`, tryb null), `gl/crt9x.c`
   (`atexit` i `__mingw_raise_matherr`), `gl/glsl_stub.c` (GLSL wyłączony).
@@ -117,7 +118,7 @@ obrazu albo odstępstwa od specyfikacji i są domyślnie wyłączone; ustawia si
 | `zskip=4`, `zskip=5` | 0 (wyłączone) | [Pasy Z16](32-pasy-z16.md) dla dużych trójkątów z mieszaniem bez zapisu Z. 4 sprawdza osobno poziome pasy, 5 dodatkowo porównuje granice z zawartością Z16 co 16 klatek. Zmiany nożyczek mogą wpływać na zaokrąglenia interpolacji. |
 | `zmargin=N` | 8 | Zapas `zskip` w jednostkach Z16, do tego G/256 zależnie od gradientu trójkąta (GLBENCH q). Dla 4 i 5 wartości poza 8–65535 przywracają 8. |
 | `grid=1` | 0 (wyłączone) | Diagnostyka obrazu: przy każdym SwapBuffers 32×32 próbki tylnego bufora (siatka ze zmienną fazą) do `C:\TRIDTEST\GRID.BIN`; czeka na układ. Porównanie: `tools/tecra/q3/gridcmp.py` (para przebiegów) i `gridsys.py` (różnice systematyczne wobec kilku przebiegów wzorca, bo demo001 nie jest w pełni powtarzalne). |
-| `fullshot=N,N,...` | puste | Przy `grid=1`: w klatkach o tych numerach (jak w GRID.BIN, od 1) pełny tylny bufor do `C:\TRIDTEST\Fnnnnn.RAW` (RGB565, wiersze od góry). Porównanie: `tools/tecra/q3/rawdiff.py` (para) i `rawsys.py` (różnice systematyczne wobec kilku przebiegów wzorca). |
+| `fullshot=N,N,...` | puste | Przy `grid=1`: w klatkach o tych numerach (jak w GRID.BIN, od 1) pełny tylny bufor do `C:\TRIDTEST\Fnnnnn.RAW` (RGB565, a w 32 bpp 4 bajty na piksel, wiersze od góry). Porównanie: `tools/tecra/q3/rawdiff.py` (para) i `rawsys.py` (różnice systematyczne wobec kilku przebiegów wzorca), dla 32 bpp z `--bpp 32`. |
 | `delayus=N` | 0 | Diagnostyka: aktywne czekanie N µs przy każdym SwapBuffers, do wyrównania szybkości przebiegów przy porównaniu obrazu (komunikaty gry zależą od czasu rzeczywistego). |
 | `cpuprof=1` | 0 (wyłączone) | Diagnostyka W4.0 (docs/27), tylko przy `log=1` (`gl/cpuprof.c`): czas `glDrawElements` (z walidacją stanu Mesy), `draw_prims`, `RunPipeline`, każdego etapu potoku tnl i budowy wierzchołków; liczba blokad `glLockArraysEXT`, rysowań z blokadą i bez, wierzchołków liczonych przez TNL i powtórzonych w tej samej blokadzie z tą samą pozycją i macierzą, przesunięć bazy i podziałów, wybrany wariant emisji `t_vertex`; wiersze `cpuprof:   tnl …` z liczników łatki Mesy `0004-tnl-draw-liczniki-czasu` (wiązanie tablic, indeksów, konwersje typów, `get_space`, `free_space`, `vbo_rebase_prims` razem z ponownym rysowaniem). Obraz bez zmian. |
 | `guard=1` | **1 (domyślne od 19.12.2026)** | W4.1 (docs/27). `guard=0` wyłącza. Pas ochronny: indeksowany trójkąt, który Mesa musiałaby obciąć tylko do boków viewportu, idzie do układu bez obcinania, gdy wszystkie wierzchołki mieszczą się w `-guardlim`…`guardlim-1` px (domyślnie 2048, jak D3D HAL-a, docs/03), a viewport obejmuje prostokąt nożyczek. Wymaga łatki Mesy 0003 (`Driver.Render.ClipTri` przed `clip_tri_4` w `clip_elt_triangles`). Quake 3 profil Z: 640×480 27,21 → 26,69 s, 1024×768 54,21 → 53,34 s (p95 60,1 → 58,7 ms). Obraz: inna interpolacja w trójkątach przecinających krawędź ekranu (0,1–0,9 % pikseli klatki, wizualnie bez różnic). |
@@ -125,7 +126,7 @@ obrazu albo odstępstwa od specyfikacji i są domyślnie wyłączone; ustawia si
 | `texstage=1` | 1 | Zmiana prostokąta tekstury, której układ może jeszcze używać, przez bufor pośredni w karcie i kopię 2D w liście (bez czekania na układ, sekcja „Quake 2”). `texstage=0`: synchronizacja jak dawniej. Obraz bez zmian (GLBENCH 228). |
 | `sgis=1` | 0 | `GL_SGIS_multitexture` w `GL_EXTENSIONS` (wrappery na funkcje ARB są zawsze). Domyślnie nie, bo Quake 2 3.14 jest z nim wolniejszy (sekcja „Quake 2”). |
 | `bgdefer=1` | **1 (domyślne od 19.12.2026)** | W3.1 (docs/27). `bgdefer=0` wyłącza. Po pełnym Clear Z16 do 0xFFFF (przez układ) trójkąty ze stałym Z=1 (niebo z `glDepthRange(1,1)`), LEQUAL z zapisem Z, bez mieszania, testu alfa, szablonu i przesunięcia, idą do RAM zamiast do listy, z tym samym stanem i tymi samymi pasami wierzchołków. Wysyłane są przed pierwszym rysowaniem, które mogłoby zależeć od koloru tła: mieszanie bez EQUAL, maska koloru, Clear Z, linie i punkty, swrast, kopia na ekran, Flip, Finish, zmiana tekstur. Po drodze dozwolone tylko trójkąty nieprzezroczyste z LESS/LEQUAL i zapisem Z oraz trójkąty EQUAL, z Z wierzchołków poniżej 0xFFFF z zapasem (`zmargin` + G/256, dla trójkątów zdegenerowanych i stromych `zmargin`+1 z GLBENCH d). Tło rysuje się wtedy tylko tam, gdzie nic go nie zakryło, z tym samym Z co w oryginale. Quake 3 1024×768 profil Z: 56,04 → 54,22 s (24,0 → 24,8 fps), p95 61,0 → 60,0 ms; 640×480: 27,61 → 27,09 s. Obraz: kolor nieba przy krawędziach zasłon różni się w kilkudziesięciu pikselach na klatkę o 1–2 poziomy (do 9/255), bo układ liczy teksturę inaczej obok pikseli odrzuconych testem Z; to samo daje zmiana kolejności rysowania w samym programie (GLBENCH n, obrazy 255/256). |
-| `flip=1` | 0 (wyłączone) | W pełnym ekranie (okno na cały ekran, na pierwszym planie, niczym niezasłonięte, 16 bpp) SwapBuffers nie kopiuje obrazu, tylko na końcu listy klatki zmienia początek obrazu (0x216C) na bufor, do którego rysowano; następna klatka rysuje do drugiego bufora, dopiero gdy układ przyjmie zmianę. Na czas Flipa CR51 bit 2 (bez czekania na odświeżenie, jak przy kopii); przy wyjściu z pełnego ekranu, zmianie rozmiaru, utracie powierzchni i końcu procesu ekran wraca na pulpit. Obraz bez zmian. Zysk tylko razem z `lazyfinish=1`, gdy granicą jest układ: Quake 3 `demo001` 1024×768×16 23,6 → 27,3 fps, 640×480 bez zmian (57,0) (`docs/09`). |
+| `flip=1` | 0 (wyłączone) | W pełnym ekranie (okno na cały ekran, na pierwszym planie, niczym niezasłonięte, 16 albo 32 bpp) SwapBuffers nie kopiuje obrazu, tylko na końcu listy klatki zmienia początek obrazu (0x216C) na bufor, do którego rysowano; następna klatka rysuje do drugiego bufora, dopiero gdy układ przyjmie zmianę. Na czas Flipa CR51 bit 2 (bez czekania na odświeżenie, jak przy kopii); przy wyjściu z pełnego ekranu, zmianie rozmiaru, utracie powierzchni i końcu procesu ekran wraca na pulpit. Obraz bez zmian. Zysk tylko razem z `lazyfinish=1`, gdy granicą jest układ: Quake 3 `demo001` 1024×768×16 23,6 → 27,3 fps, 640×480 bez zmian (57,0) (`docs/09`). |
 
 Bez zmiany obrazu i domyślnie włączone są m.in. `lodfix=1` (wybór mipmapy jak w OpenGL) i
 `sqclip=1` (obcinanie świateł dynamicznych do kwadratu tekstury); opis i pomiary w `docs/09`.
@@ -634,7 +635,8 @@ z `work/results/g5/diag/fill.txt`:
 | addz, odrzucenie wszystkich warstw przez Z | 9,60 |
 
 Dalsze pomiary G5, w tym ustawienie `coverage=1`, opisuje
-[analiza wydajności OpenGL w 16 bpp](09-wydajnosc-opengl-16bpp.md).
+[analiza wydajności OpenGL w 16 bpp](09-wydajnosc-opengl-16bpp.md). Rysowanie układem przy pulpicie
+32 bpp (od 23.12.2026): [docs/42](42-opengl-32bpp.md).
 
 ## Co wnosi ICD Tridenta z 6.50.6077 (13.12.2026, `scripts/analyze-6077.sh`, `work/out6077/`)
 
@@ -686,7 +688,7 @@ Zrobione własnym kodem, w kilku miejscach inaczej niż u Tridenta:
 | mgła GL | współczynnik na wierzchołek z tnl w alfie koloru zwierciadlanego (tryb 0x10); także w swrast mgła na wierzchołek, żeby obie ścieżki dawały ten sam obraz (GL dopuszcza to przy każdej wskazówce) | 224 jak swrast (różnice filtrowania tekstur) |
 | kolor zwierciadlany | słowo koloru zwierciadlanego, 0x2C04 bit 3 | 224 |
 | szablon | 0x2C60–0x2C70 przy buforze 24+8, jedna strona; przy włączonym szablonie bez `alphazero` i `sqclip` (fragmenty bez wpływu na kolor zmieniają szablon) | 225: różnice najwyżej 15/255 |
-| Clear Z 24 bit, szablonu, koloru z maską | czworokąt 3D (Z ALWAYS, szablon REPLACE z maską zapisu, kolor przez 0x2C94); wypełnienie 2D zna tylko 16 bit | 226 identyczny ze swrast |
+| Clear Z 24 bit, szablonu, koloru z maską | czworokąt 3D (Z ALWAYS, szablon REPLACE z maską zapisu, kolor przez 0x2C94). Od 23.12.2026 całe słowo Z24S8 czyści wypełnienie 2D 32 bit, a czworokąt zostaje dla samego szablonu, maski zapisu i nożyczek ([docs/42](42-opengl-32bpp.md)) | 226 identyczny ze swrast |
 
 Rejestry mgły i szablonu idą do układu dopiero od pierwszego użycia w kontekście, więc Quake 3
 dostaje te same listy co wcześniej: 9 obrazów `GLBENCH z` identycznych ze wzorcem, `demo001`
@@ -794,7 +796,8 @@ i ponad 100 uruchomień list na klatkę.
 - Gdy tekstura może być w użyciu (`texstage=1`), teksele idą do bufora pośredniego w karcie
   (512×256 w 16 bpp, wiersze przydzielane po kolei, wolne po skończeniu listy z kopią), a do
   listy trafia kopia 2D do tekstury (`tgl_list_copy2d`), więc zmiana następuje w kolejności
-  z rysowaniem. Tylko przy pulpicie 16 bpp (silnik 2D kopiuje piksele pulpitu); teksele 8 i 32
+  z rysowaniem. Format piksela podaje sama komenda 2D, więc działa to także przy pulpicie 32 bpp
+  (sprawdzone 23.12.2026, wcześniej ICD ograniczał to do 16 bpp); teksele 8 i 32
   bit jako połówki albo pary pikseli 16 bit. GLBENCH 228 (zmiany prostokątów między
   rysowaniami w klatce, 565, 4444, dwie jednostki): ten sam obraz co przy synchronizacji,
   różnice wobec swrast tylko z zaokrąglenia 16 bit; pamięć podręczna tekstur układu nie

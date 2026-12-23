@@ -751,9 +751,9 @@ drop:
 }
 
 /* Jak kopia przez MMIO w naszym HAL-u (0x2154 źródło, 0x213C jego pozycja, 0x2128 = 4,
- * komenda ROP 0xCC, 16 bpp, kopia), z dwiema operacjami 1×1 na końcu, jak oryginał robi
+ * komenda ROP 0xCC, format, kopia), z dwiema operacjami 1×1 na końcu, jak oryginał robi
  * po wypełnieniu w liście (hwtri.c, list_fill). */
-int tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h)
+int tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h, int cpp)
 {
     DWORD cmd, *p;
 
@@ -763,7 +763,7 @@ int tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w,
     hwtri_bg_flush(1);
     if (!tgl_list.ok || tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok)
         return 0;
-    cmd = 0xCC000000u | tgl_hw_cmd2d_extra() | 1u << 8 | 1u;
+    cmd = 0xCC000000u | tgl_hw_cmd2d_extra() | TGL_FMT2D(cpp) | 1u;
     p = tgl_list.p;
     *p++ = TGL_REG(0x2150); *p++ = dst;
     *p++ = TGL_REG(0x2154); *p++ = src;

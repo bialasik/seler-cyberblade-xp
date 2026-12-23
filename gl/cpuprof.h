@@ -14,6 +14,6 @@ enum { CPX_TRI, CPX_ROOM, CPX_START, CPX_BUF, CPX_REASONS, CPX_BLEND, CPX_TEX, C
        CPX_VIEW, CPX_REST, CPX_TEXVAL, CPX_TEXSYNC, CPX_N };
 extern unsigned long long cpx_t[CPX_N];
 extern DWORD cpx_n[CPX_N];
-#define CPX_BEGIN(v) unsigned long long v = tgl_cfg.cpuprof ? tgl_tsc() : 0
-#define CPX_END(v, i) do { if (tgl_cfg.cpuprof) { cpx_t[i] += tgl_tsc() - (v); cpx_n[i]++; } } while (0)
+#define CPX_BEGIN(v) unsigned long long v = __builtin_expect(tgl_cfg.cpuprof, 0) ? tgl_tsc() : 0
+#define CPX_END(v, i) do { if (__builtin_expect(tgl_cfg.cpuprof, 0)) { cpx_t[i] += tgl_tsc() - (v); cpx_n[i]++; } } while (0)
 #endif

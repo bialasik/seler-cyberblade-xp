@@ -58,6 +58,8 @@ Usterka układu przy dwóch teksturach:
 **Co z tego wynika.** Kryterium planu (Z identyczne) spełnia tylko jedna tekstura. Dlatego opcja ma dwa
 poziomy: `texstrip=1` tylko dla jednej tekstury, `texstrip=2` także dla dwóch. Świat Quake 3 to dwie
 tekstury, więc tam potrzebny jest poziom 2 i osobna ocena obrazu. Kolor różni się jak dotąd o najwyżej 2/31.
+To pomiary z Z16. Przy Z24S8 lewa i prawa krawędź nożyczek też nie zmieniają Z: 0 pikseli na 800 losowych
+trójkątach bez tekstury ([42](42-opengl-32bpp.md), sekcja 5).
 
 Zysk przy perspektywie i jednej teksturze, pasy 64 px: ściana 18,8 → 11,6 ms, sufit 7,9 → 4,5 ms, pochylona
 podłoga 6,7 → 4,1 ms, zwykła podłoga 5,4 → 5,0 ms, losowe trójkąty 39,8 → 35,0 i 33,2 → 31,3 ms.

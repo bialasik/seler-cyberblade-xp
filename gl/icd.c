@@ -28,7 +28,7 @@ static CRITICAL_SECTION g_log_cs;
 
 void tgl_log(const char *fmt, ...)
 {
-    char buf[512];
+    char buf[1024 + 32];            /* wvsprintfA pisze najwyżej 1024 bajty */
     va_list ap;
     HANDLE f;
     DWORD n;
@@ -94,10 +94,23 @@ static const struct tgl_pf g_pf16[] = {
 };
 
 static const struct tgl_pf g_pf32[] = {
-    { 32, 8, 24, 8, 1 },
+    /* Bez alfy najpierw: program, który o nią nie prosi, dostaje bufor, w którym układ może
+     * pominąć więcej pracy (sqclip, hwtri.c). Z 16 bit to mniej pracy pamięci niż 24+8. */
     { 32, 0, 24, 8, 1 },
+    { 32, 0, 16, 0, 1 },
+    { 32, 8, 24, 8, 1 },
     { 32, 8, 16, 0, 1 },
+    { 32, 0, 24, 8, 0 },
     { 32, 8, 24, 8, 0 },
+};
+
+/* z16=1: Z 16 bit zamiast 24+8, czyli połowa ruchu do bufora Z. Mniejsza dokładność i brak
+ * szablonu, więc tylko na życzenie. */
+static const struct tgl_pf g_pf32z16[] = {
+    { 32, 0, 16, 0, 1 },
+    { 32, 8, 16, 0, 1 },
+    { 32, 0, 16, 0, 0 },
+    { 32, 8, 16, 0, 0 },
 };
 
 static const struct tgl_pf *pf_table(HDC hdc, int *count)
@@ -107,6 +120,10 @@ static const struct tgl_pf *pf_table(HDC hdc, int *count)
     if (bpp == 16 || bpp == 15) {
         *count = sizeof(g_pf16) / sizeof(g_pf16[0]);
         return g_pf16;
+    }
+    if ((bpp == 32 || bpp == 24) && tgl_cfg.z16) {
+        *count = sizeof(g_pf32z16) / sizeof(g_pf32z16[0]);
+        return g_pf32z16;
     }
     if (bpp == 32 || bpp == 24) {
         *count = sizeof(g_pf32) / sizeof(g_pf32[0]);
@@ -521,6 +538,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.sgis = GetPrivateProfileIntA("gl", "sgis", 0, TGL_INI);
         tgl_cfg.flip = GetPrivateProfileIntA("gl", "flip", 1, TGL_INI);
         tgl_cfg.flipbufs = GetPrivateProfileIntA("gl", "flipbufs", 3, TGL_INI);
+        tgl_cfg.z16 = GetPrivateProfileIntA("gl", "z16", 0, TGL_INI);
+        tgl_cfg.zslice = GetPrivateProfileIntA("gl", "zslice", 0, TGL_INI);
+        if (tgl_cfg.zslice < 2 || tgl_cfg.zslice > 16 || (tgl_cfg.zslice & (tgl_cfg.zslice - 1)))
+            tgl_cfg.zslice = 0;
         tgl_cfg.zalways = GetPrivateProfileIntA("gl", "zalways", 0, TGL_INI);
         tgl_cfg.zskip = GetPrivateProfileIntA("gl", "zskip", 0, TGL_INI);
         if (tgl_cfg.zskip < 0 || tgl_cfg.zskip > 5)
@@ -545,14 +566,17 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.zmargin = GetPrivateProfileIntA("gl", "zmargin", 8, TGL_INI);
         if (tgl_cfg.zskip >= 4 && (tgl_cfg.zmargin < 8 || tgl_cfg.zmargin > 65535))
             tgl_cfg.zmargin = 8;
+        if (tgl_cfg.zskip || tgl_cfg.coverage)      /* liczą Z w całym zakresie */
+            tgl_cfg.zslice = 0;
         if (!GetModuleFileNameA(NULL, exe, sizeof(exe)))
             exe[0] = 0;
         tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d vram=%d"
                 " tri=%d dither=%d listkb=%d tex=%d tex32=%d lclear=%d lpresent=%d vreuse=%d lazy=%d"
-                " alphazero=%d earlyclear=%d coverage=%d nokick=%d lodfix=%d sqclip=%d alphacut=%d lazyfinish=%d flip=%d frontsort=%d alphaclip=%d zskip=%d zmargin=%d grid=%d bgdefer=%d guard=%d texstage=%d sgis=%d texstrip=%d", exe, tgl_cfg.null, tgl_cfg.hw,
+                " alphazero=%d earlyclear=%d coverage=%d nokick=%d lodfix=%d sqclip=%d alphacut=%d lazyfinish=%d flip=%d frontsort=%d alphaclip=%d zskip=%d zmargin=%d grid=%d bgdefer=%d guard=%d texstage=%d sgis=%d texstrip=%d agptex=%d flipbufs=%d z16=%d zslice=%d", exe, tgl_cfg.null, tgl_cfg.hw,
                 tgl_cfg.vram, tgl_cfg.tri, tgl_cfg.dither, tgl_cfg.listkb, tgl_cfg.tex, tgl_cfg.tex32,
                 tgl_cfg.lclear, tgl_cfg.lpresent, tgl_cfg.vreuse, tgl_cfg.lazy, tgl_cfg.alphazero,
-                tgl_cfg.earlyclear, tgl_cfg.coverage, tgl_cfg.nokick, tgl_cfg.lodfix, tgl_cfg.sqclip, tgl_cfg.alphacut, tgl_cfg.lazyfinish, tgl_cfg.flip, tgl_cfg.frontsort, tgl_cfg.alphaclip, tgl_cfg.zskip, tgl_cfg.zmargin, tgl_cfg.grid, tgl_cfg.bgdefer, tgl_cfg.guard, tgl_cfg.texstage, tgl_cfg.sgis, tgl_cfg.texstrip);
+                tgl_cfg.earlyclear, tgl_cfg.coverage, tgl_cfg.nokick, tgl_cfg.lodfix, tgl_cfg.sqclip, tgl_cfg.alphacut, tgl_cfg.lazyfinish, tgl_cfg.flip, tgl_cfg.frontsort, tgl_cfg.alphaclip, tgl_cfg.zskip, tgl_cfg.zmargin, tgl_cfg.grid, tgl_cfg.bgdefer, tgl_cfg.guard, tgl_cfg.texstage, tgl_cfg.sgis, tgl_cfg.texstrip,
+                tgl_cfg.agptex, tgl_cfg.flipbufs, tgl_cfg.z16, tgl_cfg.zslice);
     } else if (reason == DLL_PROCESS_DETACH) {
         tgl_log("koniec procesu");
         tgl_surf_flip_off();
