@@ -76,6 +76,13 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.1.15**: The OpenGL driver now resets the chip if it ever stops on a command list. The game and
+  Windows carry on after about 0.4 s; before, a stopped chip blocked all of Windows and needed the
+  power button. This is a safety net, because v0.1.14 already removed the known cause: tests that
+  hang the chip twice a second without that fix now pass 2.6 million texture changes without a hang.
+  Two crashes in `TRIDGL.DLL` are fixed as well: when a program ended without closing OpenGL, and when
+  a DOS program started while a game was changing textures. Speed is unchanged
+  ([docs/07](docs/07-opengl.md#resetting-the-chip-after-a-hang-hangreset-24-dec-2026)).
 - **v0.1.14**: OpenGL games that change textures in the middle of a frame no longer get wrong
   triangles, and the chip no longer hangs on them. Quake 2 with multitexture (`sgis=1`) used to hang in
   one run out of three, which blocks all of Windows, and drew dark patches on floors and ceilings when
@@ -219,11 +226,12 @@ These settings use the `[gl]` section of `C:\TRIDTEST\TRIDGL.INI`.
 | GL_SGIS_multitexture | Off (`sgis=0`) | Advertises the older SGIS multitexture extension for games such as Quake II 3.14. Enabling it can reduce performance. |
 | Log to TRIDGL.LOG | On (`log=1`) | Writes OpenGL diagnostics to `C:\TRIDTEST\TRIDGL.LOG`. |
 
-Three more `[gl]` parameters have no checkbox. [docs/29](docs/29-driver-settings.md) lists all of
+Four more `[gl]` parameters have no checkbox. [docs/29](docs/29-driver-settings.md) lists all of
 them, including diagnostic ones.
 
 | Parameter | Default | What it does |
 |---|---|---|
+| `hangreset` | 1 | Watches the GPU and resets it when it stops on a command list of the OpenGL driver, so the game and Windows carry on. Each reset adds a line to `C:\TRIDTEST\GLHANG.TXT`. With default settings this should never happen, so if the file appears, please report it. `0` turns the reset off. |
 | `texstrip` | 1 | Draws large triangles with a rotated texture in vertical strips that fit the texture cache. `1` covers triangles with one texture and leaves the Z buffer unchanged; up to about 1% of pixels change, almost all by one colour level. `2` also covers two textures: Quake 3 at 1024×768 with `r_picmip 0` goes from 27.8 to 28.8 fps, but single pixels can get a slightly wrong depth. `0` turns it off. |
 | `z16` | 0 | `1` offers only 16-bit Z buffers in 32 bpp. This is the fastest 32 bpp mode: Quake 3 at 1024×768 goes from 15.5 to 21.3 fps. There is no stencil buffer, and Z precision drops to that of 16 bpp modes. |
 | `zslice` | 0 | `2`, `4`, `8` or `16`: clears a 24-bit Z buffer for real only once in that many frames. With `8`, Quake 3 at 1024×768 in 32 bpp goes from 15.5 to 16.5 fps. It costs 1–4 of the 24 Z bits. |
