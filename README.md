@@ -76,6 +76,12 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.1.14**: OpenGL games that change textures in the middle of a frame no longer get wrong
+  triangles, and the chip no longer hangs on them. Quake 2 with multitexture (`sgis=1`) used to hang in
+  one run out of three, which blocks all of Windows, and drew dark patches on floors and ceilings when
+  shooting. Now it passes every run and the patches are gone. The fix is on by default (**Safe texture
+  copies**, `sync2d=1`) and does not change the speed
+  ([docs/07](docs/07-opengl.md#textures-changed-during-a-frame-sync2d-24-dec-2026)).
 - **v0.1.13**: DOS games for 3dfx cards run too, if they keep Glide in a separate file. Put
   `DOS\GLIDE2X.OVL` from the ZIP in the game's folder in place of its own file, and start the game in
   MS-DOS mode. Archimedean Dynasty runs at 120–137 fps and Extreme Assault at 30 fps, the game's own
@@ -205,6 +211,7 @@ These settings use the `[gl]` section of `C:\TRIDTEST\TRIDGL.INI`.
 | Skip zero alpha | On (`alphazero=1`) | Skips fully transparent pixels when blending would leave the image unchanged. |
 | Early clear | On (`earlyclear=1`) | Sends buffer clears to the GPU immediately so it can start while the CPU prepares drawing commands. |
 | Staged texture updates | On (`texstage=1`) | Queues a copy when updating a texture the GPU is still using, reducing CPU waits. |
+| Safe texture copies | On (`sync2d=1`) | Keeps the drawing order when a game changes textures in the middle of a frame. Without it a triangle can get the wrong or an old texture, and with two textures at once the GPU sometimes hangs. Speed stays the same. |
 | AGP texture overflow | On (`agptex=1`) | Stores additional textures in AGP memory when video memory fills up, keeping existing textures resident. In 32 bpp textures go to AGP memory first, which leaves more video memory bandwidth for drawing. |
 | Fast glFinish | On (`lazyfinish=1`) | Lets the CPU continue before the GPU finishes. Turn this off for games that require standard OpenGL `glFinish` synchronization. |
 | Full-screen page flip | On (`flip=1`) | Displays a completed frame by switching buffers, saving a full-screen copy. |
