@@ -1,0 +1,6 @@
+@ECHO OFF
+REM Wywolywany z AUTOEXEC.BAT, gdy jest znacznik GO.FLG. Znacznik znika najpierw: po resecie wstaje Windows.
+DEL C:\TRIDTEST\DOS\GO.FLG
+IF EXIST C:\TRIDTEST\DOS\GO.FLG GOTO END
+C:\TRIDTEST\DOS\DAGENT.COM C:\TRIDTEST\DOS\DAGENT.CFG
+:END

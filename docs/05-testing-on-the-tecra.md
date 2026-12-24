@@ -48,6 +48,27 @@ python3 -I tools/tecra/desk.py only=GAME.EXE key=13 still=20,3     # a key for t
 - Keys go through a VxD (`KEYINJ.VXD`), so DirectInput games see them too. Only `new` mode knows which buffer a full-screen game is showing. In the other modes GDI takes the screenshot and may show another buffer, and `still` does not work.
 - The remaining steps are described at the top of `tools/tecra/desk/desk.c`.
 
+### MS-DOS mode: `dos.py`
+
+The same for plain DOS, needed for DOS games with Glide (V7 in [43](43-glide-plan.md)). `DAGENT.COM` (`tools/tecra/dos/dagent.c`, 33 KB of memory) stays resident under the running program and answers over UDP from the network card, timer and RTC interrupts, so a game does not have to give up the CPU. It programs the Intel 8255x network card itself, without a packet driver. The Mac builds the picture from the VGA registers and video memory while the program is paused.
+
+```
+python3 -I tools/tecra/dos.py install                              # once: a line in AUTOEXEC.BAT (backup: AUTOEXEC.DAG)
+python3 -I tools/tecra/dos.py enter                                # reboot into DOS, about 15 s
+python3 -I tools/tecra/dos.py 'run=C:\WOLF3D|WOLF3D.EXE' pause=5    # start, show the screen, the program keeps running
+python3 -I tools/tecra/dos.py key=enter pause=1                    # a key and a new screenshot
+python3 -I tools/tecra/dos.py kill quit=90                         # end the program, continue to Windows
+```
+
+- **Entering DOS works once per request.** `enter` leaves a `GO.FLG` marker, which `DOSRUN.BAT` deletes before it starts the agent. Every later start of Windows 98 is a normal one. After 10 minutes without a message from the Mac the agent reboots the Tecra.
+- **Boot menu.** `BOOT.INI` picks Windows XP after 30 s, so somebody has to choose Windows 98 on a reboot.
+- **Checked on the Tecra (24 Dec 2026):** 2.6 ms per request, also during a game, 270 KB/s write, 370 KB/s read, Wolfenstein 3D (real mode, split screen) and the Doom 1.9 shareware (protected mode, DOS/4GW): menus, movement, a shot, leaving the game, and `kill` in the middle of it. Continuing to Windows 98 without a reboot takes 21–22 s.
+- **Protected mode.** DOS/4GW passes the network card's interrupts on to real mode, so the agent works the same way: in 300 requests during Doom the CPU was in real mode every time. Other extenders (CWSDPMI, PMODE/W) have not been checked. Nobody frees the XMS memory of a killed program, so after several `kill`s a reboot is the better choice.
+- **Sound.** The Yamaha chip is not set up in this mode, so start games without sound (Doom: `-nosound`).
+- **A program that disables interrupts and hangs** stops the agent too. Only the power button helps then.
+
+**Do not use the ICH2-M TCO timer to reset the Tecra (certain).** In a test on 24 Dec 2026 the reset from the timer worked, but afterwards the Tecra stopped at `_` before the boot menu, also after a manual reset. It started again only after the AC adapter was unplugged and the battery removed. The second-timeout flag (`SECOND_TO_STS`, TCOBASE+0x06 bit 1) is on standby power and survives switching off. That this flag blocks the start is probable. Cutting the power also set the clock back to 1 Jan 2000, because the RTC battery is flat: after that, set the date and check the BIOS settings.
+
 ### HAL modes
 
 One `trid9910.dll` file. The proxy reads mode (`[hal] mode=` in `C:\TRIDTEST\HAL.INI`, set by `tecractl.py hal-mode`) once, at first `DriverInit`. HAL then remains loaded in `DDHELP.EXE` for the whole session, so changing mode requires reboot.

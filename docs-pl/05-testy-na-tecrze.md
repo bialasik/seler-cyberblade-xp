@@ -54,6 +54,39 @@ python3 -I tools/tecra/desk.py only=GRA.EXE key=13 still=20,3     # klawisz tylk
   ekranie zna tylko tryb `new`. W pozostałych trybach zrzut robi GDI i może pokazać inny bufor, a `still` nie działa.
 - Reszta kroków jest opisana na początku `tools/tecra/desk/desk.c`.
 
+### Tryb MS-DOS: `dos.py`
+
+To samo dla czystego DOS-u, potrzebne grom DOS-owym z Glide (V7 w [43](43-plan-glide.md)). `DAGENT.COM`
+(`tools/tecra/dos/dagent.c`, 33 KB pamięci) zostaje pod uruchomionym programem i odpowiada po UDP z przerwań
+karty sieciowej, zegara i RTC, więc gra nie musi oddawać procesora. Kartę Intel 8255x programuje sam, bez
+sterownika pakietowego. Obraz składa Mac z rejestrów VGA i pamięci karty, a program na ten czas stoi.
+
+```
+python3 -I tools/tecra/dos.py install                              # raz: linia w AUTOEXEC.BAT (kopia: AUTOEXEC.DAG)
+python3 -I tools/tecra/dos.py enter                                # restart do DOS-u, ok. 15 s
+python3 -I tools/tecra/dos.py 'run=C:\WOLF3D|WOLF3D.EXE' pause=5    # uruchom, pokaż ekran, program działa dalej
+python3 -I tools/tecra/dos.py key=enter pause=1                    # klawisz i nowy zrzut
+python3 -I tools/tecra/dos.py kill quit=90                         # zakończ program, przejdź do Windows
+```
+
+- **Wejście jest jednorazowe.** `enter` zostawia znacznik `GO.FLG`, który `DOSRUN.BAT` kasuje przed startem
+  agenta. Każdy następny start Windows 98 idzie normalnie. Po 10 minutach bez wiadomości z Maca agent sam restartuje Tecrę.
+- **Menu rozruchu.** `BOOT.INI` po 30 s wybiera Windows XP, więc przy restarcie ktoś musi wybrać Windows 98.
+- **Sprawdzone na Tecrze (24.12.2026):** pytanie 2,6 ms także w czasie gry, zapis 270 KB/s, odczyt 370 KB/s,
+  Wolfenstein 3D (tryb rzeczywisty, dzielony ekran) i Doom 1.9 shareware (tryb chroniony, DOS/4GW): menu, ruch,
+  strzał, wyjście z gry i `kill` w jej trakcie. Przejście do Windows 98 bez restartu trwa 21–22 s.
+- **Tryb chroniony.** DOS/4GW odbija przerwania karty sieciowej do trybu rzeczywistego, więc agent działa tak samo:
+  w 300 pytaniach w czasie Dooma procesor za każdym razem był w trybie rzeczywistym. Inne rozszerzacze (CWSDPMI,
+  PMODE/W) nie są sprawdzone. Pamięci XMS zabitego programu nikt nie zwalnia, więc po kilku `kill` lepszy jest restart.
+- **Dźwięk.** Karta Yamaha nie jest w tym trybie ustawiona, więc gry uruchamiać bez dźwięku (Doom: `-nosound`).
+- **Program, który wyłączy przerwania i stanie,** zatrzymuje też agenta. Zostaje przycisk zasilania.
+
+**Nie używać licznika TCO z ICH2-M do resetowania Tecry (pewne).** Próba z 24.12.2026: reset z licznika
+zadziałał, ale potem Tecra zatrzymywała się na `_` przed menu rozruchu, także po ręcznym resecie. Wstała dopiero
+po odłączeniu zasilacza i wyjęciu baterii. Znacznik drugiego upływu (`SECOND_TO_STS`, TCOBASE+0x06 bit 1) ma
+zasilanie podtrzymywane i przeżywa wyłączenie. Że to on blokuje start, jest prawdopodobne. Odcięcie zasilania
+cofnęło też zegar do 1.01.2000, bo bateryjka RTC jest wyczerpana: po czymś takim ustawić datę i sprawdzić BIOS.
+
 ### Tryby HAL-a
 
 Jeden plik `trid9910.dll`. Tryb (`[hal] mode=` w `C:\TRIDTEST\HAL.INI`, ustawia go `tecractl.py hal-mode`) pośrednik czyta raz, przy pierwszym `DriverInit`. HAL zostaje potem załadowany w `DDHELP.EXE` do końca sesji, więc zmiana trybu wymaga restartu.
