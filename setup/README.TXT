@@ -31,15 +31,16 @@ Installation
 
 SETUP.EXE keeps the original HAL as C:\WINDOWS\SYSTEM\TRI9910O.DLL, replaces TRID9910.DLL
 at the next start, copies TRIDGL.DLL and TRIDCFG.DLL, creates C:\TRIDTEST\HAL.INI
-(mode=new) and registers the OpenGL driver and the pages. The three Glide libraries go to
+(mode=new) and registers the OpenGL driver and the pages. Windows then shows the display
+adapter as "Seler Driver @VERSION@ for Cyberblade XP". The three Glide libraries go to
 C:\WINDOWS\SYSTEM and to its SELER folder. The KnownDLLs registry key makes Windows load
 them from SELER, so a glide2x.dll that comes with a game is not used.
 
 Settings: the "3D Driver" and "Glide" pages, or C:\TRIDTEST\TRIDGL.INI ([gl] section),
 C:\TRIDTEST\HAL.INI and C:\TRIDTEST\GLIDE.INI.
 
-Removing: run SETUP.EXE /u and restart Windows. The original Toshiba driver comes back, and
-so do Glide libraries that were in C:\WINDOWS\SYSTEM before.
+Removing: run SETUP.EXE /u and restart Windows. The original Toshiba driver comes back with
+its name, and so do Glide libraries that were in C:\WINDOWS\SYSTEM before.
 
 Glide games
 -----------

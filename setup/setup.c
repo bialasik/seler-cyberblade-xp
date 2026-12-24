@@ -18,13 +18,17 @@
  *    there; a library of another origin is kept as SELER\NAME.OLD and comes back when Seler
  *    Driver is removed.
  *
- * SETUP.EXE /u: restores the original HAL at the next start, removes the registry entries and
- * deletes TRIDGL.DLL, TRIDCFG.DLL and the Glide libraries (at the next start when in use).
+ * 4. The display adapter gets the name ADAPTER_NAME, with the version of this package, in Device
+ *    Manager and Display Properties.
+ *
+ * SETUP.EXE /u: restores the original HAL at the next start, removes the registry entries, gives
+ * the adapter its old name back and deletes TRIDGL.DLL, TRIDCFG.DLL and the Glide libraries (at the next start when in use).
  *
  * No C runtime (like the HAL and the tab): Win32 API only, memcpy/memset from hal/crt.c.
  */
 #include <windows.h>
 #include "filehas.h"
+#include "version.h"     /* build/, from make VERSION=v1.2.3 */
 
 #define TITLE "Seler Driver for Trident CyberBlade XP"
 #define TOSHIBA_PKG "T820VID8.EXE"
@@ -32,6 +36,12 @@
 #define TAB_CLSID "{D5E78A86-66B1-4374-8E41-E5184092E057}"
 #define TAB_NAME "3D Driver"
 #define DISPLAY_CLASS "System\\CurrentControlSet\\Services\\Class\\Display"
+#define ENUM_PCI "Enum\\PCI"
+#define ADAPTER_ID "VEN_1023&DEV_9910"
+#define ADAPTER_OURS "Seler Driver"  /* how our name starts, in every version */
+#define ADAPTER_NAME ADAPTER_OURS DRIVER_VERSION " for Cyberblade XP"   /* the monitor list cuts it at the end */
+#define TOSHIBA_NAME "Trident CyberBlade XP (22)"   /* String1 in TRID22.INF */
+#define OLD_NAME "SelerOldDesc"     /* the name before ours, in the display class key */
 #define OPENGL_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\OpenGLdrivers"
 #define RUNONCE_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce"
 #define TEST_DIR "C:\\TRIDTEST"
@@ -185,6 +195,76 @@ static void delete_value(HKEY root, const char *key, const char *name)
     if (!RegOpenKeyExA(root, key, 0, KEY_WRITE, &h)) {
         RegDeleteValueA(h, name);
         RegCloseKey(h);
+    }
+}
+
+static int get_value(HKEY root, const char *key, const char *name, char *out, DWORD size)
+{
+    DWORD type, len = size - 1;
+    HKEY h;
+    LONG r;
+    out[0] = 0;
+    if (RegOpenKeyExA(root, key, 0, KEY_READ, &h))
+        return 0;
+    r = RegQueryValueExA(h, name, NULL, &type, (BYTE *)out, &len);
+    RegCloseKey(h);
+    out[r || type != REG_SZ ? 0 : len] = 0;
+    return out[0] != 0;
+}
+
+/* Name of subkey I of KEY. */
+static int sub_key(const char *key, DWORD i, char *out, DWORD size)
+{
+    HKEY h;
+    LONG r;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &h))
+        return 0;
+    r = RegEnumKeyExA(h, i, out, &size, NULL, NULL, NULL, NULL);
+    RegCloseKey(h);
+    return r == 0;
+}
+
+static int is_ours(const char *name)
+{
+    char start[sizeof ADAPTER_OURS];
+    lstrcpynA(start, name, sizeof start);
+    return !lstrcmpA(start, ADAPTER_OURS);
+}
+
+/* Gives the adapter our name, or the one it had before (OURS 0; a name that is not ours stays: the
+ * Toshiba driver was installed again since). Windows keeps it twice: DriverDesc in the display
+ * class key and DeviceDesc of the PCI device that uses this key. Only a label, so an error does
+ * not stop the installation. */
+static void name_adapter(const char *sub, int ours)
+{
+    char cls[80], key[300], id[128], inst[128], cur[128], old[128], drv[32], want[32];
+    const char *name = ADAPTER_NAME;
+    DWORD i, j;
+    wsprintfA(cls, DISPLAY_CLASS "\\%s", sub);
+    get_value(HKEY_LOCAL_MACHINE, cls, "DriverDesc", cur, sizeof cur);
+    if (ours) {
+        if (cur[0] && !is_ours(cur))
+            set_value(HKEY_LOCAL_MACHINE, cls, OLD_NAME, cur);
+    } else {
+        name = get_value(HKEY_LOCAL_MACHINE, cls, OLD_NAME, old, sizeof old) ? old : TOSHIBA_NAME;
+        delete_value(HKEY_LOCAL_MACHINE, cls, OLD_NAME);
+    }
+    if (ours || is_ours(cur))
+        set_value(HKEY_LOCAL_MACHINE, cls, "DriverDesc", name);
+    wsprintfA(want, "DISPLAY\\%s", sub);
+    for (i = 0; sub_key(ENUM_PCI, i, id, sizeof id); i++) {
+        lstrcpynA(cur, id, sizeof ADAPTER_ID);
+        if (lstrcmpiA(cur, ADAPTER_ID))
+            continue;
+        wsprintfA(key, ENUM_PCI "\\%s", id);
+        for (j = 0; sub_key(key, j, inst, sizeof inst); j++) {
+            wsprintfA(key, ENUM_PCI "\\%s\\%s", id, inst);
+            get_value(HKEY_LOCAL_MACHINE, key, "Driver", drv, sizeof drv);
+            get_value(HKEY_LOCAL_MACHINE, key, "DeviceDesc", cur, sizeof cur);
+            if (!lstrcmpiA(drv, want) && (ours || is_ours(cur)))
+                set_value(HKEY_LOCAL_MACHINE, key, "DeviceDesc", name);
+            wsprintfA(key, ENUM_PCI "\\%s", id);
+        }
     }
 }
 
@@ -361,6 +441,7 @@ static int install(void)
                    "Apartment") ||
         !set_value(HKEY_LOCAL_MACHINE, key, NULL, TAB_CLSID))
         return fail("Could not write the registry entries.");
+    name_adapter(sub, 1);
     restart_prompt("Seler Driver is installed. It takes effect after Windows restarts.\n\n"
                        "Settings: Display Properties > Settings > Advanced, pages 3D Driver and "
                        "Glide.\n\n"
@@ -382,6 +463,7 @@ static int uninstall(void)
     if (find_display_key(sub)) {
         wsprintfA(key, DISPLAY_CLASS "\\%s\\shellex\\PropertySheetHandlers\\" TAB_NAME, sub);
         RegDeleteKeyA(HKEY_LOCAL_MACHINE, key);
+        name_adapter(sub, 0);
     }
     RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" TAB_CLSID "\\InProcServer32");
     RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" TAB_CLSID);

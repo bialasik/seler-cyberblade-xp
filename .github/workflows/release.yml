@@ -40,9 +40,10 @@ jobs:
       - name: Build and check Win98 binaries
         run: |
           bash scripts/fetch-mesa.sh
-          for part in hal cfg setup glide glide/dos gl; do
+          for part in hal cfg glide glide/dos gl; do
             make -C "$part" -j4
           done
+          make -C setup VERSION="$RELEASE_TAG"
 
       - name: Package and verify
         run: bash scripts/package.sh "$RELEASE_TAG"

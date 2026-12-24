@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # package.sh VERSION: builds the installation package dist/seler-driver-VERSION.zip from the
-# build outputs (make -C gl, hal, cfg, glide, glide/dos, setup first). Used by .github/workflows/release.yml.
+# build outputs (make -C gl, hal, cfg, glide, glide/dos and make -C setup VERSION=VERSION first).
+# Used by .github/workflows/release.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ver=${1:?version}
 [[ "$ver" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || {
     echo "Expected a version such as v1.2.3 or v1.2.3-rc.1" >&2
     exit 2
+}
+# SETUP.EXE puts the version in the name Windows shows for the adapter.
+LC_ALL=C tr '\0' '\n' < setup/build/setup.exe | LC_ALL=C grep -axqF "Seler Driver v${ver#v} for Cyberblade XP" || {
+    echo "setup/build/setup.exe has a different version: run make -C setup VERSION=$ver" >&2
+    exit 1
 }
 name=seler-driver-$ver
 mkdir -p dist
