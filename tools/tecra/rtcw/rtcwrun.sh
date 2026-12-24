@@ -17,8 +17,9 @@
 # Stan 20.12.2026: nagrywanie działa (tecra1.dm_49 na escape1), ale odtwarzanie w wersji demo
 # za każdym razem kończy grę po „LOADING... WolfPlayer”, przed końcem CL_InitCGame (bez błędu
 # w logu), więc pomiaru tym skryptem jeszcze nie ma.
-# Pliki: work/results/rtcw/NAZWA.qcon (konsola gry), NAZWA.tridgl (log ICD przy log=1).
+# Pliki: work/results/rtcw/NAZWA.qcon (konsola gry), NAZWA.tridgl (log ICD).
 cd "$(dirname "$0")/../../.." || exit 1
+. tools/tecra/logon.sh
 out=work/results/rtcw; mkdir -p $out/demos
 G='C:\PROGRA~1\RETURN~1'
 V='+set r_mode 3 +set r_fullscreen 1 +set r_colorbits 16 +set r_depthbits 16 +set r_stencilbits 0 +set com_recommendedSet 1 +set r_vertexlight 0'

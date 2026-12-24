@@ -33,7 +33,13 @@ static DWORD mode;                          /* TRIDEV_MODE_*; 0 = jeszcze nie cz
 
 static const char *const mode_names[] = { "?", "orig", "measure", "new" };
 
-/* Dopisuje linię do C:\TRIDHAL.LOG i do debuggera (DebugView, WDEB386). */
+static int log_on;                          /* [hal] log= w HAL.INI, domyślnie 0 */
+
+/*
+ * Linia do debuggera (DebugView, WDEB386), a przy log=1 także do C:\TRIDHAL.LOG. DriverInit
+ * powtarza się przy każdym programie z DirectDraw, więc bez log=1 nic nie trafia na dysk.
+ * Wyjątek: log_error, raz na załadowanie sterownika.
+ */
 static void log_line(const char *fmt, DWORD a, DWORD b, DWORD c, DWORD d)
 {
     char buf[256];
@@ -42,6 +48,8 @@ static void log_line(const char *fmt, DWORD a, DWORD b, DWORD c, DWORD d)
 
     n = (DWORD)wsprintfA(buf, fmt, a, b, c, d);
     OutputDebugStringA(buf);
+    if (!log_on)
+        return;
     h = CreateFileA(LOG_FILE, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
                     FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE)
@@ -51,10 +59,23 @@ static void log_line(const char *fmt, DWORD a, DWORD b, DWORD c, DWORD d)
     CloseHandle(h);
 }
 
+/* Błąd startu: zapisany zawsze, ale tylko pierwszy. */
+static void log_error(const char *fmt, DWORD a, DWORD b)
+{
+    static int done;
+    int keep = log_on;
+
+    if (!done++)
+        log_on = 1;
+    log_line(fmt, a, b, 0, 0);
+    log_on = keep;
+}
+
 static DWORD read_mode(void)
 {
     char m[16];
 
+    log_on = GetPrivateProfileIntA("hal", "log", 0, MODE_FILE) != 0;
     GetPrivateProfileStringA("hal", "mode", "orig", m, sizeof m, MODE_FILE);
     if (!lstrcmpiA(m, "measure"))
         return TRIDEV_MODE_MEASURE;
@@ -77,8 +98,8 @@ DWORD WINAPI DriverInit(DWORD context)
             original_init = (DRIVERINIT)GetProcAddress(original, "DriverInit");
     }
     if (!original_init) {
-        log_line("trid9910 proxy: brak " ORIGINAL_HAL " (modul %08lx, blad %lu)\r\n",
-                 (DWORD)original, GetLastError(), 0, 0);
+        log_error("trid9910 proxy: brak " ORIGINAL_HAL " (modul %08lx, blad %lu)\r\n",
+                  (DWORD)original, GetLastError());
         return 0;
     }
     if (mode == TRIDEV_MODE_NEW)
@@ -87,8 +108,8 @@ DWORD WINAPI DriverInit(DWORD context)
     if (result && mode == TRIDEV_MODE_NEW) {
         int e = new_init(original, hal_mapsl(context));
         if (e < 0) {
-            log_line("trid9910 proxy: tryb new niedostepny (%ld), pracuje jako measure\r\n",
-                     (DWORD)e, 0, 0, 0);
+            log_error("trid9910 proxy: tryb new niedostepny (%ld), pracuje jako measure\r\n",
+                      (DWORD)e, 0);
             mode = TRIDEV_MODE_MEASURE;
         }
     }

@@ -35,7 +35,7 @@ Document for the next agent. Legal and safety rules are in `CLAUDE.md`; this doc
 - Current Tecra state:
   - `C:\WINDOWS\SYSTEM\TRID9910.DLL`: our HAL proxy; `C:\TRIDTEST\HAL.INI`: `mode=new`, groups `blt lock flip status queue` enabled (unchanged in recent sessions).
   - `C:\WINDOWS\SYSTEM\TRIDGL.DLL`: ICD of 23 Dec 2026 with 32 bpp support (`docs/42`), `texstrip=1`, `lazyfinish=1` and `flip=1` by default (`docs/29`), 2,095,616 B, SHA-256 `138fd035…`. It also has two older changes in `gl/` (repeated pbuffer rectangles, writing `GRID.BIN`). Previous ICD (`1faaff36…`): `C:\TRIDTEST\TGLPRE32.BAK` and `work/tecra/bak-tridgl-pre32/`.
-  - `C:\TRIDTEST\TRIDGL.INI`: `[gl] log=1` (log to `C:\TRIDTEST\TRIDGL.LOG`).
+  - `C:\TRIDTEST\TRIDGL.INI`: `[gl] log=0`. Driver logs stay off in everyday use (SSD); `tecractl.py log on` enables them for debugging, `log off` disables them.
   - Quake 3 Arena Demo 1.11 in `C:\Q3ADEMO` (launch with `--cwd C:\Q3ADEMO`, otherwise `default.cfg` is missing). Old captures to delete are in `DEMOQ3\SCREENSHOTS` and `C:\TRIDTEST\Q3G0`.
   - Test programs in `C:\TRIDTEST` (`GLBENCH.EXE` options `z`, `p`, `m`, `l`, `MMIOSCAN.EXE`, ...).
 - Build: `cd gl && make` (ICD), `cd hal && make` (HAL), `cd tools/tecra/bench && make`. Upload ICD: `tecractl.py put gl/build/tridgl.dll 'C:\WINDOWS\SYSTEM\TRIDGL.DLL'` (no reboot; takes effect in next OpenGL program). HAL: `tecractl.py deploy-hal hal/build/trid9910.dll` (reboot Tecra).
@@ -45,7 +45,7 @@ Document for the next agent. Legal and safety rules are in `CLAUDE.md`; this doc
 | Script | Purpose |
 | --- | --- |
 | `q3run.sh NAME [cvar value ...]` | `timedemo demo001` (default 640×480 window, picmip 1, dynamic lights); e.g. `q3run.sh x1024 r_fullscreen 1 r_mode 6`; results in `work/results/q3/` |
-| `glini.sh ["line;line"]` | set Tecra `TRIDGL.INI`; without argument restore `[gl] log=1` (do after each series) |
+| `glini.sh ["line;line"]` | set Tecra `TRIDGL.INI`; without argument restore `[gl] log=0` (do after each series) |
 | `glrun.sh NAME "ini" [cvar value ...]` | INI, then `q3run.sh` and frame profile from ICD log |
 | `glbz.sh NAME "ini"` | `GLBENCH z` and compare 9 images with `work/results/g4b/vr1` reference (expect all zeros) |
 | `gldl.sh NAME "ini"` | `GLBENCH l` (dynamic lights) with captures 210–212 |

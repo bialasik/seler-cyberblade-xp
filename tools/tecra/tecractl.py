@@ -509,6 +509,55 @@ def cmd_stats(conf, args):
     return 0
 
 
+LOG_INIS = (("gl", "OpenGL", "TRIDGL.INI", "gl"), ("glide", "Glide", "GLIDE.INI", "glide"),
+            ("hal", "HAL", "HAL.INI", "hal"))
+
+
+def ini_log(text, section, value=None):
+    """Wpis log= w sekcji pliku INI: bez value odczyt (None = brak wpisu), z value nowy tekst."""
+    lines, cur, at, found = text.splitlines(), None, None, None
+    for i, line in enumerate(lines):
+        t = line.strip()
+        if t.startswith("[") and t.endswith("]"):
+            cur = t[1:-1].strip().lower()
+            if cur == section and at is None:
+                at = i + 1
+        elif cur == section and found is None and t.split("=")[0].strip().lower() == "log" and "=" in t:
+            found = i
+    if value is None:
+        return None if found is None else lines[found].split("=", 1)[1].strip()
+    if found is not None:
+        lines[found] = "log=%s" % value
+    elif at is not None:
+        lines.insert(at, "log=%s" % value)
+    else:
+        lines += ["[%s]" % section, "log=%s" % value]
+    return "".join(x + "\r\n" for x in lines)
+
+
+def cmd_log(conf, args):
+    """Logi sterownika na dysku Tecry: na co dzień wyłączone (SSD), włączane na czas debugowania."""
+    sess = connect(conf, args)
+    listing = sess.call("LIST", TEST_DIR)[1].decode(ENC, "replace")
+    names = [ln.split("\t")[0].upper() for ln in listing.splitlines()]
+    for key, label, name, section in LOG_INIS:
+        if args.only and key not in args.only:
+            continue
+        path = TEST_DIR + "\\" + name
+        text = sess.call("GET", path, timeout=60)[1].decode(ENC) if name in names else ""
+        if args.state:
+            new = ini_log(text, section, 1 if args.state == "on" else 0)
+            if new != text:
+                sess.call("PUT", path, data=new.encode(ENC), timeout=60)
+            text = new
+        v = ini_log(text, section)
+        print("%-7s %s" % (label, "log=%s" % v if v is not None else "brak wpisu log="))
+    sess.close()
+    if args.state:
+        say("OpenGL i Glide: od następnego startu gry, HAL: od następnego startu Windows")
+    return 0
+
+
 def cmd_hal_new(conf, args):
     """Tryb new z przełącznikami grup podmian: cały C:\\TRIDTEST\\HAL.INI od nowa."""
     off = set(x for x in (args.off or "").split(",") if x)
@@ -1030,6 +1079,9 @@ def main(argv):
                    help="zapis list komend oryginału, KB na znacznik testu (tridcap.h, CAPDUMP.EXE)")
     s.add_argument("--e1", action="store_true",
                    help="eksperyment E1: kontekst D3D w oknie bez opróżniania (docs/06)")
+    s = sub.add_parser("log", help="logi sterownika na dysku Tecry: on, off albo stan")
+    s.add_argument("state", nargs="?", choices=["on", "off"])
+    s.add_argument("--only", action="append", choices=[x[0] for x in LOG_INIS])
     s = sub.add_parser("hal-mode", help="tryb HAL-a w C:\\TRIDTEST\\HAL.INI")
     s.add_argument("mode", choices=["orig", "measure", "new"])
     s = sub.add_parser("mark", help="ustaw (1) albo usuń (0) znacznik RUNNING")
@@ -1080,7 +1132,7 @@ def main(argv):
         "ls": cmd_ls, "put": cmd_put, "putdir": cmd_putdir, "get": cmd_get,
         "rm": cmd_rm, "mkdir": simple("MKDIR", "remote"),
         "cp": simple("COPY", "src", "dst"), "replace": simple("REPLACE", "dst", "src"),
-        "run": cmd_run, "stats": cmd_stats, "hal-events": cmd_hal_events, "hal-mode": simple("HALMODE", "mode"), "hal-new": cmd_hal_new, "mark": simple("MARK", "state"),
+        "run": cmd_run, "stats": cmd_stats, "hal-events": cmd_hal_events, "hal-mode": simple("HALMODE", "mode"), "hal-new": cmd_hal_new, "log": cmd_log, "mark": simple("MARK", "state"),
         "stream": cmd_stream, "reboot": cmd_reboot, "setup-orig": cmd_setup_orig,
         "deploy-hal": cmd_deploy_hal, "update-agent": cmd_update_agent, "restore-orig": cmd_restore_orig, "watch": cmd_watch,
         "calls": cmd_calls, "trace": cmd_trace,

@@ -228,7 +228,7 @@ These settings use the `[gl]` section of `C:\TRIDTEST\TRIDGL.INI`.
 | Full-screen page flip | On (`flip=1`) | Displays a completed frame by switching buffers, saving a full-screen copy. |
 | Triple buffering | On (`flipbufs=3`) | With page flipping, allows the next frame to start while a display switch is pending. Uses extra video memory. Off selects two buffers (`flipbufs=2`). |
 | GL_SGIS_multitexture | Off (`sgis=0`) | Advertises the older SGIS multitexture extension for games such as Quake II 3.14. Enabling it can reduce performance. |
-| Log to TRIDGL.LOG | On (`log=1`) | Writes OpenGL diagnostics to `C:\TRIDTEST\TRIDGL.LOG`. |
+| Log to TRIDGL.LOG | Off (`log=0`) | Writes OpenGL diagnostics to `C:\TRIDTEST\TRIDGL.LOG`. Off, so that normal use does not write to the disk; turn it on only to look for a problem. |
 
 Four more `[gl]` parameters have no checkbox. [docs/29](docs/29-driver-settings.md) lists all of
 them, including diagnostic ones.

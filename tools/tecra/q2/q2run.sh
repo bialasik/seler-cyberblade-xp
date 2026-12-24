@@ -8,8 +8,9 @@
 # ustawia gl_ext_multitexture 1 (para w argumentach nadpisuje). Po demie gra zostaje w konsoli (komendy po map są
 # odkładane do wejścia klienta do gry, a przy demie go nie ma), więc LOGWAIT.EXE czeka na
 # wynik w QCONSOLE.LOG (logfile 2: zapis na bieżąco) i wpisuje do gry quit.
-# Wyniki: work/results/q2/NAZWA.qcon (konsola gry) i NAZWA.tridgl (log ICD, gdy log=1).
+# Wyniki: work/results/q2/NAZWA.qcon (konsola gry) i NAZWA.tridgl (log ICD).
 cd "$(dirname "$0")/../../.." || exit 1
+. tools/tecra/logon.sh
 name=$1; shift
 out=work/results/q2; mkdir -p $out
 args=""

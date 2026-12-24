@@ -5,9 +5,10 @@
 # Serious Sam Demo) na Tecrze. Gra nie ma polecenia odtwarzania dema z wiersza poleceń, więc
 # pomiar to stały przebieg: intro i dema odtwarzane automatycznie w menu (sam_bAutoPlayDemos=1,
 # Demos\Auto-*.dem) przez SEKUNDY (domyślnie 150), potem LOGWAIT.EXE zamyka grę (WM_CLOSE).
-# Wynik: liczba klatek i średni czas klatki z logu ICD (TRIDGL.INI log=1, glini.sh).
+# Wynik: liczba klatek i średni czas klatki z logu ICD (włącza go logon.sh).
 # Pliki: work/results/ss/NAZWA.log (log gry, cp1250) i NAZWA.tridgl (log ICD).
 cd "$(dirname "$0")/../../.." || exit 1
+. tools/tecra/logon.sh
 name=$1; secs=${2:-150}
 out=work/results/ss; mkdir -p $out
 G='C:\PROGRA~1\CROTEAM\SERIOU~1'

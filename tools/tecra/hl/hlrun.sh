@@ -7,8 +7,9 @@
 # skrypt wgrywa je z tools/tecra/hl/hlgl.reg przed każdym przebiegiem. Wynik timedemo trafia do
 # valve\qconsole.log (-condebug dopisuje, więc log jest usuwany przed startem); LOGWAIT.EXE
 # wpisuje po nim quit. Dalsze argumenty idą do gry bez zmian, np. +gl_texturemode GL_NEAREST.
-# Wyniki: work/results/hl/NAZWA.qcon (konsola gry) i NAZWA.tridgl (log ICD, gdy log=1).
+# Wyniki: work/results/hl/NAZWA.qcon (konsola gry) i NAZWA.tridgl (log ICD).
 cd "$(dirname "$0")/../../.." || exit 1
+. tools/tecra/logon.sh
 name=$1; demo=$2; shift 2
 out=work/results/hl; mkdir -p $out
 T() { python3 -I tools/tecra/tecractl.py --agent-timeout 120 "$@" 2>&1 | grep -v "^czekam\|^agent "; }

@@ -2,7 +2,7 @@
 
 19.12.2026. All OpenGL ICD (`tridgl.dll`) and our HAL (`trid9910.dll`) switches, with defaults and image effects. Sources: `gl/icd.c` (INI read), `hal/proxy.c`, `hal/newhal.c`, `hal/capture.c`; details and measurements in docs/07, docs/09, and docs/27.
 
-**How to set them.** ICD reads `C:\TRIDTEST\TRIDGL.INI`, section `[gl]`, integer values (except `fullshot`), once when DLL is loaded into process: change takes effect next time program starts. Missing entry means table default. On Tecra file contains only `log=1` (`tools/tecra/q3/glini.sh` with no arguments restores this state). HAL reads `C:\TRIDTEST\HAL.INI` at `DriverInit`.
+**How to set them.** ICD reads `C:\TRIDTEST\TRIDGL.INI`, section `[gl]`, integer values (except `fullshot`), once when DLL is loaded into process: change takes effect next time program starts. Missing entry means table default. On Tecra file contains only `log=0` (`tools/tecra/q3/glini.sh` with no arguments restores this state). HAL reads `C:\TRIDTEST\HAL.INI` at `DriverInit`.
 
 **“Changes image”** means an image different from parameter off, beyond differences between two unchanged runs (chip and game noise, docs/27 W3.1). All default changes are visually imperceptible; under plan rule (docs/27), user enabled them.
 
@@ -62,7 +62,7 @@ Settings apply to all programs, with no per-game exceptions. `flip=1` with `lazy
 
 | Parameter | Default | Function |
 | --- | --- | --- |
-| `log` | 1 | Log `C:\TRIDTEST\TRIDGL.LOG`: `Drv*` calls, counters, `prof:` profile at context end |
+| `log` | 0 (1 until 25.12.2026) | Off so that everyday use does not write to the SSD; for debugging use `tecractl.py log on`, then `log off`. Measurement scripts turn it on themselves (`tools/tecra/logon.sh`). Log `C:\TRIDTEST\TRIDGL.LOG`: `Drv*` calls, counters, `prof:` profile at context end |
 | `frametimes` | 0 | Times between SwapBuffers in log (requires `log=1`) |
 | `coverage=1`/`2`/`3`/`4` | 0 | Profile area, UV corners, Z16 samples, triangles for `texstrip` (requires `log=1`, enables `frametimes`) |
 | `cpuprof` | 0 | CPU profile of array path, W4.0 (requires `log=1`, about 0.5 ms/frame overhead) |
@@ -78,6 +78,7 @@ Settings apply to all programs, with no per-game exceptions. `flip=1` with `lazy
 | Section and parameter | Default | Function | Image |
 | --- | --- | --- | --- |
 | `[hal] mode` | `orig` | `orig`: original only; `measure`: counters and events; `new`: our callbacks (docs/06). ICD renders on chip only in `new` | unchanged |
+| `[hal] log` | 0 (always logged until 25.12.2026) | 1 adds a line to `C:\TRIDHAL.LOG` on each `DriverInit` (every program using DirectDraw). With 0 only the first HAL start error is written. Read once, at Windows start | unchanged |
 | `[hal] capture=KB` | 0 | Save original command lists to shared memory (CAPDUMP) | unchanged |
 | `[new] blt`, `lock`, `flip`, `status`, `queue` | 1 | N1 replacement groups (Blt, Lock, Flip, status, write queue 0x2F00) | unchanged |
 | `[new] novsync` | 0 (1 on Tecra) | Each Flip without waiting for refresh (adds `DDFLIP_NOVSYNC`, including original Flip for D3D); requires `flip=1` | possible screen tearing |

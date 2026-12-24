@@ -5,8 +5,9 @@
 # GL_LINEAR_MIPMAP_NEAREST, światła dynamiczne włączone). Pary cvar wartość nadpisują
 # ustawienia, np.: q3run.sh x1024 r_fullscreen 1 r_mode 6
 # Każda para to DWA osobne argumenty (w zsh nie podawać "r_mode 6" w jednej zmiennej).
-# Wyniki: work/results/q3/NAZWA.qcon (konsola gry) i NAZWA.tridgl (log ICD, gdy log=1).
+# Wyniki: work/results/q3/NAZWA.qcon (konsola gry) i NAZWA.tridgl (log ICD).
 cd "$(dirname "$0")/../../.." || exit 1
+. tools/tecra/logon.sh
 name=$1; shift
 out=work/results/q3; mkdir -p $out
 args=""

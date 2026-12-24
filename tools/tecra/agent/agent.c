@@ -1184,7 +1184,9 @@ static void agent_main(void)
         }
         s = try_connect(&why);
         if (s == INVALID_SOCKET) {
-            if (fails++ % 30 == 0) {
+            /* próby 1, 2, 4, 8…: Mac bywa wyłączony całymi dniami, a log leży na SSD */
+            fails++;
+            if (!(fails & (fails - 1))) {
                 char ip[32];
                 local_ip(ip, sizeof ip);
                 log_msg("laczenie nieudane (proba %lu, powod %d, moj adres %s)", (DWORD)fails, why, ip);

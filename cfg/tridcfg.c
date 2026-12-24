@@ -89,8 +89,9 @@ static const struct opt k_opt[] = {
       L"(flipbufs=3)" },
     { F_GL, "gl", "sgis", 1, 0, 0, L"GL_SGIS_multitexture",
       L"Report the old SGIS extension (Quake 2 3.14). Quake 2 is slower with it. (sgis)" },
-    { F_GL, "gl", "log", 1, 0, 1, L"Log to TRIDGL.LOG",
-      L"ICD diagnostic log in C:\\TRIDTEST\\TRIDGL.LOG. (log)" },
+    { F_GL, "gl", "log", 1, 0, 0, L"Log to TRIDGL.LOG",
+      L"ICD diagnostic log in C:\\TRIDTEST\\TRIDGL.LOG. Off saves disk writes; turn on only to "
+      L"look for a problem. (log)" },
 
     { F_HAL, "hal", "mode", 1, 0, 1, L"New HAL (mode new)",
       L"Our 2D functions and chip access for OpenGL. Off: original Trident HAL only, OpenGL "

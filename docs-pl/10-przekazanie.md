@@ -98,7 +98,8 @@ Priorytetem jest wydajność przy zachowaniu zgodności w wielu programach.
     `lazyfinish=1` i `flip=1` domyślnie (`docs/29`), 2 095 616 B, SHA-256 `138fd035…`. Zawiera też dwie
     starsze zmiany w `gl/` (powtórzone prostokąty w pbufferze, zapis `GRID.BIN`). Poprzedni ICD (`1faaff36…`):
     `C:\TRIDTEST\TGLPRE32.BAK` i `work/tecra/bak-tridgl-pre32/`.
-  - `C:\TRIDTEST\TRIDGL.INI`: `[gl] log=1` (log do `C:\TRIDTEST\TRIDGL.LOG`).
+  - `C:\TRIDTEST\TRIDGL.INI`: `[gl] log=0`. Logi sterownika są na co dzień
+    wyłączone (SSD); `tecractl.py log on` włącza je na czas debugowania, `log off` wyłącza.
   - Quake 3 Arena Demo 1.11 w `C:\Q3ADEMO` (uruchamiać z `--cwd C:\Q3ADEMO`, inaczej brak
     `default.cfg`). W `DEMOQ3\SCREENSHOTS` i `C:\TRIDTEST\Q3G0` leżą stare zrzuty do usunięcia.
   - Programy testowe w `C:\TRIDTEST` (`GLBENCH.EXE` z opcjami `z`, `p`, `m`, `l`, `MMIOSCAN.EXE`, ...).
@@ -112,7 +113,7 @@ Priorytetem jest wydajność przy zachowaniu zgodności w wielu programach.
 | Skrypt | Do czego |
 | --- | --- |
 | `q3run.sh NAZWA [cvar wartość ...]` | `timedemo demo001` (domyślnie okno 640×480, picmip 1, światła dynamiczne); np. `q3run.sh x1024 r_fullscreen 1 r_mode 6`; wyniki w `work/results/q3/` |
-| `glini.sh ["linia;linia"]` | `TRIDGL.INI` na Tecrze; bez argumentu przywraca `[gl] log=1` (robić po każdej serii) |
+| `glini.sh ["linia;linia"]` | `TRIDGL.INI` na Tecrze; bez argumentu przywraca `[gl] log=0` (robić po każdej serii) |
 | `glrun.sh NAZWA "ini" [cvar wartość ...]` | INI, potem `q3run.sh` i profil klatki z logu ICD |
 | `glbz.sh NAZWA "ini"` | `GLBENCH z` i porównanie 9 obrazów ze wzorcem `work/results/g4b/vr1` (oczekiwane same zera) |
 | `gldl.sh NAZWA "ini"` | `GLBENCH l` (światła dynamiczne) ze zrzutami 210–212 |

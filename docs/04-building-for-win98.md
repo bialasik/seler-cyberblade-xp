@@ -58,7 +58,8 @@ Stage 1 of the plan (`docs/02-windows-98-plan.md`). The new `trid9910.dll` loads
 1. Restart in MS-DOS mode: a DLL in use cannot be replaced in running Windows.
 2. `cd C:\WINDOWS\SYSTEM`, `copy trid9910.dll trid9910.bak`, `ren trid9910.dll tri9910o.dll`.
 3. Copy `hal/build/trid9910.dll` to `C:\WINDOWS\SYSTEM`.
-4. Start Windows, then dxdiag: DirectDraw and Direct3D tests. Check `C:\TRIDHAL.LOG`.
+4. Start Windows, then dxdiag: DirectDraw and Direct3D tests. Check `C:\TRIDHAL.LOG` (full log only with
+   `[hal] log=1` in `HAL.INI`, otherwise just a start error).
 5. To restore the original, again use MS-DOS mode: `del trid9910.dll`, `ren tri9910o.dll trid9910.dll`.
 
 Check in this test:

@@ -7,8 +7,9 @@
 # (-condebug dopisuje, więc log jest usuwany przed startem); LOGWAIT.EXE wpisuje po nim quit.
 # Dalsze argumenty idą do gry po +timedemo, np. +toggleconsole albo -width 1024 -height 768.
 # LIMIT=N skraca najdłuższy przebieg (domyślnie 600 s).
-# Wyniki: work/results/of/NAZWA.qcon (konsola gry) i NAZWA.tridgl (log ICD, gdy log=1).
+# Wyniki: work/results/of/NAZWA.qcon (konsola gry) i NAZWA.tridgl (log ICD).
 cd "$(dirname "$0")/../../.." || exit 1
+. tools/tecra/logon.sh
 name=$1; demo=${2:-blast}; [ $# -ge 2 ] && shift 2 || shift $#
 limit=${LIMIT:-600}; out=work/results/of; mkdir -p $out
 T() { python3 -I tools/tecra/tecractl.py --agent-timeout 120 "$@" 2>&1 | grep -v "^czekam\|^agent "; }

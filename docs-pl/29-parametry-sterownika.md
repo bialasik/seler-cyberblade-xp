@@ -6,7 +6,7 @@ z wartościami domyślnymi i wpływem na obraz. Źródło: `gl/icd.c` (odczyt IN
 
 **Jak ustawiać.** ICD czyta `C:\TRIDTEST\TRIDGL.INI`, sekcja `[gl]`, liczby całkowite (oprócz
 `fullshot`), raz przy załadowaniu DLL do procesu: zmiana działa od następnego uruchomienia
-programu. Brak wpisu oznacza wartość domyślną z tabel. Na Tecrze plik zawiera tylko `log=1`
+programu. Brak wpisu oznacza wartość domyślną z tabel. Na Tecrze plik zawiera tylko `log=0`
 (`tools/tecra/q3/glini.sh` bez argumentów przywraca ten stan). HAL czyta `C:\TRIDTEST\HAL.INI`
 przy `DriverInit`.
 
@@ -71,7 +71,7 @@ Ustawienia są wspólne dla wszystkich programów, bez wyjątków dla poszczegó
 
 | Parametr | Domyślnie | Co robi |
 | --- | --- | --- |
-| `log` | 1 | Log `C:\TRIDTEST\TRIDGL.LOG`: wywołania `Drv*`, liczniki, profil `prof:` przy końcu kontekstu |
+| `log` | 0 (do 25.12.2026: 1) | Wyłączony, żeby na co dzień nie pisać po SSD; na czas debugowania `tecractl.py log on`, potem `log off`. Skrypty pomiarowe włączają go same (`tools/tecra/logon.sh`). Log `C:\TRIDTEST\TRIDGL.LOG`: wywołania `Drv*`, liczniki, profil `prof:` przy końcu kontekstu |
 | `frametimes` | 0 | Czasy między SwapBuffers do logu (wymaga `log=1`) |
 | `coverage=1`/`2`/`3`/`4` | 0 | Profil pola, narożników UV, próbek Z16, trójkątów dla `texstrip` (wymaga `log=1`, włącza `frametimes`) |
 | `cpuprof` | 0 | Profil CPU ścieżki tablic, W4.0 (wymaga `log=1`, narzut ok. 0,5 ms na klatkę) |
@@ -87,12 +87,13 @@ Ustawienia są wspólne dla wszystkich programów, bez wyjątków dla poszczegó
 | Sekcja i parametr | Domyślnie | Co robi | Obraz |
 | --- | --- | --- | --- |
 | `[hal] mode` | `orig` | `orig`: tylko oryginał; `measure`: liczniki i zdarzenia; `new`: nasze callbacki (docs/06). ICD rysuje układem tylko w `new` | bez zmian |
+| `[hal] log` | 0 (do 25.12.2026 log był zawsze) | Przy 1 wiersz w `C:\TRIDHAL.LOG` przy każdym `DriverInit` (każdy program z DirectDraw). Przy 0 trafia tam tylko pierwszy błąd startu HAL-a. Czytane raz, przy starcie Windows | bez zmian |
 | `[hal] capture=KB` | 0 | Zapis list komend oryginału do pamięci współdzielonej (CAPDUMP) | bez zmian |
 | `[new] blt`, `lock`, `flip`, `status`, `queue` | 1 | Grupy podmian N1 (Blt, Lock, Flip, statusy, kolejka zapisów 0x2F00) | bez zmian |
 | `[new] novsync` | 0 (na Tecrze 1) | Każdy Flip bez czekania na odświeżenie (dodaje `DDFLIP_NOVSYNC`, także dla Flipa oryginału przy D3D); wymaga `flip=1` | możliwe rozdarcie obrazu (tearing) |
 | `[new] forcevsync` | 0 | Diagnoza: zdejmuje `DDFLIP_NOVSYNC` z każdego Flipa (`novsync` ma pierwszeństwo). Przy D3D oryginał i tak nie czeka na odświeżenie, więc tempo Flipów się nie zmienia (GTA3, 19.12.2026) | jak z vsync tam, gdzie Flip robi nasz kod |
 | `[new] bus128` | 0 | Diagnoza (docs/33): po każdym `DriverInit` i przy `Flip` ustawia flagę 128-bit w G+0x5E, 0x2126 bit 1 i resetuje jednostkę AGP (CR3A bit 2). Czytane przy każdym `DriverInit`, działa bez restartu Windows. Bez zysku w D3DBENCH (20.12.2026) | bez zmian |
-| `[new] agpwc` | 0 | Eksperyment (docs/33, D7): przy każdym `DriverInit` HAL ładuje `TRIDMSR.VXD` z `C:\WINDOWS\SYSTEM` i zmienia typ MTRR1 (F0000000–F1FFFFFF, sterta tekstur AGP DirectDraw) z UC na WC, tylko przy dokładnie takim układzie rejestru jak na Tecrze. Wyłączenie: `agpwc=0` i restart Windows (BIOS ustawia UC). Wczytywanie tekstur do AGP 65 → 543 MB/s, D3DBENCH `upload` 24,1 → 10,0 ms; FPS w stałej scenie bez zmian. Stan w `C:\TRIDHAL.LOG` (`agpwc N`). Sprawdzone na Tecrze 20.12.2026 (`agpwc 1`, `upload` 24,1 → 9,7 ms). Niesprawdzone: dłuższa praca i to, czy coś używa F0000000–F0BFFFFF | bez zmian w próbie |
+| `[new] agpwc` | 0 | Eksperyment (docs/33, D7): przy każdym `DriverInit` HAL ładuje `TRIDMSR.VXD` z `C:\WINDOWS\SYSTEM` i zmienia typ MTRR1 (F0000000–F1FFFFFF, sterta tekstur AGP DirectDraw) z UC na WC, tylko przy dokładnie takim układzie rejestru jak na Tecrze. Wyłączenie: `agpwc=0` i restart Windows (BIOS ustawia UC). Wczytywanie tekstur do AGP 65 → 543 MB/s, D3DBENCH `upload` 24,1 → 10,0 ms; FPS w stałej scenie bez zmian. Stan w `C:\TRIDHAL.LOG` (`agpwc N`, przy `[hal] log=1`). Sprawdzone na Tecrze 20.12.2026 (`agpwc 1`, `upload` 24,1 → 9,7 ms). Niesprawdzone: dłuższa praca i to, czy coś używa F0000000–F0BFFFFF | bez zmian w próbie |
 | `[new] e1` | 0 | D3D w oknie bez opróżniania potoku (eksperyment E1) | bez zmian w testach; niesprawdzone przełączanie na DOS |
 | `[new] win2d` | 1 | Przy dokładnie jednym kontekście D3D w oknie w procesie wołającym Blt (także przycinany) i GetBltStatus idą przez nasz kod MMIO i kolejkę zapisów zamiast przez oryginał, który wkładałby je do swoich list ([11](11-tibia.md)); wymaga `queue=1`. Czytane przy pierwszym kontekście D3D. Główna część zysku Tibii 7.6 w grze 15,8 → 26,4 FPS (22.12.2026) | W2DTEST sprawdza kolejność 2D → 3D, 0 różnic |
 | `[new] qmax` | 6000 | Limit kolejki zapisów w tysiącach jednostek kosztu (wiersz 30, operacja 600, powtórzenie 1×1 przy D3D 450; 6000 to ok. 14 ms pracy układu), zakres 500–12000. Czytane przy `DriverInit` i przy pierwszym kontekście D3D. Powyżej 6000 zysk w Tibii 7.6 mieści się w szumie, a rośnie najdłuższe czekanie Locka i GDI ([11](11-tibia.md)) | bez zmian |
