@@ -26,7 +26,18 @@
  *             ładowanie up KB do tekstur, których układ nie używa (procesor pisze wprost do pamięci karty);
  *             tsz=N: bok trójkąta w pikselach (domyślnie 12; duże zajmują układ, więc podmiana idzie przez listę)
  *   play=S    podmiany jak w grze przez S sekund: losowe prostokąty na poziomach tekstur w użyciu, losowe
- *             stany (mieszanie, test Z, jedna albo dwie jednostki), 1-24 trójkąty na podmianę, SwapBuffers
+ *             stany (mieszanie, test Z, jedna albo dwie jednostki), 1-24 trójkąty na podmianę (maxt=N: 1-N),
+ *             SwapBuffers
+ *   long=S    próba D: zwykła lista, która trwa S sekund (prostokąty na cały ekran, po każdej porcji znacznik). Na końcu
+ *             muszą być wszystkie znaczniki; brak znaczy, że sterownik zgubił listę albo zresetował pracujący układ.
+ *             lk=N: czym zajęty jest układ: 0 dwie tekstury z mieszaniem, 1 prostokąty bez tekstury, 2 jedna tekstura bez
+ *             mieszania, 3 czyszczenie Z (wypełnienia 2D), 4 podmiany tekstur (kopie 2D) i małe trójkąty, 5 same małe
+ *             trójkąty, 6 prostokąty odrzucane testem Z
+ *   gdi=1     play: przed każdą zamianą buforów rysowanie przez GDI. Gdy układ stoi, wątek rysujący czeka wtedy w GDI
+ *             razem z całym Windows i sam układu nie zresetuje. gdi=2 (każda próba): rysuje osobny wątek, bez przerwy
+ *   quit=1    play: gdy układ stoi od ok. 50 ms, program kończy się bez zamykania OpenGL (kod wyjścia 9); 1: z wątku
+ *             rysującego, jak zwykły program, 2: z innego (Windows zabija wtedy wątek ICD, który pilnuje układu),
+ *             3: tak jak 1, ale po 20 klatkach, z układem, który pracuje
  *   pack=N    race: podmian w paczce (domyślnie 64); up=KB (domyślnie 32); tris=N trójkątów na podmianę (1)
  *   seed=N    początek ciągu losowego; maxh=N: koniec próby po N zawieszeniach (domyślnie 40)
  *   nowd=1    bez strażnika; wdms=N: po ilu ms postoju wkracza (domyślnie 600). Większe N zostawia układ osobnemu
@@ -63,7 +74,7 @@ typedef void (APIENTRY *PFN_MTC2F)(GLenum unit, GLfloat s, GLfloat t);
 static HWND g_hwnd;
 static HDC g_dc;
 static HGLRC g_rc;
-static int g_full, g_bpp, g_zb = 16, g_two, g_heavy, g_after = 1, g_kmin, g_kmax = MAXLEV, g_tsz = 12;
+static int g_full, g_bpp, g_zb = 16, g_two, g_heavy, g_after = 1, g_kmin, g_kmax = MAXLEV, g_tsz = 12, g_gdi, g_quit, g_maxt = 24;
 static int g_wdms = 600;
 static PFN_ACTIVE p_active;
 static PFN_MTC2F p_mtc;
@@ -633,6 +644,50 @@ static int same(int times, DWORD *all)
 
 /* ---------- próba B ---------- */
 
+/* ---------- drugi wątek programu (gdi=2, quit=1) ---------- */
+
+static DWORD gdi_ops;
+
+static DWORD WINAPI gdi_main(LPVOID arg)
+{
+    HDC dc = GetDC(NULL);
+
+    (void)arg;
+    while (!wd.quit) {
+        PatBlt(dc, 0, 0, 8, 8, gdi_ops++ & 1 ? BLACKNESS : WHITENESS);
+        Sleep(1);
+    }
+    ReleaseDC(NULL, dc);
+    return 0;
+}
+
+static volatile LONG g_exit;            /* quit=1: wątek rysujący ma skończyć program */
+
+static DWORD WINAPI quit_main(LPVOID arg)
+{
+    DWORD v = 0;
+    int n = 0, i;
+
+    (void)arg;
+    while (!wd.quit) {
+        Sleep(1);
+        for (i = 0; i < 20 && !gpu_idle(); i++)
+            ;
+        if (i < 20 || gpu_rd(0x2800) != v) {
+            v = gpu_rd(0x2800);
+            n = 0;
+        } else if (++n >= 25) {
+            out("wyjscie z programu przy ukladzie, ktory stoi: 2120 %08lx 2370 %08lx 2800 %08lx\r\n", gpu_rd(0x2120),
+                gpu_rd(0x2370), v);
+            if (g_quit == 2)
+                ExitProcess(9);
+            g_exit = 1;
+            return 0;
+        }
+    }
+    return 0;
+}
+
 static void small_tri(float x, float y, float s)
 {
     glVertex2f(x, y);
@@ -709,7 +764,7 @@ static int play(int sec, int maxh)
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
         for (i = 0; i < 160; i++) {
-            int d = (int)(rnd() % NDYN), two = (int)(rnd() & 1), tris = 1 + (int)(rnd() % 24);
+            int d = (int)(rnd() % NDYN), two = (int)(rnd() & 1), tris = 1 + (int)(rnd() % (DWORD)g_maxt);
             DWORD r = rnd();
 
             wd.hb++;
@@ -761,7 +816,11 @@ static int play(int sec, int maxh)
             }
             glEnd();
             tri += (DWORD)tris;
+            if (g_exit || (g_quit == 3 && frames == 20))
+                ExitProcess(9);
         }
+        if (g_gdi == 1)
+            PatBlt(g_dc, (int)(frames & 63) * 8, 0, 8, 8, WHITENESS);
         SwapBuffers(g_dc);
         frames++;
         stop = pump();
@@ -772,6 +831,114 @@ static int play(int sec, int maxh)
         (long)(wd.hangs - h0));
     wd_log(n0);
     return stop || wd.failed ? -1 : 0;
+}
+
+/* ---------- próba D ---------- */
+
+static DWORD big_quads(int n)
+{
+    DWORD t0 = GetTickCount();
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ZERO, GL_ONE);
+    while (n--)
+        quad(0, 0, W, H, 5, 4);
+    glDisable(GL_BLEND);
+    return t0;
+}
+
+static int g_lk;
+
+/* Praca układu dla próby D, n porcji rodzaju lk. Zostawia stan taki jak przed nią: dwie jednostki z teksturami. */
+static DWORD long_work(int n)
+{
+    DWORD t0 = GetTickCount();
+    int i;
+
+    if (!g_lk)
+        return big_quads(n);
+    glDisable(GL_TEXTURE_2D);
+    p_active(GL_TEXTURE0_ARB);
+    if (g_lk == 1 || g_lk == 6)
+        glDisable(GL_TEXTURE_2D);
+    if (g_lk == 6) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_NEVER);
+    }
+    for (i = 0; i < n; i++) {
+        if (g_lk == 3) {
+            glClear(GL_DEPTH_BUFFER_BIT);
+        } else if (g_lk == 4) {
+            glBindTexture(GL_TEXTURE_2D, g_dyn[i & 1]);
+            sub565(0, 0, 0, 16, 16, g_noise + (rnd() & 0xFFFF));
+        }
+        if (g_lk == 4 || g_lk == 5) {
+            glBegin(GL_TRIANGLES);
+            small_tri((float)(W - 20), (float)(H - 20), 12);
+            glEnd();
+        } else if (g_lk != 3) {
+            quad(0, 0, W, H, 5, 4);
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, g_big[0]);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_TEXTURE_2D);
+    p_active(GL_TEXTURE1_ARB);
+    glEnable(GL_TEXTURE_2D);
+    return t0;
+}
+
+static int longlist(int sec)
+{
+    int cols = W / CELL, n = cols * (H / CELL), i, per, marks, missing = 0;
+    DWORD t0, one, t1;
+
+    base_state();
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindTexture(GL_TEXTURE_2D, g_big[0]);
+    p_active(GL_TEXTURE1_ARB);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_big[1]);
+    glReadPixels(0, 0, 1, 1, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, g_line);
+    t0 = long_work(g_lk == 4 || g_lk == 5 ? 6000 : 60);
+    glReadPixels(0, 0, 1, 1, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, g_line);
+    one = (GetTickCount() - t0) * 1000 / (g_lk == 4 || g_lk == 5 ? 6000 : 60);      /* us na porcję */
+    if (!one)
+        one = 1;
+    marks = (int)((DWORD)sec * 1000000 / one);
+    per = marks / n + 1;
+    marks /= per;
+    out("proba D (long, lk=%d): porcja %lu us, %d znacznikow co %d prostokatow, ok. %d s w jednej liscie\r\n", g_lk, one, marks,
+        per, sec);
+    t0 = GetTickCount();
+    for (i = 0; i < marks; i++) {
+        WORD c = test_color(i);
+        float x = (float)(i % cols * CELL), y = (float)(i / cols * CELL);
+
+        long_work(per);
+        glDisable(GL_TEXTURE_2D);                   /* druga jednostka */
+        p_active(GL_TEXTURE0_ARB);
+        glDisable(GL_TEXTURE_2D);
+        glColor3f((float)(c >> 11) / 31.f, (float)(c >> 5 & 63) / 63.f, (float)(c & 31) / 31.f);
+        glRectf(x, y, x + CELL - 4, y + CELL - 4);
+        glColor4f(1, 1, 1, 1);
+        glEnable(GL_TEXTURE_2D);
+        p_active(GL_TEXTURE1_ARB);
+        glEnable(GL_TEXTURE_2D);
+    }
+    t1 = GetTickCount();
+    for (i = 0; i < marks; i++) {
+        if (i % cols == 0)
+            glReadPixels(0, H - 1 - (i / cols * CELL + 4), W, 1, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, g_line);
+        if ((g_lk != 1 && g_lk != 2) || i == marks - 1)             /* te prostokąty zamalowują wcześniejsze */
+            missing += g_line[i % cols * CELL + 4] != test_color(i);
+    }
+    out("  procesor %lu ms, z czekaniem na uklad %lu ms, brak znacznikow: %d\r\n", t1 - t0, GetTickCount() - t0, missing);
+    base_state();
+    SwapBuffers(g_dc);
+    pump();
+    return 0;
 }
 
 /* ---------- start ---------- */
@@ -798,8 +965,8 @@ static int opt(const char *a, const char *name, int *v)
 void WinMainCRTStartup(void)
 {
     char *p = bench_args(), *a, *path = "C:\\TRIDTEST\\GLTEXCP.TXT";
-    int nimg = 0, nsame = 0, nrace = 0, nplay = 0, pack = 64, up = 32, tris = 1, seed = 1, maxh = 40, nowd = 0, code, r = 0, i;
-    DWORD bad[MAXLEV + 1], diff = 0, nstale = 0;
+    int nimg = 0, nsame = 0, nrace = 0, nplay = 0, nlong = 0, pack = 64, up = 32, tris = 1, seed = 1, maxh = 40, nowd = 0, code, r = 0, i;
+    DWORD bad[MAXLEV + 1], diff = 0, nstale = 0, tid;
 
     a = next_arg(&p);
     if (a)
@@ -809,9 +976,14 @@ void WinMainCRTStartup(void)
                || opt(a, "pack", &pack) || opt(a, "up", &up) || opt(a, "tris", &tris) || opt(a, "seed", &seed)
                || opt(a, "maxh", &maxh) || opt(a, "two", &g_two) || opt(a, "nowd", &nowd) || opt(a, "wdms", &g_wdms) || opt(a, "heavy", &g_heavy)
                || opt(a, "after", &g_after) || opt(a, "kmin", &g_kmin) || opt(a, "kmax", &g_kmax)
-               || opt(a, "tsz", &g_tsz));
+               || opt(a, "tsz", &g_tsz) || opt(a, "long", &nlong) || opt(a, "lk", &g_lk) || opt(a, "gdi", &g_gdi)
+               || opt(a, "quit", &g_quit) || opt(a, "maxt", &g_maxt));
+    if (nlong > 0 && g_wdms < (nlong + 10) * 1000)
+        g_wdms = (nlong + 10) * 1000;               /* to zwykła praca, nie postój */
     if (g_tsz < 1 || g_tsz > 400)
         g_tsz = 12;
+    if (g_maxt < 1)
+        g_maxt = 1;
     if (bench_open(path))
         ExitProcess(100);
     rnd_s = (DWORD)seed;
@@ -831,6 +1003,10 @@ void WinMainCRTStartup(void)
     textures();
     plain_scene(g_ref);
     plain_scene(g_ref);
+    if (g_gdi == 2)
+        CloseHandle(CreateThread(NULL, 0, gdi_main, NULL, 0, &tid));
+    if ((g_quit == 1 || g_quit == 2) && (gpu || gpu_open()))
+        CloseHandle(CreateThread(NULL, 0, quit_main, NULL, 0, &tid));
     if (nimg)
         r = img(nimg, bad);
     if (nsame && !r)
@@ -839,6 +1015,8 @@ void WinMainCRTStartup(void)
         r = race(nrace, pack, up, tris, maxh);
     if (nplay && !r)
         r = play(nplay, maxh);
+    if (nlong && !r)
+        r = longlist(nlong);
     if (!wd.failed) {
         plain_scene(g_cur);
         for (i = 0; i < W * H; i++)
@@ -847,8 +1025,11 @@ void WinMainCRTStartup(void)
     }
     out("razem zawieszen %ld, resetow bez skutku %ld, wynik %s\r\n", (long)wd.hangs, (long)wd.failed,
         r ? "PRZERWANE" : "koniec");
-    cleanup();
+    if (g_gdi == 2)
+        out("operacji GDI w drugim watku: %lu\r\n", gdi_ops);
     wd.quit = 1;
+    Sleep(50);
+    cleanup();
     if (wd.thr)
         WaitForSingleObject(wd.thr, 500);
     bench_close();

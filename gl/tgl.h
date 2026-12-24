@@ -237,6 +237,17 @@ extern DWORD tgl_tex_copies;
 /* Kopia silnikiem 2D w liście (bez czekania), cpp = bajtów na piksel (2 albo 4); 1: zapisana. */
 int   tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h, int cpp);
 
+/* hang.c: układ, który stanął na liście (tylko ICD, Glide ma własny reset w glide/hang.c). */
+extern int tgl_hang_on;                     /* opcja hangreset (domyślnie 1) */
+extern volatile LONG tgl_hang_busy;         /* reset w toku: układ jeszcze nie jest wolny */
+int   tgl_hang(void);                       /* po limicie czekania; 1: czekać od nowa (pracuje albo już po resecie) */
+void  tgl_hang_watch(int on);               /* wątek pilnujący układu, od otwarcia list do ich zamknięcia */
+void  tgl_hang_exit(void);                  /* koniec procesu: nie zostawia układu, który stoi */
+/* hwtex.c: listy od numeru epoch mogły się nie wykonać. Tekstury z kopiami 2D w nich ładują się od nowa, a następny
+ * Clear Z jest prawdziwy (tgl_lost_n w hwtri.c). Z dowolnego wątku. */
+void  tgl_lists_lost(DWORD epoch);
+extern DWORD tgl_lost_n;
+
 /* hw.c: profil czasu (G5). Sumy cykli RDTSC i liczby wywołań w kategoriach; kategorie
  * mogą się zawierać (np. TP_FILL w TP_CLEAR, TP_KICKWAIT w TP_FLUSH). */
 enum {

@@ -186,7 +186,7 @@ Układ rejestrów od 0x2300 zgadza się z opisem bus mastera w karcie katalogowe
 
 | Rejestr | Zawartość |
 | --- | --- |
-| 0x2800 | stan silników. Bit 31 = 1: silnik 2D bezczynny, gaśnie na czas operacji 2D razem z bitem 9 (pewne, `ENGTEST`); bit 0 = bezczynność 3D albo listy (przy operacji 2D się nie zmienia). `.drv` uznaje cały układ za bezczynny przy 0x2800 & 0xC1FF77FF = 0x80AA02FF; w bezczynności 0x84AA8AFF |
+| 0x2800 | stan silników. Bit 31 = 1: silnik 2D bezczynny, gaśnie na czas operacji 2D razem z bitem 9 (pewne, `ENGTEST`); bit 0 = bezczynność 3D albo listy (przy operacji 2D się nie zmienia). `.drv` uznaje cały układ za bezczynny przy 0x2800 & 0xC1FF77FF = 0x80AA02FF; w bezczynności 0x84AA8AFF. W trakcie pracy 3D wartość zmienia się bez przerwy, przy samych operacjach 2D tylko na kilka µs na końcu każdej; na zatrzymanym układzie stoi, poza bitami 0, 1 i 17, które przy postoju silnika 2D migoczą. Przy zmianie trybu ekranu przez ok. 0,2 s odczyt daje same jedynki (pewne, [07](07-opengl.md)) |
 | 0x2804 | `.drv` wpisuje przy ustawianiu trybu stałą 0x19980824 (znaczenie nieznane) |
 | 0x2818 | format wierzchołka: bity 8–15 = składowe (0x8000 z, 0x4000 rhw, 0x2000 kolor, 0x1000 specular, 0x0C00 tekstura 0, 0x0300 tekstura 1), młodszy bajt = rodzaj prymitywu (`docs/08`) |
 | 0x281C | komenda prymitywu; wzór 0x1FFF00 w bitach 8–20 oznacza zawieszenie |

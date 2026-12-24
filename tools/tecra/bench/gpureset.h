@@ -42,6 +42,25 @@ static int gpu_idle(void)
         && (gpu_rd(TRIDICD_R_ENGINE) & TRIDICD_ENG_IDLE) == TRIDICD_ENG_IDLE;
 }
 
+/* 1: przez 100 ms ciągłego odczytu układ ani razu nie był wolny i nic się w nim nie zmieniło, czyli stoi. Reguła jak
+ * stuck() w gl/hang.c; pracujący układ kończy sprawdzenie po najwyżej kilku ms. */
+static __inline__ int gpu_stuck(void)
+{
+    DWORD v = gpu_rd(TRIDICD_R_ENGINE), q = gpu_rd(TRIDICD_R_STATUS), t0 = GetTickCount(), n = 0;
+    int chg = 0;
+
+    do {
+        DWORD w = gpu_rd(TRIDICD_R_ENGINE), z = gpu_rd(TRIDICD_R_STATUS);
+
+        chg += ((w ^ v) & TRIDICD_ENG_WORK) || z != q;
+        if (w == TRIDICD_ENG_OFF || chg >= 4 || gpu_idle())
+            return 0;
+        v = w;
+        q = z;
+    } while (++n < 20000 || GetTickCount() - t0 < 100);
+    return 1;
+}
+
 /* Windows w tle albo pamięć VGA u DOS-a: układu nie ruszać. */
 static int gpu_lost(void)
 {

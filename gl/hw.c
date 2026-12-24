@@ -20,6 +20,15 @@
 #include "../hal/tridicd.h"
 #include "cpuprof.h"
 
+/* Reset układu (hang.c) jest tylko w ICD. Glide kompiluje ten sam plik bez niego: ma własny (glide/hang.c), a o limicie
+ * czekania dowiaduje się z tgl_log. */
+#ifndef TGL_ICD
+#define tgl_hang() 0
+#define tgl_hang_busy 0
+#define tgl_hang_watch(on) ((void)0)
+#define tgl_lists_lost(epoch) ((void)0)
+#endif
+
 static struct {
     CRITICAL_SECTION cs;
     LONG refs;
@@ -277,7 +286,7 @@ static inline void wc_flush(void)
 
 static int engine_idle(void)
 {
-    return !(tgl_hw_rd(TRIDICD_R_LIST) & TRIDICD_LIST_BUSY)
+    return !tgl_hang_busy && !(tgl_hw_rd(TRIDICD_R_LIST) & TRIDICD_LIST_BUSY)
         && !(tgl_hw_rd(TRIDICD_R_STATUS) & TRIDICD_ST_QUEUED)
         && (tgl_hw_rd(TRIDICD_R_ENGINE) & TRIDICD_ENG_IDLE) == TRIDICD_ENG_IDLE;
 }
@@ -295,6 +304,10 @@ static int list_idle(DWORD ms)
     while (ok < 3) {
         ok = engine_idle() ? ok + 1 : 0;
         if (ok < 3 && rdtsc() - t0 > limit) {
+            if (tgl_hang()) {               /* układ pracuje dalej albo jest już po resecie */
+                t0 = rdtsc();
+                continue;
+            }
             ls.timeouts++;
             if (hw.sh)
                 __atomic_add_fetch(&hw.sh->timeouts, 1, __ATOMIC_RELAXED);
@@ -338,8 +351,12 @@ static int xfer_wait(DWORD ms)
     t0 = rdtsc();
     limit = hw.cyc_ms * ms;
     while (ok < 3) {
-        ok = !(tgl_hw_rd(TRIDICD_R_LIST) & TRIDICD_LIST_BUSY) ? ok + 1 : 0;
+        ok = !tgl_hang_busy && !(tgl_hw_rd(TRIDICD_R_LIST) & TRIDICD_LIST_BUSY) ? ok + 1 : 0;
         if (ok < 3 && rdtsc() - t0 > limit) {
+            if (tgl_hang()) {
+                t0 = rdtsc();
+                continue;
+            }
             ls.timeouts++;
             if (hw.sh)
                 __atomic_add_fetch(&hw.sh->timeouts, 1, __ATOMIC_RELAXED);
@@ -525,20 +542,31 @@ int tgl_list_open(void)
     seg_begin();
     tgl_log("hw: listy ICD: 2 odcinki po %lu KB (AGP %08lx, %08lx), pokolenie %lu, uruchomienie co %d KB",
             ls.words >> 8, ls.agp[0], ls.agp[1], ls.gen, tgl_cfg.listkb);
+    tgl_hang_watch(1);
     return 1;
 }
 
 static void kq_stop(void);
+
+#ifdef TGL_LISTCHECK
+#include "lcheck.h"
+#endif
 
 void tgl_list_close(void)
 {
     tgl_list_take();
     kq_stop();
     owner_release();
-    if (!tgl_list.ok)
+    if (!tgl_list.ok) {
+        tgl_hang_watch(0);
         return;
+    }
     tgl_list_flush();
     tgl_list_idle(1000);
+    tgl_hang_watch(0);
+#ifdef TGL_LISTCHECK
+    lcheck_report();
+#endif
     tgl_log("hw: listy ICD: uruchomień %lu, przekroczonych limitów %lu", ls.kicks, ls.timeouts);
     ZeroMemory(&tgl_list, sizeof tgl_list);
 }
@@ -559,6 +587,7 @@ static void list_sink(void)
 {
     if (tgl_cfg.frontsort)
         hwtri_front_discard();
+    tgl_lists_lost(tgl_list_epoch);
     tgl_list.base = tgl_list.p = list_sink_buf;
     tgl_list.cap = tgl_list.end = list_sink_buf + SINK_WORDS - LIST_SLACK;
     tgl_list.fresh = TGL_LIST_NEW;
@@ -684,6 +713,9 @@ static int list_flush(void)
     while (n & 3)
         base[n++] = LIST_NOP;
     wc_flush();
+#ifdef TGL_LISTCHECK
+    lcheck(base, n);
+#endif
     /* Poprzednia lista: czekamy bez blokady, potem pod blokadą już tylko uruchomienie. */
     if (engine_idle())
         tgl_prof.kick_idle++;
@@ -745,6 +777,7 @@ drop:
         list_sink();
         return r;
     }
+    tgl_lists_lost(tgl_list_epoch);
     ls.flip_in = 0;
     ls.cut = 0;
     tgl_list.p = base;

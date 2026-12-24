@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GLHANG.BIN (glide/hang.c): rejestry i lista komend, na której stanął układ.
+"""GLHANG.BIN (glide/hang.c, gl/hang.c): rejestry i lista komend, na której stanął układ.
 hangdec.py GLHANG.BIN [N]      przez python3 -I; N: ile ostatnich pakietów każdej listy pokazać (0: wszystkie)"""
 import struct
 import sys
@@ -64,7 +64,9 @@ for s in range(seg_n):
     run = (reg[0x2350] & ~7) == (a & ~7)
     n = 16384
     if run:
-        n = min(((reg[0x234C] >> 13) + 1) * 2, 16384)
+        if seg_n == 1:                      # z ICD: sama uruchomiona lista, za to cała
+            seg = struct.unpack("<%dI" % ((len(d) - off) // 4), d[off:off + (len(d) - off) // 4 * 4])
+        n = min(((reg[0x234C] >> 13) + 1) * 2, len(seg))
     print("\nodcinek %d, AGP %08x%s, słów %d" % (s, a, ", URUCHOMIONY" if run else "", n))
     if not run and not any(seg[:64]):
         continue

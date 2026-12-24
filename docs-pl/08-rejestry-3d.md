@@ -93,7 +93,8 @@ Nie badano wszystkich zmian stanu ani przejęcia silnika przez inny kontekst.
 
 **Operacje 2D przed trójkątem (pewne, 23.12.2026).** Pierwszy trójkąt po kopii albo wypełnieniu układ wstrzymuje do
 końca pracy silnika 2D, ale zapisy rejestrów za tym trójkątem wykonuje od razu. Trójkąt dostaje wtedy cudzy stan, a
-zmiana bitu 7 rejestru 0x2D00 zatrzymuje układ. Drugi trójkąt czeka już na pierwszy, więc po operacjach 2D wystarczy
+włączenie bitu 7 rejestru 0x2D00 (druga jednostka tekstur) zatrzymuje układ, bo wierzchołki nie mają dla niej
+współrzędnych. Wyłączenie i zmiana bez zmiany liczby tekstur psują tylko obraz ([07](07-opengl.md)). Drugi trójkąt czeka już na pierwszy, więc po operacjach 2D wystarczy
 najpierw wysłać trójkąt poza oknem obcinania z tym samym stanem ([43](43-plan-glide.md)). Operacja 2D sama czeka na
 wcześniejsze trójkąty z tej samej listy, ale prosto za trójkątem układ potrafi na niej stanąć, gdy procesor pisze w tym
 czasie do pamięci karty. Pomaga tylko taki sam trójkąt poza oknem przed operacją albo koniec listy, puste słowa nie.

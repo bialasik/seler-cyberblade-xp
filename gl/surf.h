@@ -49,9 +49,11 @@ int *tgl_vrb_stencil(struct gl_renderbuffer *rb);
  * Najbliższa 1/64 plastra zostaje pusta, żeby Z bliskie 0 z zaokrągleniem układu nie weszło
  * w zakres następnej klatki. Funkcje wierszy (swrast) przeliczają Z same. Układ zapisuje
  * część całkowitą Z * 2^24 (PIPETEST z), więc Z okna 1 to dokładnie koniec plastra.
- * exact: piksele nietknięte od Clear mają dokładnie Z = 1, a nie "dalej" (hwtri.c, zmap_settle). */
+ * exact: piksele nietknięte od Clear mają dokładnie Z = 1, a nie "dalej" (hwtri.c, zmap_settle).
+ * lost: tgl_lost_n przy ostatnim prawdziwym czyszczeniu; po utracie list może ono być niewykonane. */
 struct tgl_zmap {
     int k, n, exact;
+    DWORD lost;
 };
 #define TGL_ZGAP 64
 struct tgl_zmap *tgl_vrb_zmap(struct gl_renderbuffer *rb);

@@ -167,7 +167,7 @@ The 0x2300 register layout matches the bus master description in the CyberBlade 
 
 | Register | Contents |
 | --- | --- |
-| 0x2800 | engine status. Bit 31 = 1: 2D engine idle, clears during 2D operations along with bit 9 (certain, `ENGTEST`); bit 0 = 3D or list idle (unchanged during 2D operations). `.drv` considers the whole chip idle when 0x2800 & 0xC1FF77FF = 0x80AA02FF; idle value is 0x84AA8AFF |
+| 0x2800 | engine status. Bit 31 = 1: 2D engine idle, clears during 2D operations along with bit 9 (certain, `ENGTEST`); bit 0 = 3D or list idle (unchanged during 2D operations). `.drv` considers the whole chip idle when 0x2800 & 0xC1FF77FF = 0x80AA02FF; idle value is 0x84AA8AFF. During 3D work the value changes all the time, during pure 2D operations only for a few µs at the end of each one; on a stopped chip it stands still, except for bits 0, 1 and 17, which flicker when the 2D engine is the one that stopped. While the screen mode changes, it reads as all ones for about 0.2 s (certain, [07](07-opengl.md)) |
 | 0x2804 | `.drv` writes constant 0x19980824 when setting a mode (meaning unknown) |
 | 0x2818 | vertex format: bits 8–15 = components (0x8000 z, 0x4000 rhw, 0x2000 color, 0x1000 specular, 0x0C00 texture 0, 0x0300 texture 1), low byte = primitive type (`docs/08`) |
 | 0x281C | primitive command; pattern 0x1FFF00 in bits 8–20 causes a hang |

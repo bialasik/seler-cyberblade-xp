@@ -125,6 +125,7 @@ obrazu albo odstępstwa od specyfikacji i są domyślnie wyłączone; ustawia si
 | `guardlim=N` | 2048 | Granica pasa ochronnego dla `guard=1` (diagnostyka). |
 | `texstage=1` | 1 | Zmiana prostokąta tekstury, której układ może jeszcze używać, przez bufor pośredni w karcie i kopię 2D w liście (bez czekania na układ, sekcja „Quake 2”). `texstage=0`: synchronizacja jak dawniej. Obraz pewny dopiero razem z `sync2d=1`. |
 | `sync2d=1` | 1 | Zabezpiecza operacje 2D między trójkątami jednej listy: trójkąt poza ekranem przed grupą kopii i po niej oraz ponowny zapis rejestrów tekstury po zmianie jej treści. Bez tego trójkąt po podmianie potrafi mieć cudzą albo starą teksturę, a układ przy dwóch jednostkach tekstur czasem staje (sekcja „Podmiany tekstur w trakcie klatki: `sync2d`”). Szybkość gier bez zmian. |
+| `hangreset=1` | 1 | Gdy układ stanie na liście ICD, ICD go resetuje i rysuje dalej (`gl/hang.c`, ostatnia sekcja). `hangreset=0`: bez tego, układ podnosi najwyżej `GPUWD.EXE`. |
 | `sgis=1` | 0 | `GL_SGIS_multitexture` w `GL_EXTENSIONS` (wrappery na funkcje ARB są zawsze). Domyślnie nie, bo Quake 2 3.14 jest z nim wolniejszy (sekcja „Quake 2”). |
 | `bgdefer=1` | **1 (domyślne od 19.12.2026)** | W3.1 (docs/27). `bgdefer=0` wyłącza. Po pełnym Clear Z16 do 0xFFFF (przez układ) trójkąty ze stałym Z=1 (niebo z `glDepthRange(1,1)`), LEQUAL z zapisem Z, bez mieszania, testu alfa, szablonu i przesunięcia, idą do RAM zamiast do listy, z tym samym stanem i tymi samymi pasami wierzchołków. Wysyłane są przed pierwszym rysowaniem, które mogłoby zależeć od koloru tła: mieszanie bez EQUAL, maska koloru, Clear Z, linie i punkty, swrast, kopia na ekran, Flip, Finish, zmiana tekstur. Po drodze dozwolone tylko trójkąty nieprzezroczyste z LESS/LEQUAL i zapisem Z oraz trójkąty EQUAL, z Z wierzchołków poniżej 0xFFFF z zapasem (`zmargin` + G/256, dla trójkątów zdegenerowanych i stromych `zmargin`+1 z GLBENCH d). Tło rysuje się wtedy tylko tam, gdzie nic go nie zakryło, z tym samym Z co w oryginale. Quake 3 1024×768 profil Z: 56,04 → 54,22 s (24,0 → 24,8 fps), p95 61,0 → 60,0 ms; 640×480: 27,61 → 27,09 s. Obraz: kolor nieba przy krawędziach zasłon różni się w kilkudziesięciu pikselach na klatkę o 1–2 poziomy (do 9/255), bo układ liczy teksturę inaczej obok pikseli odrzuconych testem Z; to samo daje zmiana kolejności rysowania w samym programie (GLBENCH n, obrazy 255/256). |
 | `flip=1` | 0 (wyłączone) | W pełnym ekranie (okno na cały ekran, na pierwszym planie, niczym niezasłonięte, 16 albo 32 bpp) SwapBuffers nie kopiuje obrazu, tylko na końcu listy klatki zmienia początek obrazu (0x216C) na bufor, do którego rysowano; następna klatka rysuje do drugiego bufora, dopiero gdy układ przyjmie zmianę. Na czas Flipa CR51 bit 2 (bez czekania na odświeżenie, jak przy kopii); przy wyjściu z pełnego ekranu, zmianie rozmiaru, utracie powierzchni i końcu procesu ekran wraca na pulpit. Obraz bez zmian. Zysk tylko razem z `lazyfinish=1`, gdy granicą jest układ: Quake 3 `demo001` 1024×768×16 23,6 → 27,3 fps, 640×480 bez zmian (57,0) (`docs/09`). |
@@ -942,7 +943,113 @@ nie widać, dlatego przy `log=1` wiersz `hwtri: sync2d=…` liczy miejsca, w kt�
 - `GLBENCH` (46 obrazów): opcja włączona i wyłączona dają to samo co poprzednia wersja, poza kilkudziesięcioma pikselami w
   czterech obrazach, które różnią się tak samo między dwoma przebiegami jednej wersji.
 
+### Skąd się wzięły zawieszenia
+
+Zawieszeń ma nie być wcale. Pojawiły się z naszego powodu: od 19.12.2026 (`texstage=1`) ICD wstawia kopie tekstur między
+trójkąty jednej listy, a wcześniej przy takiej podmianie czekał, aż układ skończy. Układ sam nie pilnuje kolejności 2D i 3D
+w liście, a `sync2d=1` ją zapewnia.
+
+O tym, czy zła kolejność tylko psuje trójkąt, czy zatrzymuje układ, decyduje stan następnego trójkąta. Zmierzone na Tecrze z
+`sync2d=0`, po 86 400 trójkątów (`GLTEXCP img`, `two=0/1/2`):
+
+| Następny trójkąt ma | Złe trójkąty | Zawieszenia |
+| --- | ---: | ---: |
+| tyle samo tekstur | 45 571 | 0 |
+| mniej tekstur | 122 | 0 |
+| więcej tekstur | 56 996 | 18 |
+
+Wstrzymany trójkąt dostaje wtedy włączoną drugą jednostkę, choć jego wierzchołki nie mają dla niej współrzędnych, i układ czeka
+na nie bez końca. Stąd wrażenie, że sterownik się nie zawieszał: gra musi podmieniać tekstury w trakcie klatki i przełączać
+się między jedną teksturą a dwiema.
+
+Postój ma dwa obrazy w rejestrach:
+
+| | 0x2120 | 0x2800 | Kiedy |
+| --- | --- | --- | --- |
+| A | 0x04, rzadko 0x84 (za 3D czeka już następna operacja 2D) | stoi w miejscu | stoi 3D, jak wyżej; wszystkie zawieszenia w OpenGL poza jednym |
+| B | 0xA4 (silnik 2D zajęty, następna operacja w kolejce) | bity 0, 1 i 17 migoczą, reszta stoi | stoi silnik 2D na operacji prosto za trójkątem. W OpenGL zdarzyło się raz, a w osobnej próbie bez trójkąta przed operacjami ani razu na 587 tys. podmian |
+
+**Z ustawieniami domyślnymi zawieszeń nie ma:**
+
+- **Próby, które bez poprawki zawieszają układ** ok. 2 razy na sekundę: 0 zawieszeń na 2,6 mln podmian tekstur (okno i
+  pełny ekran, 16 i 32 bpp, z rysowaniem przez GDI w tle), a scena kontrolna po nich jest bez zmian.
+- **Kontrola wszystkich list.** `make LISTCHECK=1` buduje ICD, który przed wysłaniem czyta każdą listę słowo po słowie i liczy
+  złamania zasad A, B i C (`gl/lcheck.h`, wynik w logu w wierszu `listcheck:`). Dzięki temu widać też złą kolejność, która
+  akurat niczego nie zepsuła. To wersja tylko do prób, bo gry zwalnia.
+
+| Próba | Listy | Operacje 2D | Złamane zasady A / B / C |
+| --- | ---: | ---: | ---: |
+| `GLTEXCP play=10`, `sync2d=0` | 7049 | 36 198 | 1028 / 7687 / 59, w tym 443 z drugą jednostką; 19 zawieszeń |
+| `GLTEXCP play=10`, `sync2d=1` | 22 314 | 106 524 | 0 / 0 / 0 |
+| `GLTEXCP img two=2`, `sync2d=1` | 42 050 | 605 163 | 0 / 0 / 0 |
+| Quake 2, domyślnie i z `sgis=1` | 81 600 | 64 959 | 0 / 0 / 0 |
+| Quake 3, 16 i 32 bpp | 5034 | 37 080 | 0 / 0 / 0 |
+| Opposing Force, `blast2` | 294 170 | 8478 | 0 / 0 / 0 |
+| Serious Sam, intro i dema | 160 069 | 44 088 | 0 / 0 / 0 |
+| `GLBENCH`, 46 obrazów | 16 490 | 4572 | 0 / 0 / 0 |
+
+Na granicy dwóch list nic nie grozi: ICD uruchamia następną dopiero, gdy układ jest całkiem bezczynny.
+
 ### Próby grożące zawieszeniem
 
-Zatrzymany układ blokuje cały Windows, bo ICD nie ma własnego resetu. Każdy przebieg z `sync2d=0`, w którym gra często
-podmienia tekstury, trzeba więc puszczać pod strażnikiem `GPUWD.EXE` ([05](05-testy-na-tecrze.md), „Zawieszenia”).
+Przebieg z `sync2d=0`, w którym gra często podmienia tekstury, nadal puszczamy pod strażnikiem `GPUWD.EXE`
+([05](05-testy-na-tecrze.md), „Zawieszenia”), z limitem 8000 ms, żeby pierwszy zadziałał reset w ICD.
+
+## Reset układu po zawieszeniu: `hangreset` (24.12.2026)
+
+Zatrzymany układ blokuje cały Windows: GDI czeka na niego bez limitu i trzyma przy tym Win16Mutex. ICD rozpoznaje więc
+postój i sam resetuje silnik (`gl/hang.c`, `hangreset=1`, domyślnie włączone). To zabezpieczenie na nieznane przyczyny; znane
+usuwa `sync2d`.
+
+**Kto pilnuje.** Wątek, który czeka na listę, sprawdza układ po swoim limicie. Gdy sam stoi w GDI, robi to osobny wątek, co
+100 ms. Nie bierze Win16Mutex i przed resetem nie dotyka plików.
+
+**Postój a długa praca.** Długa lista nie jest błędem, więc sam czas nic nie znaczy. Układ stoi, gdy przez 100 ms ciągłego
+odczytu ani razu nie był wolny, a `0x2800 & 0xC1FD77FC` i 0x2120 zmieniły się mniej niż 4 razy:
+
+| Układ | Zmian w 100 ms |
+| --- | ---: |
+| rysuje trójkąty | ok. 53 000 |
+| same wypełnienia 2D (najmniej ze zmierzonych) | 196 |
+| stoi, postój A albo B | 0 |
+
+- Pominięte są bity 0, 1 i 17, bo przy postoju B migoczą. Pierwsza wersja patrzyła na wszystkie i zauważyła taki postój dopiero po
+  17 s.
+- Odczyt musi iść bez przerw. Przy wypełnieniach 0x2800 zmienia się tylko na kilka µs na końcu każdej operacji, więc próbki co
+  1 ms ich nie widzą, a druga wersja przez to przerwała zdrową listę.
+- Przy zmianie trybu ekranu rejestry przez ok. 0,2 s pokazują same jedynki. To nie postój.
+- Lista, która trwa ponad 10 s, uchodzi za postój bez względu na rejestry.
+
+**Reset.** Kolejność jak w Glide ([43](43-plan-glide.md)): zapis rejestrów i listy do pamięci, reset, 2 ms przerwy, drugi
+reset. Lista, na której układ stanął, przepada, więc tekstury z kopiami w niej ładują się od nowa, a następny Clear Z jest
+prawdziwy. Po trzech resetach bez skutku z rzędu ICD przestaje próbować.
+
+**Ślad.** Każdy reset dopisuje wiersz do `C:\TRIDTEST\GLHANG.TXT`, także bez logu: data, program, klatka, lista, rejestry i wynik.
+Pierwszy w programie zapisuje też listę do `GLHANG.BIN`, którą czyta `glide/tests/hangdec.py`. Jeśli taki plik pojawi się przy
+ustawieniach domyślnych, jest to błąd do wyjaśnienia.
+
+**Sprawdzone na Tecrze** (postoje wywołane celowo przez `sync2d=0`):
+
+- **Reset:** 505 na 505 postojów, każdy udany za pierwszym razem, z tego 109 w wersji końcowej. W 16 z nich cały Windows
+  stał w GDI. Scena po próbach jest bez zmian.
+- **Zdrowe długie listy:** 11 rodzajów pracy, w tym listy po 2–4 s: 0 resetów i żadnej zgubionej.
+- **Prawdziwa gra:** Quake 2 z `sgis=1;sync2d=0` stanął w dwóch z czterech przebiegów. Za każdym razem ICD podniósł układ i demo
+  przeszło do końca, a `GPUWD.EXE` nie miał nic do zrobienia. Wcześniej tego dnia takie zawieszenie wymagało przycisku zasilania.
+- **Koniec programu w trakcie postoju:** układ zresetowany, Windows działa dalej.
+- **Pełnoekranowy DOS** przez 8 s w trakcie rysowania, w oknie i na pełnym ekranie: żadnego resetu, rysowanie wraca samo.
+- **Gry** z ustawieniami domyślnymi: ani jednego resetu, szybkość bez zmian (Quake 2 52,9 fps, z `sgis=1` 44,0;
+  Quake 3 62,3 na pełnym ekranie, 57,3 w oknie i 45,8 w 32 bpp; Opposing Force 30,6; Serious Sam 51,6 wobec 51,1 w v0.1.14).
+- **`GLBENCH`** (46 obrazów): tak samo jak v0.1.14, poza kilkudziesięcioma pikselami w czterech obrazach, które różnią się też
+  między dwoma przebiegami jednej wersji. Do takich porównań trzeba `lazyfinish=0` i `flip=0`: inaczej zrzut ekranu bywa
+  zrobiony, zanim klatka się na nim pojawi.
+
+**Czego nie obejmuje:** program zabity w trakcie postoju (Ctrl+Alt+Del) albo zakończony z innego wątku niż rysujący. Windows
+kończy wtedy najpierw wątek, który pilnuje układu.
+
+**Przy okazji naprawione**, oba błędy są też w v0.1.14 i oba pokazywały okno „nieprawidłowa strona w TRIDGL.DLL”:
+
+- **Koniec programu bez zamknięcia OpenGL.** Windows woła wtedy ICD jeszcze raz, już po zwolnieniu jego pamięci.
+- **Program DOS-owy uruchomiony w trakcie gry, która podmienia tekstury.** Windows zabiera wtedy układ (już na ok. 20 ms przy
+  otwarciu okna DOS), a listy ICD przepadają. Numer listy się nie zmieniał, więc zapisy bufora pośredniego (`stage_rows` w
+  `gl/hwtex.c`) nigdy się nie zwalniały i po 64 podmianach psuły sąsiednią pamięć. Błąd od 19.12.2026 (`texstage=1`). W próbie
+  v0.1.14 wywracała się za każdym razem (2 na 2), poprawiona wersja przeszła 6 na 6.

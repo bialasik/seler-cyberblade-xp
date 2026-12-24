@@ -3667,7 +3667,7 @@ static int zmap_clear(struct hwtri *h, int top, int keep)
     if (top && !zm.stop)
         while (1 << k < tgl_cfg.zslice)
             k++;
-    if (k && keep && m->k == k && m->n + 1 < 1 << k) {
+    if (k && keep && m->k == k && m->n + 1 < 1 << k && m->lost == tgl_lost_n) {
         m->n++;
         m->exact = 0;
         zm.skips++;
@@ -3676,6 +3676,7 @@ static int zmap_clear(struct hwtri *h, int top, int keep)
         m->k = k;
         m->n = 0;
         m->exact = 1;
+        m->lost = tgl_lost_n;
     }
     if (zmap_sync(h))
         eval_viewport(h);

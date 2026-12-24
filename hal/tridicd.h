@@ -82,6 +82,12 @@ typedef struct TRIDICD {
 #define TRIDICD_ST_2D_BUSY  0x00000080u
 #define TRIDICD_LIST_BUSY   0x00000100u
 #define TRIDICD_ENG_IDLE    0x80000001u
+/* Bity 0x2800, które zmieniają się, dopóki układ pracuje, a stoją, gdy lista stanęła. Bity 0, 1 i 17 migają wtedy dalej,
+ * jeśli stanął silnik 2D. Przy samych wypełnieniach 2D zmiana trwa kilka us na koniec operacji i widzi ją tylko ciągły
+ * odczyt: w 100 ms co najmniej 196 zmian tych bitów i 0x2120, a przy postoju żadnej (pomiar z 24.12.2026, docs/07).
+ * Same jedynki to nie praca ani postój: układ nie odpowiada na czas zmiany trybu ekranu. */
+#define TRIDICD_ENG_WORK 0xC1FD77FCu
+#define TRIDICD_ENG_OFF  0xFFFFFFFFu
 #define TRIDICD_Q_EN        0x00400000u
 
 #endif

@@ -538,6 +538,85 @@ A and B are how the chip behaves; C is a bug in the ICD, still there with the op
 - **Full screen:** Quake 3 at 640×480 with the option runs at 62.0 fps in 16 bpp and 45.8 in 32 bpp, against 61.7 and 46.0 before it ([42](42-opengl-32bpp.md)).
 - `GLBENCH` (46 images): with the option on or off the result equals the previous version, except for a few dozen pixels in four images, which differ just as much between two runs of one version.
 
+### Where the hangs came from
+
+There should be no hangs at all. They were our own doing: since 19 Dec 2026 (`texstage=1`) the ICD puts texture copies between the triangles of one list; before that it waited for the chip at such a change. The chip does not keep 2D and 3D in order within a list by itself, and `sync2d=1` provides that order.
+
+Whether the wrong order only spoils a triangle or stops the chip depends on the state of the next triangle. Measured on the Tecra with `sync2d=0`, 86,400 triangles each (`GLTEXCP img`, `two=0/1/2`):
+
+| The next triangle has | Wrong triangles | Hangs |
+| --- | ---: | ---: |
+| the same number of textures | 45,571 | 0 |
+| fewer textures | 122 | 0 |
+| more textures | 56,996 | 18 |
+
+The held triangle then gets the second unit switched on although its vertices carry no coordinates for it, and the chip waits for them forever. This is why the driver seemed not to hang: a game has to change textures during a frame and switch between one texture and two.
+
+A hang has two pictures in the registers:
+
+| | 0x2120 | 0x2800 | When |
+| --- | --- | --- | --- |
+| A | 0x04, rarely 0x84 (the next 2D operation already waits behind 3D) | does not change | 3D stands, as above; every OpenGL hang but one |
+| B | 0xA4 (2D engine busy, next operation queued) | bits 0, 1 and 17 flicker, the rest stands | the 2D engine stands on an operation right behind a triangle. It happened once in OpenGL, and not at all in 587,000 changes of a separate test without the triangle before the operations |
+
+**With default settings there are no hangs:**
+
+- **Tests that hang the chip without the fix** about twice a second: 0 hangs in 2.6 million texture changes (window and full screen, 16 and 32 bpp, with GDI drawing in the background), and the control scene after them is unchanged.
+- **A check of every list.** `make LISTCHECK=1` builds an ICD that reads every list word by word before sending it and counts violations of rules A, B and C (`gl/lcheck.h`, result in the log line `listcheck:`). This also shows wrong order that happened to do no harm. It is for tests only, because it slows games down.
+
+| Test | Lists | 2D operations | Violations A / B / C |
+| --- | ---: | ---: | ---: |
+| `GLTEXCP play=10`, `sync2d=0` | 7,049 | 36,198 | 1028 / 7687 / 59, 443 of them with the second unit; 19 hangs |
+| `GLTEXCP play=10`, `sync2d=1` | 22,314 | 106,524 | 0 / 0 / 0 |
+| `GLTEXCP img two=2`, `sync2d=1` | 42,050 | 605,163 | 0 / 0 / 0 |
+| Quake 2, default and with `sgis=1` | 81,600 | 64,959 | 0 / 0 / 0 |
+| Quake 3, 16 and 32 bpp | 5,034 | 37,080 | 0 / 0 / 0 |
+| Opposing Force, `blast2` | 294,170 | 8,478 | 0 / 0 / 0 |
+| Serious Sam, intro and demos | 160,069 | 44,088 | 0 / 0 / 0 |
+| `GLBENCH`, 46 images | 16,490 | 4,572 | 0 / 0 / 0 |
+
+The border between two lists is safe: the ICD starts the next one only when the chip is completely idle.
+
 ### Tests that can hang the chip
 
-A stopped chip blocks the whole of Windows, because the ICD has no reset of its own. Any run with `sync2d=0` in which a game changes textures often must therefore run under the watchdog `GPUWD.EXE` ([05](05-testing-on-the-tecra.md), “Hangs”).
+A run with `sync2d=0` in which a game changes textures often still goes under the watchdog `GPUWD.EXE` ([05](05-testing-on-the-tecra.md), “Hangs”), with a limit of 8000 ms so that the reset in the ICD acts first.
+
+## Resetting the chip after a hang: `hangreset` (24 Dec 2026)
+
+A stopped chip blocks the whole of Windows: GDI waits for it without a limit and holds Win16Mutex meanwhile. The ICD therefore recognises a hang and resets the engine itself (`gl/hang.c`, `hangreset=1`, on by default). This is a safety net for unknown causes; `sync2d` removes the known ones.
+
+**Who watches.** The thread that waits for a list checks the chip after its own limit. When that thread is stuck in GDI, a separate one does it, every 100 ms. It does not take Win16Mutex and touches no files before the reset.
+
+**A hang or long work.** A long list is not an error, so time alone means nothing. The chip stands when, during 100 ms of continuous reading, it was never idle and `0x2800 & 0xC1FD77FC` and 0x2120 changed fewer than 4 times:
+
+| Chip | Changes in 100 ms |
+| --- | ---: |
+| drawing triangles | about 53,000 |
+| only 2D fills (the lowest measured) | 196 |
+| standing, hang A or B | 0 |
+
+- Bits 0, 1 and 17 are left out because they flicker in hang B. The first version looked at all bits and noticed such a hang only after 17 s.
+- The reading must be continuous. During fills 0x2800 changes only for a few µs at the end of each operation, so samples every 1 ms miss it, and because of that the second version broke a healthy list.
+- While the screen mode changes, the registers read as all ones for about 0.2 s. This is not a hang.
+- A list that takes more than 10 s counts as a hang whatever the registers say.
+
+**The reset.** The same order as in Glide ([43](43-glide-plan.md)): registers and list saved to memory, reset, a 2 ms pause, second reset. The list on which the chip stopped is lost, so textures with copies in it are loaded again and the next Z Clear is a real one. After three resets in a row without effect the ICD stops trying.
+
+**The trace.** Every reset adds a line to `C:\TRIDTEST\GLHANG.TXT`, even with the log off: date, program, frame, list, registers and result. The first one in a program also saves the list to `GLHANG.BIN`, which `glide/tests/hangdec.py` reads. If this file appears with default settings, it is a bug to be explained.
+
+**Checked on the Tecra** (hangs caused on purpose with `sync2d=0`):
+
+- **Reset:** 505 out of 505 hangs, each on the first try, 109 of them with the final version. In 16 of them the whole of Windows was stuck in GDI. The scene after the tests is unchanged.
+- **Healthy long lists:** 11 kinds of work, including lists of 2–4 s: 0 resets and none lost.
+- **A real game:** Quake 2 with `sgis=1;sync2d=0` hung in two runs out of four. Each time the ICD brought the chip back and the demo ran to the end, with nothing left for `GPUWD.EXE` to do. Earlier that day the same hang needed the power button.
+- **A program ending during a hang:** the chip was reset and Windows went on.
+- **Full-screen DOS** for 8 s while drawing, in a window and in full screen: no reset, and drawing resumes by itself.
+- **Games** with default settings: not a single reset, speed unchanged (Quake 2 52.9 fps, 44.0 with `sgis=1`; Quake 3 62.3 full screen, 57.3 in a window and 45.8 in 32 bpp; Opposing Force 30.6; Serious Sam 51.6 against 51.1 in v0.1.14).
+- **`GLBENCH`** (46 images): same as v0.1.14, except for a few dozen pixels in four images, which also differ between two runs of one version. Such comparisons need `lazyfinish=0` and `flip=0`; otherwise the screenshot is sometimes taken before the frame reaches the screen.
+
+**Not covered:** a program killed during a hang (Ctrl+Alt+Del) or ended from a thread other than the drawing one. Windows then ends the thread that watches the chip first.
+
+**Fixed along the way.** Both bugs are in v0.1.14 too, and both showed the “invalid page fault in TRIDGL.DLL” dialog:
+
+- **A program ending without closing OpenGL.** Windows calls the ICD once more at that point, after its memory has been released.
+- **A DOS program started during a game that changes textures.** Windows then takes the chip away (for about 20 ms even when a DOS window merely opens) and the ICD's lists are lost. The list number did not change, so the records of the staging buffer (`stage_rows` in `gl/hwtex.c`) were never released, and after 64 changes they damaged the memory next to them. The bug dates from 19 Dec 2026 (`texstage=1`). In the test v0.1.14 crashed every time (2 out of 2); the fixed version passed 6 out of 6.

@@ -42,7 +42,7 @@ CORE_C  := $(MAIN_SOURCES) $(MATH_SOURCES) $(MATH_XFORM_SOURCES) $(VBO_SOURCES) 
 CORE_S  := $(X86_SOURCES) $(X86_API)
 
 CORE_O  := $(addprefix $(B)/mesa/,$(CORE_C:.c=.o) $(CORE_S:.S=.o))
-OWN_O   := $(B)/icd.o $(B)/pbuffer.o $(B)/coverage.o $(B)/cpuprof.o $(B)/swctx.o $(B)/surf.o $(B)/hw.o $(B)/hwtri.o $(B)/hwtex.o $(B)/crt9x.o $(B)/glsl_stub.o
+OWN_O   := $(B)/icd.o $(B)/pbuffer.o $(B)/coverage.o $(B)/cpuprof.o $(B)/swctx.o $(B)/surf.o $(B)/hw.o $(B)/hang.o $(B)/hwtri.o $(B)/hwtex.o $(B)/crt9x.o $(B)/glsl_stub.o
 
 PATCHED := $(MESA)/.tridgl-patched
 PATCHES := $(sort $(wildcard mesa-patches/*.patch))
@@ -100,6 +100,10 @@ $(B)/hwtri.o: CFLAGS += -DTGL_WORLD_SCAN
 endif
 endif
 $(B)/hw.o: ../hal/tridicd.h ../hal/w16lock.h
+$(B)/hang.o: ../hal/tridicd.h
+# hw.c jest też w Glide, które ma własny reset układu zamiast hang.c.
+$(B)/hw.o: CFLAGS += -DTGL_ICD $(if $(LISTCHECK),-DTGL_LISTCHECK)      # LISTCHECK=1: wersja próbna, lcheck.h
+$(B)/hw.o: lcheck.h
 $(B)/swctx.o $(B)/surf.o $(B)/hwtri.o $(B)/hwtex.o: surf.h
 $(B)/swctx.o $(B)/hwtri.o: hwtri.h
 $(B)/icd.o $(B)/swctx.o $(B)/hwtri.o $(B)/hw.o $(B)/hwtex.o $(B)/cpuprof.o: cpuprof.h

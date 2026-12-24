@@ -56,6 +56,8 @@ struct ttex {
     DWORD lost_gen;
     int used;                       /* trafiła do listy od ostatniego końca pracy układu */
     DWORD used_epoch;               /* numer listy, w której była ostatnio */
+    int copied;                     /* zmieniana kopią 2D w liście, */
+    DWORD copy_epoch;               /* ostatnio w liście o tym numerze */
     DWORD frame;
     int dynamic;                    /* zmieniana po pierwszym użyciu z AGP: zostaje w karcie */
     DWORD black;                    /* bity poziomów (od first) z czarnym brzegiem (RGB = 0) */
@@ -84,6 +86,37 @@ static struct {
 static inline struct ttex *T_(struct gl_texture_object *obj)
 {
     return (struct ttex *)obj;
+}
+
+/* Listy przerwane resetem układu albo porzucone (tgl.h). Oznacza je dowolny wątek, tekstury przegląda rysujący. */
+static volatile LONG lost_pend;
+static volatile DWORD lost_epoch;
+DWORD tgl_lost_n;
+
+void tgl_lists_lost(DWORD epoch)
+{
+    if (!lost_pend || (LONG)(epoch - lost_epoch) < 0)
+        lost_epoch = epoch;
+    lost_pend = 1;
+    tgl_lost_n++;
+}
+
+static void copies_lost(void)
+{
+    struct ttex *t;
+    DWORD epoch = lost_epoch;
+    int n = 0;
+
+    lost_pend = 0;
+    for (t = tx.head; t; t = t->next)
+        if (t->copied && (LONG)(t->copy_epoch - epoch) >= 0) {
+            t->dirty = ~0u;
+            t->part = 0;
+            t->copied = 0;
+            n++;
+        }
+    if (n)
+        tgl_log("hwtex: listy od %lu przepadły, tekstur do ponownego załadowania: %d", epoch, n);
 }
 
 /* ------------------------------------------------------------- formaty */
@@ -642,6 +675,8 @@ static int stage_rows(int h)
     if (busy || st.nrec == STAGE_REC) {
         engine_sync();
         st.waits++;
+        st.nrec = 0;                        /* kopie są zrobione albo przepadły z listą; jej numer się wtedy nie zmienia,
+                                             * więc po nim zapis nigdy by się nie zwolnił */
     }
     for (i = j = 0; i < st.nrec; i++)
         if ((LONG)(st.rec[i].epoch - tgl_done_epoch) >= 0)
@@ -708,8 +743,8 @@ static int stage_level(struct ttex *t, int i, const struct gl_color_table *pal)
     st.copies++;
     tgl_tex_copies++;
     st.bytes += w16 * 2 * h;
-    t->used = 1;
-    t->used_epoch = tgl_list_epoch;
+    t->used = t->copied = 1;
+    t->used_epoch = t->copy_epoch = tgl_list_epoch;
     return 1;
 }
 
@@ -736,6 +771,8 @@ const struct hwtex_info *hwtex_validate(GLcontext *ctx, struct gl_texture_object
 
     if (!tgl_cfg.tex || !obj || obj->Target != GL_TEXTURE_2D || !obj->_Complete)
         return 0;
+    if (lost_pend)
+        copies_lost();
     first = obj->BaseLevel;
     img = obj->Image[0][first];
     /* Bez zmian od ostatniego pełnego sprawdzenia: każda zmiana obrazów gasi to przez dirty (mark),
