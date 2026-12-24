@@ -76,6 +76,9 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.2.0**: Windows now shows the driver as **Seler Driver v0.2.0 for Cyberblade XP** instead of
+  "Trident CyberBlade XP (22)", in Device Manager and in Display Properties. The version in the name
+  tells you which release is installed. `SETUP.EXE /u` puts the old name back.
 - **v0.1.15**: The OpenGL driver now resets the chip if it ever stops on a command list. The game and
   Windows carry on after about 0.4 s; before, a stopped chip blocked all of Windows and needed the
   power button. This is a safety net, because v0.1.14 already removed the known cause: tests that
@@ -165,14 +168,15 @@ Python 3, GNU make. The scripts need bash (Linux, macOS, WSL on Windows).
 Download the driver ZIP and its SHA-256 checksum from [Releases](https://github.com/bialasik/seler-cyberblade-xp/releases).
 Extract the entire ZIP and run `SETUP.EXE`. Keep `T820VID8.EXE` beside it so setup can
 install the original driver if needed. Keep the extracted folder until installation finishes.
-Setup also installs the Glide libraries and both settings pages. `SETUP.EXE /u` removes the driver
-and puts back the Glide libraries that were in `C:\WINDOWS\SYSTEM` before. The library for DOS games
+Setup also installs the Glide libraries and both settings pages, and names the display adapter
+"Seler Driver" with the version. `SETUP.EXE /u` removes the driver and puts back the old name and the
+Glide libraries that were in `C:\WINDOWS\SYSTEM` before. The library for DOS games
 is in the `DOS` folder; setup does not install it, you copy it to each game yourself.
 
 Pushing a version tag such as `v1.2.3` triggers GitHub Actions. It builds the HAL, ICD, Glide
 libraries, settings pages and installer from that tag, checks the Win98 binaries, then publishes
 the ZIP and checksum. Tags such as `v1.2.3-rc.1` create prereleases.
-For a local package, build the DLLs as above, run `make -C setup`, then
+For a local package, build the DLLs as above, run `make -C setup VERSION=v1.2.3`, then
 `bash scripts/package.sh v1.2.3`. Output goes to `dist/`.
 
 ## Manual installation on Windows 98
