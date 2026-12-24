@@ -76,6 +76,11 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.2.1**: The driver no longer writes logs to the disk in normal use. The OpenGL log is now off by
+  default; before, every OpenGL game added to `TRIDGL.LOG`. The DirectDraw/Direct3D HAL no longer adds
+  a line to `C:\TRIDHAL.LOG` each time a program starts DirectDraw; it records only a start error. To
+  look for a problem, tick **Log to TRIDGL.LOG** or put `log=1` under `[hal]` in `HAL.INI`
+  ([docs/29](docs/29-driver-settings.md)). Speed and images are unchanged.
 - **v0.2.0**: Windows now shows the driver as **Seler Driver v0.2.0 for Cyberblade XP** instead of
   "Trident CyberBlade XP (22)", in Device Manager and in Display Properties. The version in the name
   tells you which release is installed. `SETUP.EXE /u` puts the old name back.
