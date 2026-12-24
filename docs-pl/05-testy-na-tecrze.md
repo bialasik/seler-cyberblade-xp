@@ -62,24 +62,61 @@ karty sieciowej, zegara i RTC, więc gra nie musi oddawać procesora. Kartę Int
 sterownika pakietowego. Obraz składa Mac z rejestrów VGA i pamięci karty, a program na ten czas stoi.
 
 ```
-python3 -I tools/tecra/dos.py install                              # raz: linia w AUTOEXEC.BAT (kopia: AUTOEXEC.DAG)
-python3 -I tools/tecra/dos.py enter                                # restart do DOS-u, ok. 15 s
+python3 -I tools/tecra/dos.py enter                                # z Windows do trybu MS-DOS, bez restartu
 python3 -I tools/tecra/dos.py 'run=C:\WOLF3D|WOLF3D.EXE' pause=5    # uruchom, pokaż ekran, program działa dalej
 python3 -I tools/tecra/dos.py key=enter pause=1                    # klawisz i nowy zrzut
+python3 -I tools/tecra/dos.py mouse=on                             # sterownik myszy, przed grą, która go wymaga
+python3 -I tools/tecra/dos.py mouse=320,100,l                      # kursor i lewy przycisk
 python3 -I tools/tecra/dos.py kill quit=90                         # zakończ program, przejdź do Windows
 ```
 
-- **Wejście jest jednorazowe.** `enter` zostawia znacznik `GO.FLG`, który `DOSRUN.BAT` kasuje przed startem
-  agenta. Każdy następny start Windows 98 idzie normalnie. Po 10 minutach bez wiadomości z Maca agent sam restartuje Tecrę.
-- **Menu rozruchu.** `BOOT.INI` po 30 s wybiera Windows XP, więc przy restarcie ktoś musi wybrać Windows 98.
+- **Wejście bez restartu.** `enter` uruchamia skrót `DAGENT.PIF` z ustawionym trybem MS-DOS: Windows się zamyka, a po
+  `quit` wraca. Menu rozruchu się wtedy nie pojawia. Skrót otwiera `DESK.EXE`; `START.EXE` zostawiał okno DOS, przez
+  które Windows pytał o zamknięcie programu. Na czas przejścia `DOSSTART.BAT` dostaje linię, która od razu oddaje
+  oryginał z kopii `DOSSTART.SAV` (`dosback.bat`).
+- **Wejście przez restart.** `install` (raz) dopisuje linię do `AUTOEXEC.BAT` (kopia `AUTOEXEC.DAG`), a `enter=reboot`
+  zostawia jednorazowy znacznik i restartuje. Daje to czysty DOS, ale `BOOT.INI` po 30 s wybiera Windows XP, więc ktoś
+  musi wybrać w menu Windows 98.
+- **Gdy Mac zamilknie** na 10 minut (`limit=`), agent zamyka program, wyłącza silnik graficzny i wraca do Windows.
+  Restart robi tylko na wyraźną prośbę (`limit=600,reboot`), dwie minuty później, gdy programu nie da się zamknąć.
+- **Tryby VESA.** Zrzut działa też w trybach liniowych CyberBlade XP (8–32 bpp), także gdy program przełącza bufory
+  rejestrem 0x216C, a porty VGA milczą przy włączonym MMIO.
+- **Mysz.** Tryb MS-DOS nie ma sterownika myszy, a część gier bez niego nie startuje. `DMOUSE.COM` (`dmouse.s`) udaje
+  go dla INT 33h. Położenie i przyciski wpisuje Mac, a najbliższy tik zegara przekazuje je grze. Położenie jest w
+  jednostkach, o które prosi gra; `mouse=` wypisuje ich zakres. Prawdziwej myszy nie obsługuje, a `quit` zdejmuje go z
+  pamięci, żeby Windows nie przejął go w oknach DOS.
 - **Sprawdzone na Tecrze (24.12.2026):** pytanie 2,6 ms także w czasie gry, zapis 270 KB/s, odczyt 370 KB/s,
   Wolfenstein 3D (tryb rzeczywisty, dzielony ekran) i Doom 1.9 shareware (tryb chroniony, DOS/4GW): menu, ruch,
-  strzał, wyjście z gry i `kill` w jej trakcie. Przejście do Windows 98 bez restartu trwa 21–22 s.
+  strzał, wyjście z gry i `kill` w jej trakcie. Wejście do trybu MS-DOS bez restartu 5–28 s, powrót do Windows 21–23 s,
+  zrzut z trybu VESA 640×480×16, mysz w Archimedean Dynasty, `kill` gry rysującej silnikiem 3D (następny program
+  działa).
+- **Sprawdzone tylko w emulatorze:** zachowanie po ciszy z Maca.
+- **Rejestry po `kill`.** Zabita gra nie sprząta po sobie, więc agent gasi za nią silnik, tablicę gammy (SR99 bit 0),
+  pracę układu na szynie (CR3A bit 5) i wyłączone czekanie na odświeżenie ekranu (CR51 bit 2). Tego ostatniego Windows
+  sam nie przywraca: gry pracowały potem bez synchronizacji, co fałszowało pomiary (Pandemonium 99 zamiast 49 fps).
+- **Po powrocie potrzebny jest Enter.** Windows pokazuje okno logowania i czeka, a agent uruchamia się dopiero po nim.
+  Ping i port 139 działają już wcześniej. Próby w DOS-ie robić więc za jednym wejściem.
+- **Powrót raz się nie udał (24.12.2026).** Po 50 minutach testów biblioteki Glide i gier ekran został czarny, a świecił
+  sam Caps Lock. Powtórzona cała sesja i wszystkie późniejsze powroty się udały. Prawdopodobna przyczyna: klawiatura
+  zostawiona w środku rozkazu ustawienia diod (niżej). Agent przed wyjściem ustawia je teraz od nowa przez BIOS.
+- **Klawisze i diody klawiatury (pewne).** Program, który ustawia diody, wysyła 0xED, czeka na 0xFA i wysyła ich stan.
+  Klawisz wstawiony w tym czasie z sieci psuje rozkaz: kontroler Tecry go porzuca albo bierze klawisz za stan diod
+  (Enter zapala Caps Lock). Agent czeka więc 8 ms od ostatniego zapisu do klawiatury.
+- **Rozkaz ginie też bez udziału agenta,** gdy program pisze, nie czekając na kontroler: w próbie bez klawiszy z sieci ok.
+  dwóch na sto. Archimedean Dynasty robi to przy każdym przejściu między menu a misją i czeka potem na
+  0xFA bez końca, na ciemnym ekranie. Przy Tecrze pomaga Num Lock, bo BIOS wysyła wtedy własny rozkaz (sprawdzone
+  na programie testowym, 2 razy na 3; spacja nie pomaga). Z Maca robi to agent: po 50 ms podaje programowi 0xFA, a
+  `dos.py` pisze, ile razy pomógł.
+- **Nie zasypywać kontrolera klawiatury rozkazami.** Test wysyłający takie błędne rozkazy bez przerwy, razem z klawiszami
+  z sieci, zatrzymał Tecrę całkowicie; pomógł przycisk zasilania.
 - **Tryb chroniony.** DOS/4GW odbija przerwania karty sieciowej do trybu rzeczywistego, więc agent działa tak samo:
   w 300 pytaniach w czasie Dooma procesor za każdym razem był w trybie rzeczywistym. Inne rozszerzacze (CWSDPMI,
-  PMODE/W) nie są sprawdzone. Pamięci XMS zabitego programu nikt nie zwalnia, więc po kilku `kill` lepszy jest restart.
+  PMODE/W) nie są sprawdzone. Pamięć XMS po `kill` DOS/4GW i DOS/32A oddają same (sprawdzone w emulatorze z HimemX).
 - **Dźwięk.** Karta Yamaha nie jest w tym trybie ustawiona, więc gry uruchamiać bez dźwięku (Doom: `-nosound`).
 - **Program, który wyłączy przerwania i stanie,** zatrzymuje też agenta. Zostaje przycisk zasilania.
+- **Bez Tecry.** `tools/tecra/dos/emu.py` uruchamia DAGENT-a w QEMU na Macu i przekazuje te same kroki do `dos.py`.
+  Układu CyberBlade XP tam nie ma, więc nadaje się do sprawdzania narzędzi, uruchamiania gier i wywołań Glide
+  (`make -C glide/dos fake`), a nie obrazu z silnika 3D.
 
 **Nie używać licznika TCO z ICH2-M do resetowania Tecry (pewne).** Próba z 24.12.2026: reset z licznika
 zadziałał, ale potem Tecra zatrzymywała się na `_` przed menu rozruchu, także po ręcznym resecie. Wstała dopiero

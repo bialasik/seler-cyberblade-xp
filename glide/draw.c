@@ -124,7 +124,7 @@ static int clip_axis(GrVertex *out, const GrVertex *in, int n, int axis, float b
 
 FX_ENTRY(void) guDrawPolygonVertexListWithClip(int n, const GrVertex v[])
 {
-    GrVertex p[72], q[72];
+    G2_BIG GrVertex p[72], q[72];
 
     if (n < 3)
         return;

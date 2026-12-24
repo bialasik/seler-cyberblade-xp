@@ -9,6 +9,8 @@ cd "$(dirname "$0")/../.." || exit 1
 name=$1; shift
 o=work/results/glide/games; mkdir -p $o
 t() { python3 -I tools/tecra/tecractl.py --agent-timeout 120 "$@" 2>&1 | grep -v "^czekam\|^agent "; }
+old=$(mktemp); t get 'C:\TRIDTEST\GLIDE.INI' "$old" >/dev/null        # wybór gier ze strony „Glide” wraca po przebiegu
+[ -s "$old" ] || printf '[glide]\r\nlog=1\r\n' > "$old"
 ini=$(mktemp); printf '[glide]\r\nlog=1\r\nrules=0\r\n' > "$ini"
 while [ $# -gt 0 ] && [ "$1" != -- ]; do printf '%s\r\n' "$1" >> "$ini"; shift; done
 [ "$1" = -- ] && shift
@@ -25,6 +27,6 @@ fi
 if grep -q '^trace=' "$ini"; then               # klatka dla voodoo.py
     t get 'C:\TRIDTEST\GLTRACE.BIN' "$o/$name.trace" >/dev/null; t rm 'C:\TRIDTEST\GLTRACE.BIN' >/dev/null
 fi
-printf '[glide]\r\nlog=1\r\n' > "$ini"; t put "$ini" 'C:\TRIDTEST\GLIDE.INI' >/dev/null; rm -f "$ini"
+t put "$old" 'C:\TRIDTEST\GLIDE.INI' >/dev/null; rm -f "$ini" "$old"
 tr -d '\r' < "$o/$name.glide" | grep -aE '^(cb|comb|tex|lfb|api|draw|win: Set|grSst)' | sort | uniq -c
 tr -d '\r' < "$o/$name.glide" | grep -aE '^pomiar|średnio|kickwait|flipwait|xferwait|układ'

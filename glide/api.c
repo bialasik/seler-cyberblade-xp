@@ -250,8 +250,10 @@ FX_ENTRY(void) grSstWinClose(void)
     }
     g2_trace_end();
     g2_tex_log();
+    g2_cb_log();
     tgl_prof_log();
     g2.open = 0;
+    g2_lfb_close();
     g2_win_close();
 }
 
@@ -305,11 +307,13 @@ FX_ENTRY(void) grBufferClear(GrColor_t color, GrAlpha_t alpha, FxU16 depth)
         y1 = g2.h - s->cy0;
     }
     g2_cb_clear(s->cx0, y0, s->cx1, y1, s->rgbmask, g2_565(g2_argb(color)), s->zmask, depth);
+    if (g2.held == 2)
+        g2_sync();                              /* gra pisze zaraz po czyszczeniu wprost do pamięci karty */
 }
 
 FX_ENTRY(void) grBufferSwap(int interval)
 {
-    int t = g2.front, two;
+    int t = g2.front, back = g2.back, two, held;
 
     if (!g2.open)
         return;
@@ -320,11 +324,20 @@ FX_ENTRY(void) grBufferSwap(int interval)
         g2_replay(g2_cfg.replay, g2_cfg.rmode);
         g2_cfg.replay = 0;
     }
+    held = g2_lfb_swap(0);
     g2_cb_carry();
+    if (held) {                                 /* na ekran idzie kopia, a gra zostaje przy swoim adresie */
+        two = g2.nbuf < 3;
+        g2.back = two ? t : 3 - t - back;
+        g2_cb_copy(TGL_SURF2D(g2.cb[g2.back].off, g2.cb[g2.back].pitch), 0, 0,
+                   TGL_SURF2D(g2.cb[back].off, g2.cb[back].pitch), 0, 0, g2.w, g2.h);
+        g2_sync();
+    }
     g2_win_swap(interval, two ? 2 : 3);
     g2.front = g2.back;
-    g2.back = two ? t : 3 - g2.front - t;
-    g2.carry = g2.spare && !two ? t + 1 : 0;
+    g2.back = held ? back : two ? t : 3 - g2.front - t;
+    g2.carry = g2.spare && !two && !held ? t + 1 : 0;
+    g2_lfb_swap(1);
     g2.target = g2.target_front ? g2.front : g2.back;
     g2.frame++;
     if (g2_cfg.trace)

@@ -22,6 +22,8 @@ glide/tests/deploy.sh
 for d in $dirs; do t put $b/glrule.exe "$d\\GLRULE.EXE" >/dev/null; done
 t put $b/glrules.exe 'C:\OFDEMO\GLRULES.EXE' >/dev/null
 t put $b/glrule.exe 'C:\CARMA2\GL_3DFX.EXE' >/dev/null; t put $b/glrule.exe 'C:\PANDY\GL_3DFX.EXE' >/dev/null
+old=$(mktemp); t get 'C:\TRIDTEST\GLIDE.INI' "$old" >/dev/null        # wybór gier ze strony „Glide” wraca po przebiegu
+[ -s "$old" ] || printf '[glide]\r\nlog=1\r\n' > "$old"
 ini
 want 'C:\OFDEMO'  GLRULE.EXE 0 "ma OpenGL i Direct3D"
 want 'C:\OFDEMO'  GLRULE.EXE 0 "drugi raz, z zapisanego wyniku"
@@ -51,5 +53,5 @@ ini rules=2 '[games]' 'C:\OFDEMO\GLRULE.EXE=1'
 want 'C:\OFDEMO'  GLRULE.EXE 1 "żadna gra, wpis pokazuje"
 for d in $dirs; do t rm "$d\\GLRULE.EXE" >/dev/null; done
 t rm 'C:\OFDEMO\GLRULES.EXE' 'C:\CARMA2\GL_3DFX.EXE' 'C:\PANDY\GL_3DFX.EXE' >/dev/null
-ini; rm -f "$tmp"
+t put "$old" 'C:\TRIDTEST\GLIDE.INI' >/dev/null; rm -f "$tmp" "$old"
 cat $o/log.txt; echo "niezgodnych: $bad"; [ $bad = 0 ]

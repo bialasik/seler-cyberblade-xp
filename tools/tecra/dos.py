@@ -6,17 +6,22 @@
 Każde wywołanie wykonuje kroki, wypisuje stan i ekran: tekst wprost, grafikę jako work/results/dos/NAZWA.png.
 Program na Tecrze działa dalej między wywołaniami.
 
-  dos.py install                    raz: linia w AUTOEXEC.BAT (z kopią AUTOEXEC.DAG); uninstall ją usuwa
-  dos.py enter                      wgraj agenta, zrestartuj Tecrę i poczekaj na DOS (z Windows albo z DOS-u)
+  dos.py enter                      wgraj agenta, przejdź z Windows do trybu MS-DOS (bez restartu) i poczekaj na DOS
+  dos.py enter=reboot               to samo przez restart, z czystym DOS-em; w menu rozruchu wybrać Windows 98
+  dos.py install                    raz, dla enter=reboot: linia w AUTOEXEC.BAT (kopia AUTOEXEC.DAG); uninstall ją usuwa
   dos.py                            co teraz widać
   dos.py 'run=C:\\WOLF3D|WOLF3D.EXE' pause=5   uruchom program (COMMAND.COM /C dla poleceń: 'cmd=C:\\|DIR')
   dos.py wait=60                    czekaj na koniec programu, najwyżej 60 s
   dos.py still=30,2                 czekaj, aż obraz będzie stał 2 s, najwyżej 30 s
   dos.py key=enter key=up,500 type=abc         klawisze (po przecinku: ile ms trzymać); też down= i up=
+  dos.py mouse=on                   sterownik myszy dla gier, które jej wymagają (przed grą, gdy nic nie działa)
+  dos.py mouse=320,100,l            kursor w to miejsce i lewy przycisk (r: prawy); w jednostkach, o które prosi gra
+  dos.py mouse=+20,-5               przesuń o tyle; dla gier, które liczą położenie same
   dos.py 'put=plik|C:\\X\\PLIK' 'get=C:\\X\\PLIK|plik' 'ls=C:\\X\\*.*' 'rm=…' 'mkdir=…'    gdy nic nie działa
   dos.py freeze | thaw              zatrzymaj program (najwyżej 20 s) i puść dalej
   dos.py kill                       zakończ program; nie pomoże w trybie chronionym, wtedy reboot
-  dos.py limit=600                  po tylu sekundach ciszy Tecra sama się zrestartuje (0: nigdy)
+  dos.py limit=600                  po tylu sekundach ciszy agent zamknie program i wróci do Windows (0: nigdy);
+                                    limit=600,reboot: a jeśli programu nie da się zamknąć, po 2 min restart
   dos.py quit=90                    koniec agenta, dalej startuje Windows; czekaj na niego najwyżej 90 s
   dos.py reboot=90                  restart, wstaje Windows
 
@@ -35,6 +40,7 @@ import time
 import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import desk
 import tecractl as T
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -46,7 +52,7 @@ PORT = 7098
 MAX = 1400
 
 (STATUS, PEEK, POKE, IO, KBC, FREEZE, THAW, REBOOT, KILL, LIMIT) = range(10)
-(EXEC, READ, WRITE, LIST, DELETE, MKDIR, RMDIR, QUIT, MODE, CLOSE) = range(32, 42)
+(EXEC, READ, WRITE, LIST, DELETE, MKDIR, RMDIR, QUIT, MODE, CLOSE, INT) = range(32, 43)
 
 
 class DosError(Exception):
@@ -57,7 +63,7 @@ DOSERR = {1: "zła funkcja", 2: "nie ma pliku", 3: "nie ma katalogu", 5: "odmowa
           15: "nie ma dysku", 18: "nie ma więcej plików", 21: "dysk niegotowy", 39: "pełny dysk", 80: "już istnieje"}
 STAT = struct.Struct("<HBBBB HH IIIIIIII HHHHHHH BBBBBB H 64s")
 FIELDS = ("version running job freeze cpu code runs ticks now started took quiet limit frames resets "
-          "stray ss sp cs ip seg psp indos mode irq pic1 pic2 a20 mhz name").split()
+          "stray ss sp cs ip seg acks indos mode irq pic1 pic2 a20 mhz name").split()
 
 
 class Dos:
@@ -148,6 +154,12 @@ class Dos:
         a = 0x80000000 | bus << 16 | dev << 11 | fn << 8 | reg
         return struct.unpack("<I", self.io(("out32", 0xCF8, a), ("in32", 0xCFC)))[0]
 
+    def bios(self, nr, ax=0, bx=0, cx=0, dx=0, si=0, di=0, ds=0, es=0, buf=b"", at=0):
+        """Przerwanie programowe, gdy nic nie działa. at: 1 ES:DI, 2 DS:SI, 4 DS:DX wskazuje bufor buf.
+        Zwraca (ax, bx, cx, dx, si, di, ds, es, flagi), bufor po wywołaniu."""
+        d = self.call(INT, struct.pack("<BB8H", nr, at, ax, bx, cx, dx, si, di, ds, es) + buf, 30)
+        return struct.unpack("<9H", d[:18]), d[18:]
+
     # pliki -------------------------------------------------------------
     def put(self, data, remote):
         name, at = remote.encode("cp852") + b"\0", 0
@@ -201,6 +213,51 @@ class Dos:
                 self.scan([0x2A], True)
             time.sleep(0.03)
 
+    # mysz ----------------------------------------------------------------
+    def mouse_box(self):
+        """Adres podpisu DMOUSE.COM (dmouse.s) z wektora INT 33h albo 0."""
+        off, seg = struct.unpack("<HH", self.peek(0xCC, 4))
+        at = seg * 16 + 0x104
+        return at if self.peek(at, 8, 1) == b"DMOUSE1\0" else 0
+
+    def mouse(self, v):
+        at = self.mouse_box()
+        if not at:
+            raise DosError("nie ma sterownika myszy: mouse=on, gdy nic nie działa")
+        p = v.split(",")
+        x, y = struct.unpack("<hh", self.peek(at + 20, 4))
+        dx, dy = (int(p[0]), int(p[1])) if p[0][0] in "+-" else (int(p[0]) - x, int(p[1]) - y)
+        keys = sum({"l": 1, "r": 2}[c] for c in (p[2] if len(p) > 2 else ""))
+
+        def send(b, dx=0, dy=0):
+            self.poke(at + 10, struct.pack("<hhHhh", x + dx, y + dy, b, dx, dy))
+            self.poke(at + 8, b"\1\0")
+            end = time.monotonic() + 1
+            while self.peek(at + 8, 2) != b"\0\0":
+                if time.monotonic() > end:
+                    raise DosError("gra zabrała zegar, mysz nie działa")
+                time.sleep(0.02)
+        send(0, dx, dy)
+        x, y = struct.unpack("<hh", self.peek(at + 20, 4))
+        if keys:
+            time.sleep(0.15)
+            send(keys)
+            time.sleep(0.12)
+            send(0)
+        x, y, _, *lim = struct.unpack("<hhHhhhh", self.peek(at + 20, 14))
+        used = self.peek(at + 68, 64)
+        print("mysz %d,%d w zakresie %d-%d, %d-%d; funkcje gry: %s" % (
+            x, y, *lim, " ".join("%Xh×%d" % (i, n) for i, n in enumerate(used) if n) or "żadne"))
+
+    def mouse_driver(self, on):
+        if bool(self.mouse_box()) != on:
+            runs, end = self.status()["runs"], time.monotonic() + 5
+            self.call(EXEC, b"\0".join(x.encode() for x in (DIR[:-1], DIR + "DMOUSE.COM", "" if on else " U")) + b"\0", 15)
+            while ((st := self.status())["running"] or st["runs"] == runs) and time.monotonic() < end:
+                time.sleep(0.05)
+            if bool(self.mouse_box()) != on:
+                raise DosError("sterownik myszy %s" % ("nie został w pamięci" if on else "nie daje się zdjąć"))
+
     # obraz ---------------------------------------------------------------
     def screen(self):
         """("text", wiersze) albo ("grafika", szerokość, wysokość, RGB, opis); program na ten czas stoi"""
@@ -215,6 +272,9 @@ class Dos:
         return self.io(("regs", port, 0, n), ("out8", port, old))
 
     def screen_frozen(self):
+        lin = self.linear()
+        if lin:
+            return lin
         misc = self.io(("in8", 0x3CC))[0]
         crt = 0x3D4 if misc & 1 else 0x3B4
         gr, cr, sr = self.regs(0x3CE, 9), self.regs(crt, 0x40), self.regs(0x3C4, 5)
@@ -234,9 +294,7 @@ class Dos:
         idx = self.io(("in8", 0x3C8))[0]
         d = self.io(("out8", 0x3C7, 0), ("many", 0x3C9, 768), ("out8", 0x3C8, idx))
         pal = [bytes(min(255, (v & 63) * 255 // 63) for v in d[i * 3:i * 3 + 3]) for i in range(256)]
-        pitch, ext = cr[0x13] * 8, self.trident()
-        if ext and ext["linear"]:
-            return self.linear(ext, width, height, start, pal)
+        pitch = cr[0x13] * 8
         if gr[5] & 0x40:                        # 256 kolorów: 13h albo tryb X
             width //= 2
             if sr[4] & 8:
@@ -280,11 +338,60 @@ class Dos:
         self.io(("out16", 0x3CE, 4 | old[4] << 8), ("out16", 0x3CE, 5 | old[5] << 8), ("out8", 0x3CE, idx))
         return out
 
-    def trident(self):
-        return None
+    def linear(self):
+        """Obraz z trybu liniowego CyberBlade XP (VESA, 8-32 bpp) albo None. Przy włączonym MMIO początek obrazu może
+        stać w 0x216C (przełączanie buforów), a porty VGA potrafią milczeć (FF): wtedy ich lustro jest pod BAR1."""
+        if self.pci(1, 0, 0, 0) != 0x99101023:
+            return None
+        ports, mm = self.io(("in8", 0x3CC))[0] != 0xFF, self.pci(1, 0, 0, 0x14) & ~15
+        org = struct.unpack("<I", self.peek(mm + 0x216C, 4))[0]
+        if org == 0xFFFFFFFF:
+            mm = org = 0
 
-    def linear(self, ext, width, height, start, pal):
-        raise DosError("tryb liniowy: do zrobienia")
+        def cr(*idx):
+            if ports or not mm:
+                old = self.io(("in8", 0x3D4))[0]
+                v = [self.io(("out8", 0x3D4, i), ("in8", 0x3D5))[0] for i in idx]
+                self.io(("out8", 0x3D4, old))
+                return v
+            old, v = self.peek(mm + 0x3D4, 1, 1), []
+            for i in idx:
+                self.poke(mm + 0x3D4, bytes((i,)), 1)
+                v.append(self.peek(mm + 0x3D5, 1, 1)[0])
+            self.poke(mm + 0x3D4, old, 1)
+            return v
+        mode, fmt = cr(0x1E, 0x38)
+        if not mode & 0x80:
+            return None
+        hde, ovf, lines, hi, lo, vde, offs, b17, offs2 = cr(1, 7, 9, 0x0C, 0x0D, 0x12, 0x13, 0x27, 0x29)
+        width, bpp = (hde + 1) * 8, {5: 16, 9: 32, 0x29: 24}.get(fmt & 0x2D, 8)
+        height = ((vde | (ovf & 2) << 7 | (ovf & 0x40) << 3) + 1) // (((lines & 31) + 1) * (2 if lines & 0x80 else 1))
+        pitch = (offs | (offs2 & 0x30) << 4) * 8
+        at = (hi << 8 | lo | (mode & 0x20) << 11 | (b17 & 7) << 17) * 4
+        if org & 0x02000000:
+            at = org & 0x01FFFFFF
+        fb, row = self.pci(1, 0, 0, 0x10) & ~15, width * bpp // 8
+        d = [self.peek(fb + at + y * pitch, row) for y in range(height)] if pitch - row > 1400 else None
+        if d is None:
+            px = self.peek(fb + at, pitch * height)
+            d = [px[y * pitch:y * pitch + row] for y in range(height)]
+        if bpp == 16:
+            hi5 = [v * 255 // 31 for v in range(32)]
+            hi6 = [v * 255 // 63 for v in range(64)]
+            tab = [bytes((hi5[v >> 11], hi6[v >> 5 & 63], hi5[v & 31])) for v in range(65536)]
+            rgb = b"".join(b"".join([tab[v] for v in struct.unpack("<%dH" % width, r)]) for r in d)
+        elif bpp == 8:
+            if not ports:
+                raise DosError("tryb 8 bpp, a porty VGA milczą: brak odczytu palety")
+            idx = self.io(("in8", 0x3C8))[0]
+            c = self.io(("out8", 0x3C7, 0), ("many", 0x3C9, 768), ("out8", 0x3C8, idx))
+            pal = [bytes(min(255, (v & 63) * 255 // 63) for v in c[i * 3:i * 3 + 3]) for i in range(256)]
+            rgb = b"".join(b"".join([pal[v] for v in r]) for r in d)
+        else:
+            n = bpp // 8
+            rgb = b"".join(bytes(b for x in range(0, row, n) for b in (r[x + 2], r[x + 1], r[x])) for r in d)
+        return "grafika", width, height, rgb, "liniowy %d bpp, początek %06X, pitch %d%s" % (
+            bpp, at, pitch, ", MMIO" if mm else "")
 
 
 SHIFTED = dict(zip('!@#$%^&*()_+{}|:"<>?~', "1234567890-=[]\\;',./`"))
@@ -332,6 +439,8 @@ def describe(st):
         s = "nic nie działa"
     if st["freeze"]:
         s += ", zatrzymany"
+    if st["acks"]:
+        s += "; klawiatura nie odpowiadała, agent pomógł %d×" % st["acks"]
     if st["stray"] > 5000:
         s += "; linia IRQ karty zajęta przez inne urządzenie"
     return s
@@ -354,6 +463,31 @@ def autoexec(s, on):
     return "dopisana" if on else "usunięta"
 
 
+def pif(program, args, where):
+    """Skrót uruchamiający program w trybie MS-DOS z bieżącą konfiguracją: Windows się zamyka, a po końcu programu
+    wraca. Bity 0x800000 (tryb MS-DOS) i 0x10000000 (bez pytania) we flagach sekcji „WINDOWS 386 3.0”."""
+    z = lambda t, n: t.encode("cp852").ljust(n, b"\0")
+    name = lambda t, nxt, at, n: z(t, 16) + struct.pack("<HHH", nxt, at, n)
+    b = (b"\0\x78" + b"DAGENT".ljust(30) + struct.pack("<HH", 640, 0) + z(program, 63) + b"\x10\0" + z(where, 64)
+         + z(args, 64) + b"\0\1\0\xff\x19\x50\0\0\7")
+    b = b.ljust(0x171, b"\0") + name("MICROSOFT PIFEX", 0x187, 0, 0x171) + name("WINDOWS 386 3.0", 0x205, 0x19D, 0x68)
+    b += struct.pack("<8HII", 640, 0, 100, 50, 0xFFFF, 0, 0xFFFF, 0, 0x10821002, 0x1F).ljust(0x28, b"\0") + z(args, 64)
+    return b + name("WINDOWS VMM 4.0", 0xFFFF, 0x21B, 0x1AC) + b"\0" * 0x1AA + b"\1\0"
+
+
+def dosstart(s, on):
+    """Linia na początku DOSSTART.BAT na jedno wyjście z Windows. DOSBACK.BAT zaraz oddaje oryginał z kopii .SAV."""
+    if not T.remote_exists(s, "C:\\WINDOWS\\DOSSTART.BAT"):
+        return
+    _, d = s.call("GET", "C:\\WINDOWS\\DOSSTART.BAT", timeout=30)
+    line = b"@IF EXIST " + DIR.encode() + b"PIF.FLG " + DIR.encode() + b"DOSBACK.BAT\r\n"
+    if on and line not in d:
+        s.call("PUT", DIR + "DOSSTART.SAV", data=d, timeout=30)
+        s.call("PUT", "C:\\WINDOWS\\DOSSTART.BAT", data=line + d, timeout=30)
+    elif not on and line in d:
+        s.call("PUT", "C:\\WINDOWS\\DOSSTART.BAT", data=d.replace(line, b""), timeout=30)
+
+
 def in_dos(d, timeout):
     try:
         d.call(STATUS, timeout=timeout)
@@ -362,28 +496,53 @@ def in_dos(d, timeout):
         return False
 
 
-def enter(conf, d, timeout):
-    """Świeży DOS z aktualnym agentem, z Windows albo z DOS-u."""
-    files = [(f, open(os.path.join(BUILD, f), "rb").read()) for f in ("DAGENT.COM", "DOSRUN.BAT")]
-    files += [("DAGENT.CFG", d.token + socket.inet_aton(d.to[0]) + struct.pack("<H", d.to[1])), ("GO.FLG", b"1\r\n")]
+def nic(d, save=None):
+    """Port i IRQ karty sieciowej z BIOS-u: po wyjściu z Windows karta bywa bez przydziału."""
+    path = os.path.join(ROOT, "work", "dos", "nic.txt")
+    if save:
+        open(path, "w").write("%x %d\n" % save)
+        return save
+    try:
+        a, b = open(path).read().split()
+        return int(a, 16), int(b)
+    except (OSError, ValueError):
+        return 0, 0
+
+
+def enter(conf, d, how, timeout=240):
+    """DOS z aktualnym agentem: z Windows przez tryb MS-DOS, z DOS-u albo na żądanie przez restart."""
+    files = [(f, open(os.path.join(BUILD, f), "rb").read()) for f in ("DAGENT.COM", "DMOUSE.COM", "DOSRUN.BAT",
+                                                                      "DOSBACK.BAT")]
+    files.append(("DAGENT.CFG", d.token + socket.inet_aton(d.to[0]) + struct.pack("<HHB", d.to[1], *nic(d))))
+    files.append(("DAGENT.PIF", pif(DIR + "DAGENT.COM", DIR + "DAGENT.CFG", DIR[:-1])))
     if in_dos(d, 1):
-        for f, b in files:
+        for f, b in files + [("GO.FLG", b"1\r\n")]:
             d.put(b, DIR + f)
         d.call(REBOOT)
         time.sleep(3)
+        print("Tecra się restartuje do DOS-u: w menu rozruchu wybrać Windows 98")
     else:
         s = T.wait_agent(conf, 60, quiet=True)
         try:
-            _, a = s.call("GET", "C:\\AUTOEXEC.BAT", timeout=30)
-            if LINE.encode() not in a:
-                raise DosError("najpierw: dos.py install")
             s.call("MKDIR", DIR[:-1])
-            for f, b in files:
+            if how == "reboot":
+                _, a = s.call("GET", "C:\\AUTOEXEC.BAT", timeout=30)
+                if LINE.encode() not in a:
+                    raise DosError("najpierw: dos.py install")
+            for f, b in files + [("GO.FLG" if how == "reboot" else "PIF.FLG", b"1\r\n")]:
                 s.call("PUT", DIR + f, data=b, timeout=60)
-            s.call("REBOOT")
+            if how == "reboot":
+                s.call("REBOOT")
+                print("Tecra się restartuje do DOS-u: w menu rozruchu wybrać Windows 98")
+            else:
+                dosstart(s, True)
+                # nie START.EXE: otwiera okno DOS, a wtedy Windows pyta o zamknięcie programu
+                desk.send_tools(s)
+                s.call("PUT", desk.DIR + "DESK.CMD", data=("start=%s|DAGENT.PIF\r\n" % DIR[:-1]).encode())
+                s.call("RUN", 20000, 0, desk.DIR[:-1], desk.DIR + "DESK.EXE", timeout=50)
+                print("Windows się zamyka, dalej tryb MS-DOS")
         finally:
             s.close()
-    print("Tecra się restartuje do DOS-u")
     t0 = time.monotonic()
     while time.monotonic() - t0 < timeout:
         if in_dos(d, 2):
@@ -396,7 +555,9 @@ def back(conf, limit):
     """Czekanie na Windows po quit albo reboot."""
     if conf and limit > 0:
         t0 = time.monotonic()
-        T.wait_agent(conf, limit, quiet=True).close()
+        s = T.wait_agent(conf, limit, quiet=True)
+        dosstart(s, False)                      # gdyby DOSSTART.BAT się nie wykonał
+        s.close()
         print("Windows po %d s" % (time.monotonic() - t0))
 
 
@@ -429,7 +590,7 @@ def step(d, a, conf, s):
             w.close()
         return False
     if k == "enter":
-        enter(conf, d, int(v or 240))
+        enter(conf, d, v)
     elif k in ("run", "cmd"):
         where, _, prog = v.partition("|")
         prog, _, args = prog.partition(" ") if k == "run" else ("C:\\COMMAND.COM", "", "/C " + prog)
@@ -462,6 +623,8 @@ def step(d, a, conf, s):
     elif k == "type":
         d.type(v)
         time.sleep(0.1)
+    elif k == "mouse":
+        d.mouse_driver(v == "on") if v in ("on", "off") else d.mouse(v)
     elif k == "put":
         l, _, r = v.partition("|")
         d.put(open(l, "rb").read(), r)
@@ -479,7 +642,8 @@ def step(d, a, conf, s):
     elif k in ("rm", "mkdir", "rmdir"):
         d.call({"rm": DELETE, "mkdir": MKDIR, "rmdir": RMDIR}[k], v.encode("cp852") + b"\0", 20)
     elif k == "limit":
-        d.call(LIMIT, struct.pack("<I", int(v)))
+        t, _, boot = v.partition(",")
+        d.call(LIMIT, struct.pack("<I", int(t) | (boot == "reboot") << 31))
     elif k in ("freeze", "thaw"):
         d.call(FREEZE if k == "freeze" else THAW)
     elif k == "kill":
@@ -494,6 +658,8 @@ def step(d, a, conf, s):
         back(conf, float(v or 0))
         return False
     elif k == "quit":
+        if not d.status()["running"]:
+            d.mouse_driver(False)               # Windows nie może go zobaczyć: przejąłby mysz w oknach DOS
         d.call(QUIT, timeout=5)
         back(conf, float(v or 0))
         return False

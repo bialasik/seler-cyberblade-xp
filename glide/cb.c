@@ -81,7 +81,7 @@ WORD g2_depth_code(FxU16 v)
 {
     DWORD r;
 
-    if (!g2_wbuf())
+    if (!g2.zrep)
         return v;
     r = 0x10000u - v;
     return (WORD)(r > 0xFFFFu ? 0xFFFFu : r);
@@ -104,20 +104,37 @@ static DWORD blend(int f, int src)
 }
 
 static int fill(const struct g2_surf *s, int x, int y, int w, int h, DWORD v);
+static int copy2d(DWORD rop, DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h);
+static DWORD zflips;
 
 /* Na Voodoo wartość w buforze głębi znaczy to samo w trybie Z i W, u nas kod W jest odwrócony. Gdy gra
- * zmienia tryb tuż po czyszczeniu, czyścimy jeszcze raz w nowym zapisie. */
+ * zmienia tryb tuż po czyszczeniu, czyścimy jeszcze raz w nowym zapisie, a później przepisujemy bufor. */
 static void zrep(void)
 {
     int r = g2_wbuf();
+    DWORD z = TGL_SURF2D(g2.z.off, g2.z.pitch);
 
     if (r == g2.zrep)
         return;
     g2.zrep = r;
-    if (g2.zclean && g2.has_aux)
+    g2_zchanged();
+    if (!g2.has_aux)
+        return;
+    if (g2.zclean) {
         fill(&g2.z, 0, 0, g2.w, g2.h, g2_depth_code(g2.zraw));
-    else if (g2.has_aux)
-        g2_once(5, "cb: zmiana trybu Z na W albo odwrotnie w trakcie klatki");
+        return;
+    }
+    /* Voodoo porównuje same kody, nieważne, w którym trybie powstały. NOT w miejscu zamienia zapis co do jedności,
+     * a drugi raz przywraca go dokładnie. */
+    copy2d(0x33, z, 0, 0, z, 0, 0, g2.w, g2.h);
+    zflips++;
+}
+
+void g2_cb_log(void)
+{
+    if (zflips)
+        tgl_log("cb: zmian trybu głębi z przepisaniem bufora: %lu", zflips);
+    zflips = 0;
 }
 
 /* Filtr dwuliniowy układu ucina ułamki w obu krokach: stała alfa 255 dochodzi do testu jako 253–255, a
@@ -153,6 +170,8 @@ static void eval(void)
     g2_cb_post();
     if (!g2.target_front)
         g2_cb_carry();
+    if (g2.held == 1)
+        g2_lfb_held();
     g2.dirty = 0;
     zrep();
     g2_comb_eval();
@@ -202,8 +221,10 @@ static void eval(void)
     cb.zadd = cb.zconst ? (float)g2_depth_code((WORD)s->zbias) : (float)s->zbias;
     if (cb.wbuf && s->zbias)
         g2_once(2, "cb: przesunięcie bufora W o %d liczone na wierzchołkach", s->zbias);
-    if (zw || cb.zpass)
+    if (zw || cb.zpass) {
         g2.zclean = 0;
+        g2_zchanged();
+    }
     r[S2C24] = g2.has_aux ? g2.z.off : t->off;
     r[S2C28] = (g2.has_aux ? g2.z.pitch : t->pitch) | 0x2000u | (cb.wbuf ? 1u << 28 : 0) | (DWORD)func << 29;
     r[S2C2C] = 0x70000000u;
@@ -724,7 +745,7 @@ static void zpoly(const GrVertex *v, int n)
 
 static void zpass(const GrVertex *a, const GrVertex *b, const GrVertex *c)
 {
-    GrVertex buf[2][8], part[8];
+    G2_BIG GrVertex buf[2][8], part[8];
     GrVertex *p = buf[0], *r = buf[1], *t;
     float area = (snap(b->x) - snap(a->x)) * (snap(c->y) - snap(a->y)) - (snap(c->x) - snap(a->x)) * (snap(b->y) - snap(a->y));
     float lo, lev;
@@ -850,7 +871,7 @@ static void color_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c)
         int sa = g2_fog_seg(FIELD(a, by)), sb = g2_fog_seg(FIELD(b, by)), sc = g2_fog_seg(FIELD(c, by)), s, e, i, n, m;
 
         if (sa != sb || sa != sc) {
-            GrVertex buf[2][8], part[8];
+            G2_BIG GrVertex buf[2][8], part[8];
             GrVertex *p = buf[0], *r = buf[1], *t;
 
             s = sa < sb ? sa : sb;
@@ -902,7 +923,7 @@ static int room_2d(void)
     return 1;
 }
 
-int g2_cb_copy(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h)
+static int copy2d(DWORD rop, DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h)
 {
     DWORD *p;
 
@@ -915,8 +936,29 @@ int g2_cb_copy(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int 
     *p++ = REG(0x213C); *p++ = (DWORD)sx << 16 | (DWORD)sy;
     *p++ = REG(0x2140); *p++ = (DWORD)w << 16 | (DWORD)h;
     *p++ = REG(0x2128); *p++ = 4u;
-    *p++ = REG(0x2124); *p++ = 0xCC000000u | tgl_hw_cmd2d_extra() | TGL_FMT2D(2) | 1u;
+    *p++ = REG(0x2124); *p++ = rop << 24 | tgl_hw_cmd2d_extra() | TGL_FMT2D(2) | 1u;
     tgl_list.p = p;
+    return 1;
+}
+
+int g2_cb_copy(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h)
+{
+    return copy2d(0xCC, dst, dx, dy, src, sx, sy, w, h);
+}
+
+/* Kod W jest w karcie odwrócony (0x10000 - kod), a silnik 2D ma tylko działania na bitach: po NOT wychodzi kod
+ * o 1 mniejszy. */
+int g2_cb_zread(const struct g2_surf *d, int flip)
+{
+    DWORD rop = g2.zrep ? 0x33 : 0xCC, to = TGL_SURF2D(d->off, d->pitch), from = TGL_SURF2D(g2.z.off, g2.z.pitch);
+    int y;
+
+    g2_cb_post();
+    if (!flip)
+        return copy2d(rop, to, 0, 0, from, 0, 0, g2.w, g2.h);
+    for (y = 0; y < g2.h; y++)
+        if (!copy2d(rop, to, 0, y, from, 0, g2.h - 1 - y, g2.w, 1))
+            return 0;
     return 1;
 }
 
@@ -1039,6 +1081,7 @@ void g2_cb_clear(int x0, int y0, int x1, int y1, int color, DWORD c565, int dept
         fill(&g2.z, x0, y0, x1 - x0, y1 - y0, g2_depth_code((WORD)zval));
         g2.zraw = (WORD)zval;
         g2.zclean = full;
+        g2_zchanged();
     }
     tgl_list_after_clear();
 }

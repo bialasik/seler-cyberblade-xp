@@ -1,10 +1,10 @@
 # Plan: native Glide (games for Voodoo 1, 2 and 3)
 
-23 Dec 2026 · stages V0–V6 done · [Polish version](../docs-pl/43-plan-glide.md)
+24 Dec 2026 · stages V0–V7 done · [Polish version](../docs-pl/43-plan-glide.md)
 
 **Goal.** Games that need a 3dfx card see our chip as a Voodoo 3 and draw with it directly. Games that also have OpenGL or Direct3D use those first.
 
-**Status.** `glide2x.dll`, `glide3x.dll` and `glide.dll` draw on the Tecra without any OpenGL layer. They pass the conformance tests and run seven games and five official 3dfx demos (section 7). Three of the games support only 3dfx cards. The libraries hide from games with another engine. They are installed with the driver and have their own settings page (section 3). DOS games are left (V7).
+**Status.** `glide2x.dll`, `glide3x.dll` and `glide.dll` draw on the Tecra without any OpenGL layer. They pass the conformance tests and run seven games and five official 3dfx demos (section 7). Three of the games support only 3dfx cards. The libraries hide from games with another engine. They are installed with the driver and have their own settings page (section 3). `glide2x.ovl` for DOS games (V7) works in MS-DOS mode with two games.
 
 **User decisions (23 Dec 2026):**
 
@@ -149,11 +149,11 @@ game ── opengl32 ── tridgl.dll (Mesa) ───────────�
 | **V4** First games (done) | W buffer, fog, chroma key, gamma, scaled resolutions | three games from menu to gameplay |
 | **V5** Engine choice (done) | rules from section 3, settings page, installer | Half-Life and Quake 2 stay on OpenGL, a Glide-only game works without settings |
 | **V6** Glide 3.x and `glide.dll` (done) | vertex arrays, contexts, Voodoo 3 extensions | 3.x tests and one game |
-| **V7** DOS | `glide2x.ovl` | one DOS game and a clean return to Windows |
+| **V7** DOS (24 Dec 2026) | `glide2x.ovl`: the same library with a DOS layer | one DOS game and a clean return to Windows |
 
 Since V5 the libraries are installed in the system, so the test scripts put a new build in `SYSTEM\SELER` (`glide/tests/deploy.sh`). A copy in the game's directory has no effect.
 
-## 7. Results (23 Dec 2026)
+## 7. Results (24 Dec 2026)
 
 `make -C glide` builds `glide2x.dll`, `glide3x.dll` and `glide.dll` in `build/`.
 
@@ -209,7 +209,74 @@ The three libraries share one core: state, textures, combiners and command lists
 - **The extensions** for games are those of the Voodoo 3 driver: chroma range, chroma key in a texture, mirrored wrap, 6666 palette and fog coordinate. We do not report `SURFACE` and `COMMAND_TRANSPORT`, which serve the 3dfx OpenGL driver (probable).
 - **The chroma key in a texture** removes texels within the given range before filtering. The chip cannot do this, so such a texture gets an 8888 copy with those texels cleared.
 - **The resolution list** contains only modes that fit in 16 MB together with the texture memory.
-- **The fixed pointer to the image** is taken once, and the game writes through it whenever it likes. It therefore points to a RAM buffer filled with a random pattern, and `grLfbEnd` copies the pixels that differ from the pattern to the card. A pixel equal to the pattern is lost, which happens once in 65,536.
+- **The fixed pointer to the image** is taken once, and the game writes through it whenever it likes. It therefore points to a RAM buffer filled with a pattern, and `grLfbEnd` copies the pixels that differ from the pattern to the card. A pixel equal to the pattern is lost, so the pattern consists of vivid purples, which are rare in game images.
+
+### DOS games: `glide2x.ovl` (V7)
+
+As of 24 Dec 2026 the library draws on the Tecra in MS-DOS mode. Both test games run from the title screen through a mission to a normal exit, and the test images are the same as in Windows.
+
+**How to use it.** Copy `GLIDE2X.OVL` into the game's directory in place of the game's own file, and start the game in MS-DOS mode. Games come with a library for a real Voodoo card, which does not know our chip. In a DOS window under Windows our library reports that there is no card, because Windows owns the chip then (checked on the Tecra). The settings and the log are the same as in Windows (`GLIDE.INI`, `GLIDE.LOG`), but the rules from section 3 do not apply: whoever replaced the file has already chosen.
+
+**Structure.** `glide/dos/` compiles the same files as `glide2x.dll` and replaces only what depends on Windows:
+
+| File | Instead of | What it does |
+| --- | --- | --- |
+| `hw.c` | `gl/hw.c` | finds the card on PCI, switches the engine on, runs command lists from ordinary memory |
+| `win.c` | `glide/win.c` | sets a VESA mode through the card's BIOS, divides the card's memory, and restores the previous mode with its contents after the game |
+| `w32.c`, `glue.c` | Win32 and the C library | the same function names on top of DPMI and INT 21h |
+| `start.c`, `entry.S` | `DllMain` | start on the first call; closes Glide when a game exits without `grSstWinClose` |
+
+`tools/pe2le.py` converts the MinGW DLL into an LE module for DOS/4GW.
+
+**The chip without Windows (certain, checked on the Tecra):**
+
+- **Registers.** Reading SR0B, SR0E = 0x80, SR11 = 0x92 and CR39 bit 0 switch MMIO on. From then on the VGA ports return 0xFF, and the same registers are at BAR1 + 0x3C4, 0x3CE and 0x3D4. MMIO has to be switched off before calling the card's BIOS.
+- **The engine** is switched on by CR36 = 0x80. Until then every register from 0x2100 up, including the status registers, reads FFFFFFFF. When idle, 0x2800 reads 84AA8AFF, and A4AA8AFF after 3D work.
+- **Command lists** are read by the chip straight from ordinary memory, without the AGP aperture and GART (0x2368 = 0xA0001). The chip bypasses the CPU cache: a list written with ordinary instructions did not run until `WBINVD` pushed it out. The library therefore flushes the cache once and then copies lists with `movntps`, which bypasses the cache.
+- **Drawing.** A 2D rectangle, a triangle with Z and a texture, and a buffer flip through 0x216C work as in Windows.
+- **Scan line length.** In VESA modes the card's BIOS accepts a line of 2048 bytes (function 4F06), the same as on a Voodoo. The library uses it, because DOS games do not always ask for the length when they lock the image.
+- **Write combining.** The settings made by Windows stay in force after it exits: MTRR3 covers all of the card's memory (FC000000, 16 MB). The state after booting straight into DOS has not been checked.
+- **Going back.** Once the list has finished: 0x2368 = 0, 0x216C = 0x04000000, MMIO off, and text mode set by the BIOS. The library also switches off the gamma table (SR99 bit 0), which the card's BIOS does not touch: a game that then draws a 16 bpp menu through VESA would get the wrong colours.
+- **Returning to Windows** works, also after a long session of tests and games. It failed once, the first time: the screen stayed black although the Windows network answered. The same session repeated in full, and every return after it, worked. The most likely culprit is a keyboard upset by keys injected over the network, not the library ([05](05-testing-on-the-tecra.md)).
+
+**What DOS/4GW requires (certain):** upper-case names such as `_GRSSTWINOPEN@28`, a single flat object, clearing `.bss` ourselves, and masking the FPU exceptions that Watcom leaves enabled. The library also needs ring 0 without paging (no EMM386) and a CPU with SSE.
+
+**Results on the Tecra** (MS-DOS mode, 640×480, `glide/dos/run.sh`):
+
+| Test | Result |
+| --- | --- |
+| tests t01–t22, t24–t27, t30–t39 | match the references, apart from the deliberate difference in `t22_d`; of 83 images, 81 equal those of the Windows library bit for bit, and two from t18 differ in 1 and 4 pixels (the lock pattern, see below) |
+| new tests t41–t43 (see below) | no pixel differs |
+| random texture replacements (t40), two minutes | 185 thousand replacements, the chip never hung |
+| Extreme Assault demo | title, menus, briefing, a mission, exit through the menu; 30 fps, the game's own limit |
+| Archimedean Dynasty demo with the 3dfx patch | menu, briefing, combat, exit with code 0; 120–137 fps; may stop by itself (below) |
+| a game closed in the middle of a mission (`dos.py kill`) | text mode comes back and the next program works |
+
+**Archimedean Dynasty sometimes stops on a dark screen** between the menu and a mission (seen twice on the Tecra). It then waits forever for an acknowledgement from the keyboard, which can get lost on this laptop. The library cannot prevent this, because the game is not using it at that moment. Pressing Num Lock helps ([05](05-testing-on-the-tecra.md)).
+
+**What the DOS games taught us.** They rely on habits that work on a Voodoo although the Glide manual does not promise them. The fixes are in the shared files, so they apply to Windows too.
+
+- **Reading depth in the middle of a frame.** Extreme Assault does this a dozen or so times per frame to find out whether a light is hidden, and reads only a few pixels each time. We keep the W buffer inverted, so each lock copied all of it with the CPU: 54 ms, which left 1 fps in the cockpit. Now the chip rewrites it with a single inverting copy into a separate buffer, which is reused until the depth changes (t41). The result is 1 lower than the exact code.
+- **A lock held for many frames.** The same game takes a pointer to the back buffer once, draws its menus, frames and instruments through it, and never gives it back. Its 2D screens were black because of that. Now whatever the game wrote goes to the card at every buffer swap and before the first triangle of a frame. The address stays valid, even when the game writes after unlocking (t42). A read lock no longer ends a write lock.
+- **An address in the card's memory** is handed to a DOS game only after three locks released before a buffer swap. Until then it writes to an intermediate buffer, because only that keeps the order with triangles when a lock lasts longer.
+- **Switching the depth mode between Z and W in the middle of a frame.** A Voodoo compares bare codes, so we then rewrite the buffer in place (t43, about 2 ms). Archimedean Dynasty does it once at the start, and none of the Windows games in our logs does it.
+
+The pattern in the intermediate buffer now consists only of vivid purples. A game pixel equal to the pattern is lost, and with random colors that happened a few times in every full-screen image.
+
+**Profile.** `make -C glide/dos prof` builds a library that counts the calls and the time of every Glide function, and `glide/dos/prof.py` reads the counters from the Mac while the game runs.
+
+**The emulator** (`tools/tecra/dos/emu.py`, `make -C glide/dos fake`) has a dummy in place of the chip: it accepts the lists but does not draw them. It is used to check loading, menus and exit before a program goes to the Tecra. Also checked there:
+
+| Test | Result |
+| --- | --- |
+| a game ends with the Glide window open | text mode and its contents come back |
+| no chip | the library reports that there is no card, and the game ends by itself |
+| the chip hangs while drawing | the engine is reset after 1 s and drawing continues |
+| the chip hangs and the reset does not help | after three attempts the library stops waiting; there is no picture, but the program ends normally |
+
+**Not checked:** booting the computer straight into DOS (without Windows first), and resetting the engine after a real hang in DOS. The CPU finishes each frame here by waiting for the chip, so it does not work on the next one in the meantime.
+
+The test program runs under the free [DOS/32A](https://github.com/amindlost/dos32a) extender, because the ordinary `DOS4GW.EXE` refuses programs that were not built with the Watcom compiler. The extender is not in the repository.
 
 ### Conformance tests
 
@@ -229,6 +296,9 @@ The three libraries share one core: state, textures, combiners and command lists
 | texture replaced right before use (t38) | 415 replacements of up to 128 KB, no error |
 | extreme vertex coordinates: NaN, infinity, 0, 10³⁰ (t39) | 792 tries, the chip never stopped |
 | random replacement of textures, palettes and pixels (t40), five runs of 100 s | 2.07 million replacements, the chip never stopped |
+| reading the depth buffer through a lock after every change of depth (t41) | same as `grLfbReadRegion`, at most 1 off |
+| a write lock held across buffer swaps, with triangles in between, and writing after the unlock (t42) | exactly what the game wrote |
+| switching the depth mode between Z and W on a filled buffer (t43) | comparisons and codes as on a Voodoo |
 | scenes t01–t22, t24–t27 and t30–t36 through `glide3x.dll`, in window and in clip coordinates | 59 images each, all match except the deliberate difference in `t22_d` |
 | the same scenes through `glide.dll` | 59 images, same result |
 | our own 3.x tests (t50–t58): arrays and culling, every extension, clip coordinates, queries, saved state | all match |
@@ -341,6 +411,6 @@ The game's own thread can be stuck as well: its GDI or USER call waits together 
 
 ### What is left
 
-- V7: DOS games with a separate `glide2x.ovl`.
+- V7: a run after booting the computer straight into DOS.
 - `grTexDetailControl` (detail texture) for Carmageddon 2 and Kitty Hawk.
 - F-16 Multirole Fighter Demo as the next Glide-only game.

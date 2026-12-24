@@ -48,7 +48,7 @@ void g2_log_close(void)
 
 static void vlog(const char *fmt, va_list ap)
 {
-    char b[1040];                       /* wvsprintf pisze najwyżej 1024 znaki */
+    G2_BIG char b[1040];                       /* wvsprintf pisze najwyżej 1024 znaki */
     DWORD n;
 
     if (logf == INVALID_HANDLE_VALUE)

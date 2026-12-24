@@ -1,8 +1,8 @@
 # Plan: natywne Glide (gry dla Voodoo 1, 2 i 3)
 
-23.12.2026 · etapy V0–V6 zrobione: `glide2x.dll`, `glide3x.dll` i `glide.dll` rysują na Tecrze, testy zgodności
+24.12.2026 · etapy V0–V7 zrobione: `glide2x.dll`, `glide3x.dll` i `glide.dll` rysują na Tecrze, testy zgodności
 przechodzą, działa siedem gier i pięć dem 3dfx (sekcja 9), a biblioteki instalują się ze sterownikiem i mają
-stronę ustawień (sekcja 3). Zostają gry DOS-owe (V7)
+stronę ustawień (sekcja 3). `glide2x.ovl` dla gier DOS-owych działa w trybie MS-DOS z dwiema grami
 
 **Cel.** Gry wymagające karty 3dfx widzą nasz układ jako Voodoo 3 i rysują nim bezpośrednio.
 Gry, które mają OpenGL albo Direct3D, wybierają je jako pierwsze.
@@ -328,7 +328,7 @@ gra ── opengl32 ── tridgl.dll ──────────────
 | **V4** Pierwsze gry (zrobione 23.12.2026) | bufor W, mgła, klucz koloru, gamma, rozdzielczości skalowane; drugi przebieg, jeśli gra go potrzebuje | testy t07, t16, t17, t22; trzy gry od menu do rozgrywki |
 | **V5** Wybór silnika (zrobione 23.12.2026) | reguły z sekcji 3, zakładka, instalator | dema Half-Life i Quake 2 zostają przy naszym OpenGL, gra tylko z Glide działa bez ustawień |
 | **V6** Glide 3.x i `glide.dll` (zrobione 23.12.2026) | tablice wierzchołków, konteksty, rozszerzenia Voodoo 3 | testy 3.x i jedna gra |
-| **V7** DOS | `glide2x.ovl` z RetroGPU z naszym zapleczem, najpierw próba wykonalności | jedna gra DOS i czysty powrót do Windows |
+| **V7** DOS (24.12.2026) | `glide2x.ovl`: ta sama biblioteka z warstwą dla DOS-u | jedna gra DOS i czysty powrót do Windows |
 
 - **Od V5 biblioteka jest w systemie,** więc skrypty testów wgrywają nową wersję do `SYSTEM\SELER`
   (`glide/tests/deploy.sh`), a kopia w katalogu gry nic nie zmienia.
@@ -336,9 +336,8 @@ gra ── opengl32 ── tridgl.dll ──────────────
   która ma emulowane Voodoo 3 2000. 86Box służy tylko do porównań obrazu, a wszystko inne sprawdzamy na
   Tecrze. Testy RetroGPU są programami DOS-owymi, więc trzeba je przenieść do
   Win32.
-- **V7 ma dwie drogi:** programowanie układu wprost z DOS-u albo przekazywanie do Windows jak w dgVoodoo.
-  Dla pierwszej gotowy jest moduł RetroGPU, zostaje zaplecze i sprawdzenie powrotu do Windows. Velocity9x
-  odłożył DOS właśnie z powodu tego powrotu.
+- **V7 programuje układ wprost z DOS-u.** Druga droga, przekazywanie wywołań do Windows jak w dgVoodoo, okazała się
+  niepotrzebna: układ rysuje bez sterownika Windows, a Windows wraca po grze bez restartu (sekcja 9).
 
 **Kandydaci na gry testowe** (według [VOGONS](https://www.vogons.org/viewtopic.php?p=1124305), do
 sprawdzenia): Need for Speed II SE, F-16 Multirole Fighter i MiG-29 Fulcrum jako gry tylko z Glide. Do
@@ -354,7 +353,7 @@ sprawdzenia reguł pierwszeństwa Diablo II i gra na silniku Unreal.
 | Zmiana w `gl/hw.c` dla ICD psuje Glide albo odwrotnie | regresja w drugiej bibliotece | po zmianie `gl/hw.c` uruchomić też `glide/tests/run.sh` |
 | Reguły wyboru mylą się dla jakiejś gry | zły silnik domyślny | przełącznik dla gry w zakładce |
 
-## 9. Wyniki (23.12.2026)
+## 9. Wyniki (24.12.2026)
 
 Biblioteki powstają w `glide/` (`make -C glide` daje `glide2x.dll`, `glide3x.dll` i `glide.dll` w `build/`).
 
@@ -426,8 +425,107 @@ Trzy biblioteki mają wspólny rdzeń: stan, tekstury, kombinery i listy komend.
   tekstura dostaje kopię 8888 z wyzerowanymi tekselami.
 - **Lista rozdzielczości** zawiera tylko tryby, które mieszczą się w 16 MB razem z pamięcią tekstur.
 - **Stały wskaźnik do obrazu** gra bierze raz i pisze pod niego, kiedy chce. Wskazuje więc bufor w RAM wypełniony
-  losowym wzorem, a `grLfbEnd` przenosi na kartę piksele, które się od wzoru różnią. Piksel równy wzorowi ginie, ale
-  zdarza się to raz na 65 536.
+  wzorkiem, a `grLfbEnd` przenosi na kartę piksele, które się od niego różnią. Piksel równy wzorkowi ginie, dlatego
+  wzorek to jaskrawe fiolety, rzadkie w obrazach gier.
+
+### Gry DOS-owe: `glide2x.ovl` (V7)
+
+Stan z 24.12.2026: biblioteka rysuje na Tecrze w trybie MS-DOS. Obie gry testowe przechodzą od ekranu tytułowego
+przez misję do wyjścia, a obrazy testów są takie same jak w Windows.
+
+**Jak używać.** Skopiować `GLIDE2X.OVL` do katalogu gry w miejsce jej własnego pliku i uruchomić grę w trybie MS-DOS.
+Gry przywożą bibliotekę dla prawdziwej karty Voodoo, która naszego układu nie zna. W oknie DOS pod Windows nasza
+zgłasza brak karty, bo układem rządzi wtedy Windows (sprawdzone na Tecrze). Ustawienia i log są te same co w Windows
+(`GLIDE.INI`, `GLIDE.LOG`), ale reguły z sekcji 3 nie działają: kto podmienił plik, ten już wybrał.
+
+**Budowa.** `glide/dos/` kompiluje te same pliki co `glide2x.dll`, a wymienia tylko to, co zależy od Windows:
+
+| Plik | Zamiast | Co robi |
+| --- | --- | --- |
+| `hw.c` | `gl/hw.c` | szuka karty na PCI, włącza silnik, uruchamia listy komend ze zwykłej pamięci |
+| `win.c` | `glide/win.c` | ustawia tryb VESA przez BIOS karty, dzieli jej pamięć, po grze oddaje poprzedni tryb z treścią |
+| `w32.c`, `glue.c` | Win32 i biblioteka C | te same nazwy funkcji na DPMI i INT 21h |
+| `start.c`, `entry.S` | `DllMain` | start przy pierwszym wywołaniu; zamyka Glide, gdy gra wyjdzie bez `grSstWinClose` |
+
+DLL z MinGW zamienia na moduł LE dla DOS/4GW `tools/pe2le.py`.
+
+**Układ bez Windows (pewne, sprawdzone na Tecrze):**
+
+- **Rejestry.** MMIO włącza odczyt SR0B, SR0E = 0x80, SR11 = 0x92 i CR39 bit 0. Porty VGA zwracają odtąd 0xFF, a te
+  same rejestry są pod BAR1 + 0x3C4, 0x3CE i 0x3D4. Przed wywołaniem BIOS-u karty MMIO trzeba wyłączyć.
+- **Silnik** włącza CR36 = 0x80. Przedtem wszystkie rejestry od 0x2100 w górę, także rejestry stanu, zwracają
+  FFFFFFFF. Bezczynny silnik pokazuje w 0x2800 wartość 84AA8AFF, a po pracy 3D A4AA8AFF.
+- **Listy komend** układ czyta wprost ze zwykłej pamięci, bez apertury AGP i GART-u (0x2368 = 0xA0001). Omija przy tym
+  pamięć podręczną procesora: lista zapisana zwykłymi rozkazami nie wykonywała się, dopóki nie wypchnął jej `WBINVD`.
+  Biblioteka czyści więc pamięć podręczną raz, a potem kopiuje listy zapisami `movntps`, które ją omijają.
+- **Rysowanie.** Prostokąt 2D, trójkąt z Z i teksturą oraz przełączenie bufora przez 0x216C działają jak w Windows.
+- **Wiersz obrazu.** BIOS karty przyjmuje w trybach VESA długość wiersza 2048 bajtów (funkcja 4F06), czyli taką jak w
+  Voodoo. Biblioteka jej używa, bo gry DOS-owe nie zawsze pytają o nią przy blokadzie obrazu.
+- **Zapis łączony (write combining).** Po wyjściu z Windows zostają jego ustawienia: MTRR3 obejmuje całą pamięć karty
+  (FC000000, 16 MB). Jak jest po starcie komputera prosto do DOS-u, nie sprawdzone.
+- **Powrót.** Po skończonej liście 0x2368 = 0, 0x216C = 0x04000000, MMIO wyłączone i tryb tekstowy z BIOS-u. Biblioteka
+  gasi też tablicę gammy (SR99 bit 0), której BIOS karty nie rusza: gra rysująca potem menu w 16 bpp przez VESA miałaby
+  złe barwy.
+- **Powrót do Windows** działa, także po długiej sesji testów i gier. Nie udał się raz, za pierwszym razem: ekran został
+  czarny, choć sieć Windows odpowiadała. Powtórzona ta sama sesja i wszystkie następne powroty się udały. Winna była
+  najpewniej klawiatura rozstrojona klawiszami z sieci, a nie biblioteka ([05](05-testy-na-tecrze.md)).
+
+**Czego wymaga DOS/4GW (pewne):** nazw `_GRSSTWINOPEN@28` wielkimi literami, jednego płaskiego obiektu, zerowania `.bss`
+we własnym zakresie i wyłączenia wyjątków koprocesora, które Watcom zostawia włączone. Biblioteka potrzebuje też
+pierścienia 0 bez stronicowania (bez EMM386) i procesora z SSE.
+
+**Wyniki na Tecrze** (tryb MS-DOS, 640×480, `glide/dos/run.sh`):
+
+| Próba | Wynik |
+| --- | --- |
+| testy t01–t22, t24–t27, t30–t39 | zgodne ze wzorcami poza celową różnicą `t22_d`; z 83 obrazów 81 co do bitu jak z biblioteki dla Windows, dwa z t18 różnią się o 1 i 4 piksele (wzorek blokady, niżej) |
+| nowe testy t41–t43 (niżej) | zero różnych pikseli |
+| losowe podmiany tekstur (t40), dwie minuty | 185 tys. podmian, układ ani razu nie stanął |
+| Extreme Assault, demo | tytuł, menu, odprawa, misja, wyjście przez menu; 30 fps, tyle narzuca sama gra |
+| Archimedean Dynasty, demo z łatką 3dfx | menu, odprawa, walka, wyjście z kodem 0; 120–137 fps; może stanąć sama (niżej) |
+| zamknięcie gry w trakcie misji (`dos.py kill`) | wraca tryb tekstowy, następny program działa |
+
+**Archimedean Dynasty staje czasem na ciemnym ekranie** między menu a misją (na Tecrze zdarzyło się to dwa razy).
+Czeka wtedy bez końca na potwierdzenie z klawiatury, które na tym laptopie potrafi zginąć. Biblioteka nie ma na to
+wpływu, bo gra w tej chwili z niej nie korzysta. Pomaga naciśnięcie Num Lock ([05](05-testy-na-tecrze.md)).
+
+**Czego nauczyły gry DOS-owe.** Trzymają się nawyków, które na Voodoo działają, choć podręcznik Glide ich nie obiecuje.
+Poprawki są we wspólnych plikach, więc dotyczą też Windows.
+
+- **Odczyt głębi w trakcie klatki.** Extreme Assault pyta tak kilkanaście razy na klatkę, czy światło jest zasłonięte,
+  i za każdym razem czyta parę pikseli. Bufor W trzymamy odwrócony, więc blokada kopiowała go całego procesorem: 54 ms,
+  razem 1 fps w kokpicie. Teraz przepisuje go układ jedną kopią z negacją do osobnego bufora, który służy, dopóki
+  głębia się nie zmieni (t41). Wynik jest o 1 mniejszy od dokładnego kodu.
+- **Blokada trzymana przez wiele klatek.** Ta sama gra bierze wskaźnik do tylnego bufora raz i pisze przez niego menu,
+  ramki i przyrządy, nigdy go nie oddając. Ekrany 2D były przez to czarne. Teraz to, co gra wpisała, idzie na kartę
+  przy każdej zamianie buforów i przed pierwszym trójkątem klatki, a adres zostaje ważny, także gdy gra pisze już po
+  odblokowaniu (t42). Blokada do odczytu nie kończy blokady do zapisu.
+- **Adres w pamięci karty** gra DOS-owa dostaje dopiero po trzech blokadach oddanych przed zamianą buforów. Wcześniej
+  pisze do bufora pośredniego, bo tylko on zachowuje kolejność z trójkątami, gdy blokada trwa dłużej.
+- **Zmiana trybu głębi z Z na W w trakcie klatki.** Voodoo porównuje same kody, więc przepisujemy wtedy bufor w miejscu
+  (t43, ok. 2 ms). Archimedean Dynasty robi to raz na starcie, a z gier dla Windows żadna.
+
+Wzorek w buforze pośrednim to teraz same jaskrawe fiolety. Piksel gry równy wzorkowi ginie, a losowe kolory trafiały się
+w każdym pełnoekranowym obrazie po kilka razy.
+
+**Profil.** `make -C glide/dos prof` buduje bibliotekę, która liczy wywołania i czas każdej funkcji Glide, a
+`glide/dos/prof.py` czyta te liczniki z Maca w trakcie gry.
+
+**Emulator** (`tools/tecra/dos/emu.py`, `make -C glide/dos fake`) ma w miejscu układu atrapę, która przyjmuje listy, ale
+ich nie rysuje. Służy do sprawdzania ładowania, menu i wyjścia, zanim program trafi na Tecrę. Sprawdzone tam także:
+
+| Próba | Wynik |
+| --- | --- |
+| gra kończy się z otwartym oknem Glide | tryb tekstowy i jego treść wracają |
+| brak układu | biblioteka zgłasza brak karty, gra kończy się sama |
+| układ staje w trakcie rysowania | po 1 s reset silnika i rysowanie idzie dalej |
+| układ staje, a reset nie pomaga | po trzech próbach biblioteka przestaje czekać; obrazu nie ma, ale program kończy się normalnie |
+
+**Niesprawdzone:** start komputera prosto do DOS-u (bez Windows przedtem) i reset silnika po prawdziwym zawieszeniu w
+DOS-ie. Klatkę kończy tu procesor, który czeka na układ, więc nie liczy w tym czasie następnej.
+
+Program testowy uruchamia wolny extender [DOS/32A](https://github.com/amindlost/dos32a), bo zwykły `DOS4GW.EXE` odmawia
+programom spoza kompilatora Watcom. Nie ma go w repozytorium.
 
 ### Testy zgodności
 
@@ -448,6 +546,9 @@ obrazy. Wyniki trafiają do `work/results/glide/NAZWA/`. Test t23 to pomiar czas
 | podmiana tekstury tuż przed użyciem (t38) | 415 podmian do 128 KB, bez błędu |
 | skrajne współrzędne wierzchołków: NaN, nieskończoność, 0, 10³⁰ (t39) | 792 próby, układ ani razu nie stanął |
 | losowe podmiany tekstur, palet i pikseli (t40), pięć przebiegów po 100 s | 2,07 mln podmian, układ ani razu nie stanął |
+| odczyt bufora głębi przez blokadę po każdej zmianie głębi (t41) | jak `grLfbReadRegion`, najwyżej o 1 |
+| blokada do zapisu trzymana przez zamiany buforów, z trójkątami pomiędzy, i zapis po odblokowaniu (t42) | co do piksela to, co wpisała gra |
+| zmiana trybu głębi Z i W na zapełnionym buforze (t43) | porównania i kody jak na Voodoo |
 | sceny t01–t22, t24–t27, t30–t36 przez `glide3x.dll`, osobno we współrzędnych okna i przycinania | po 59 obrazów, zgodne poza celową różnicą `t22_d` |
 | te same sceny przez `glide.dll` | 59 obrazów, tak samo |
 | własne testy 3.x (t50–t58): tablice i odrzucanie ścian, każde rozszerzenie, współrzędne przycinania, zapytania, zapis stanu | wszystkie zgodne |
@@ -625,6 +726,6 @@ działa dalej.
 
 ### Co zostaje
 
-- V7: gry DOS-owe z osobnym `glide2x.ovl`.
+- V7: próba po starcie komputera prosto do DOS-u.
 - `grTexDetailControl` (tekstura szczegółów) dla Carmageddon 2 i Kitty Hawk.
 - F-16 Multirole Fighter Demo jako kolejna gra tylko z Glide.

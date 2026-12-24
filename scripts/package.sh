@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # package.sh VERSION: builds the installation package dist/seler-driver-VERSION.zip from the
-# build outputs (make -C gl, hal, cfg, glide, setup first). Used by .github/workflows/release.yml.
+# build outputs (make -C gl, hal, cfg, glide, glide/dos, setup first). Used by .github/workflows/release.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ver=${1:?version}
@@ -13,7 +13,7 @@ mkdir -p dist
 stage=$(mktemp -d "$PWD/dist/.stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 out=$stage/$name
-mkdir -p "$out/MANUAL"
+mkdir -p "$out/MANUAL" "$out/DOS"
 cp vendor/t820vid8.exe "$out/T820VID8.EXE"
 (
     cd "$out"
@@ -26,6 +26,7 @@ cp cfg/build/tridcfg.dll "$out/TRIDCFG.DLL"
 cp glide/build/glide2x.dll "$out/GLIDE2X.DLL"
 cp glide/build/glide3x.dll "$out/GLIDE3X.DLL"
 cp glide/build/glide.dll "$out/GLIDE.DLL"
+cp glide/dos/build/GLIDE2X.OVL "$out/DOS/GLIDE2X.OVL"
 cp gl/tridgl.reg "$out/MANUAL/TRIDGL.REG"
 cp gl/untridgl.reg "$out/MANUAL/UNTRIDGL.REG"
 cp cfg/tridcfg.reg "$out/MANUAL/TRIDCFG.REG"
@@ -38,7 +39,7 @@ crlf() { awk '{ sub(/\r$/, ""); printf "%s\r\n", $0 }'; }
 crlf < LICENSE > "$out/LICENSE.TXT"
 crlf < glide/LICENSE.RetroGPU > "$out/RETROGPU.TXT"
 sed "s/@VERSION@/$ver/" setup/README.TXT | crlf > "$out/README.TXT"
-(cd "$out" && shasum -a 256 *.EXE *.DLL | crlf > SHA256.TXT)
+(cd "$out" && shasum -a 256 *.EXE *.DLL DOS/*.OVL | crlf > SHA256.TXT)
 (
     cd "$stage"
     zip -q -r -X "$name.zip" "$name"

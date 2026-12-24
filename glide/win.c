@@ -486,6 +486,8 @@ void g2_win_close(void)
     surf_free(&g2.z);
     surf_free(&g2.stage);
     surf_free(&g2.xc);
+    surf_free(&g2.zcopy);
+    g2.zread = 0;
     for (i = 0; i < G2_TMUS; i++)
         surf_free(&g2.tm[i]);
     if (w.primary)

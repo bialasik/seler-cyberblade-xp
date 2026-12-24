@@ -16,6 +16,8 @@ optimized DirectDraw/Direct3D HAL that extends the original Trident driver. Read
   3dfx card and keep using those. Parts of the API layer come from
   [RetroGPU](https://github.com/ranulphus/RetroGPU) (MIT). Design and results:
   [docs/43](docs/43-glide-plan.md).
+- **`glide/dos/` – `GLIDE2X.OVL`**: the same library for DOS games. It runs in MS-DOS mode,
+  without Windows, and drives the chip by itself.
 - **`cfg/` – `TRIDCFG.DLL`**: "3D Driver" and "Glide" pages in Display Properties (Advanced)
   with the ICD, HAL and Glide settings (`docs/29`).
 - **`tools/`**: test bench (agent on the Tecra, `tecractl.py`), benchmark programs, game
@@ -64,10 +66,13 @@ These programs were tested on the Tecra with default settings at 640×480 (Surf 
 | 3dfx demos Donut, Valley of Ra, Wizard's Tower | `GLIDE2X.DLL` | 52, 36, 33 |
 | 3dfx demo Surf, 1024×768 | `GLIDE3X.DLL` | 46 |
 | 3dfx demo Kitty Hawk | `GLIDE3X.DLL` | 22 |
+| Archimedean Dynasty Demo, 3dfx version (DOS) | `GLIDE2X.OVL` | 120–137 |
+| Extreme Assault Demo, 3dfx version (DOS) | `GLIDE2X.OVL` | 30, the game's own limit |
 
 [How to switch Diablo II and Slave Zero to Glide](docs/43-glide-plan.md#diablo-ii-and-slave-zero-glide-3x-games).
-DOS games for 3dfx cards do not work yet. Test images, limits and design:
-[docs/43](docs/43-glide-plan.md).
+DOS games need MS-DOS mode and a copy of `GLIDE2X.OVL` in the game's folder; only games that keep
+Glide in a separate file work. If Archimedean Dynasty stops on a dark screen between the menu and
+a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-glide-plan.md).
 
 ## Recent changes
 
@@ -134,6 +139,7 @@ Python 3, GNU make. The scripts need bash (Linux, macOS, WSL on Windows).
   [16 bpp performance and Quake 3 profiling](docs/09-opengl-performance-16bpp.md).
 - Glide: `cd glide && make` → `glide2x.dll`, `glide3x.dll` and `glide.dll` in `glide/build/`,
   checked by `tools/pe9x.py`.
+- Glide for DOS games: `cd glide/dos && make` → `glide/dos/build/GLIDE2X.OVL`.
 - Settings pages: `cd cfg && make` → `cfg/build/tridcfg.dll`.
 
 ## Release packages

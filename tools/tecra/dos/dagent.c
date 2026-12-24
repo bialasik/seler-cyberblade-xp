@@ -5,7 +5,8 @@
  * komputer. Całą resztę robi Mac.
  *
  *   DAGENT.COM C:\TRIDTEST\DOS\DAGENT.CFG
- *   DAGENT.CFG: token (8 bajtów), adres IP Tecry (4 bajty), port UDP (2 bajty, młodszy pierwszy)
+ *   DAGENT.CFG: token (8 bajtów), adres IP Tecry (4 bajty), port UDP (2 bajty, młodszy pierwszy), port I/O karty
+ *   sieciowej (2 bajty) i jej IRQ (1 bajt) na wypadek, gdy Windows zostawi kartę bez przydziału
  *
  * Sieć: Intel 8255x (w Tecrze PRO/100 VE, 8086:2449) programowany wprost przez porty, bez sterownika
  * pakietowego. ARP, ping i UDP. Ramki odbiera przerwanie karty, a zapasowo każdy tik zegara, więc gra nie musi
@@ -17,9 +18,10 @@
  * a nie wykonuje się drugi raz. Wyniki: 0 dobrze, 1 w toku, 2 zajęty, 3 zła operacja, 4 nie w tym trybie
  * procesora, 0x80 + błąd DOS-u.
  *
- * Bezpiecznik: brak wiadomości od Maca przez zadany czas kończy się restartem. Program, który wyłączy
- * przerwania i stanie, zatrzymuje też agenta i zostaje przycisk zasilania. Licznika TCO z ICH2-M nie używać:
- * po resecie z niego Tecra nie startuje (docs-pl/05).
+ * Bezpiecznik: gdy Mac milczy przez zadany czas, agent zamyka program i wraca do Windows. Restart tylko na wyraźną
+ * prośbę (LIM_BOOT), bo menu rozruchu samo wybiera Windows XP. Program, który wyłączy przerwania i stanie, zatrzymuje
+ * też agenta i zostaje przycisk zasilania. Licznika TCO z ICH2-M nie używać: po resecie z niego Tecra nie startuje
+ * (docs-pl/05).
  * Agent startuje z AUTOEXEC.BAT tylko raz na znacznik, więc po resecie wstaje Windows.
  */
 typedef unsigned char BYTE;
@@ -36,7 +38,7 @@ extern void isr_nic(void), isr_timer(void), isr_rtc(void), isr_idle(void);
 extern void isr_crit(void), isr_abort(void), isr_ret(void);
 extern DWORD old_nic, old_timer, old_rtc, old_idle, isr_ss, isr_esp;
 
-#define VERSION 8
+#define VERSION 15
 #define CF 1
 
 /* ------------------------------------------------------------ podstawy */
@@ -170,6 +172,7 @@ struct tcb { volatile WORD status; WORD cmd; DWORD link, tbd; WORD count; BYTE t
 static struct rfd rx[NRX] __attribute__((aligned(16)));
 static struct tcb tx __attribute__((aligned(16)));
 static struct { WORD io; BYTE irq, mac[6], ip[4], up; WORD port, stray; DWORD bdf, frames, sent, resets; int next; } nic;
+static BYTE cfg[17];
 
 #define SCB_STATUS 0
 #define SCB_CMD 2
@@ -324,9 +327,15 @@ static int nic_init(void)
         for (i = 1; i < 16; i++)
             pci_write(nic.bdf, (int)i * 4, keep[i]);
     }
-    pci_write(nic.bdf, 4, (pci_read(nic.bdf, 4) & 0xFFFF) | 7);
+    if (!(pci_read(nic.bdf, 0x14) & 0xFFC0)) {              /* po wyjściu z Windows: przydział z BIOS-u */
+        pci_write(nic.bdf, 0x14, cfg[14] | cfg[15] << 8);
+        pci_write(nic.bdf, 0x3C, (pci_read(nic.bdf, 0x3C) & ~0xFFu) | cfg[16]);
+    }
+    pci_write(nic.bdf, 4, (pci_read(nic.bdf, 4) & 0xFFFF) | 5);
     nic.io = (WORD)(pci_read(nic.bdf, 0x14) & 0xFFC0);
     nic.irq = (BYTE)pci_read(nic.bdf, 0x3C);
+    if (nic.irq < 3 || nic.irq > 15)
+        nic.irq = cfg[16];
     if (!nic.io)
         return 0;
     outl(nic.io + SCB_PORT, 0);
@@ -389,7 +398,8 @@ static struct {
     BYTE running, kill, killed, freeze, boot;   /* running: 1 działa, 2 agent po nim sprząta */
     WORD code, runs;
     DWORD started, took;                    /* TSC / 2^20: zegar BIOS-u DOS nastawia od nowa */
-    DWORD quiet, limit;                     /* sekundy ciszy w sieci: teraz i dopuszczalne (0: bez granicy) */
+    DWORD quiet, limit;                     /* sekundy ciszy w sieci: teraz i dopuszczalne (0: bez granicy); po nich */
+                                            /* koniec programu i powrót do Windows, z LIM_BOOT w końcu restart */
     char name[64];
 } st;
 static QWORD last_seen;                     /* TSC ostatniego pytania */
@@ -440,7 +450,7 @@ static void send_answer(void)
 
 enum {
     OP_STATUS, OP_PEEK, OP_POKE, OP_IO, OP_KBC, OP_FREEZE, OP_THAW, OP_REBOOT, OP_KILL, OP_LIMIT,
-    OP_FG = 32, OP_EXEC = OP_FG, OP_READ, OP_WRITE, OP_DIR, OP_DELETE, OP_MKDIR, OP_RMDIR, OP_QUIT, OP_MODE, OP_CLOSE
+    OP_FG = 32, OP_EXEC = OP_FG, OP_READ, OP_WRITE, OP_DIR, OP_DELETE, OP_MKDIR, OP_RMDIR, OP_QUIT, OP_MODE, OP_CLOSE, OP_INT
 };
 
 static DWORD get32(const BYTE *p) { return p[0] | p[1] << 8 | p[2] << 16 | (DWORD)p[3] << 24; }
@@ -515,26 +525,86 @@ static DWORD ports(const BYTE *p, const BYTE *e, BYTE *out)
     return (DWORD)(o - out);
 }
 
-/* Bajt do bufora kontrolera klawiatury, jak z prawdziwej klawiatury (0xD2) albo myszy (0xD3). */
+static int kbc_wait(BYTE mask, BYTE want, int us)
+{
+    for (; (inb(0x64) & mask) != want; us -= 2) {
+        if (us <= 0)
+            return 0;
+        udelay(2);
+    }
+    return 1;
+}
+
+/* Klawiatura pod programem, który sam ustawia jej diody: 0xED, potwierdzenie 0xFA, stan diod, 0xFA.
+ *
+ * Prawdziwa klawiatura wtedy milczy, a nasz klawisz wchodzi w środek i kontroler Tecry porzuca rozkaz albo bierze go za
+ * stan diod. Dlatego klawisz idzie dopiero po 8 ms bez zapisu do klawiatury (najdłuższa przerwa w środku rozkazu to
+ * 2,5 ms). Zapis widać po bicie 3 stanu: gaśnie po zapisie do 60h, a nasz pusty rozkaz 0xFF do 64h znowu go ustawia.
+ *
+ * Taki rozkaz potrafi zginąć i bez nas, gdy program nie czeka na kontroler. Gry Blue Byte stoją potem na dobre, bo czekają
+ * na 0xFA bez końca (Archimedean Dynasty między menu a misją). Program bez odpowiedzi dostaje więc 0xFA od nas. */
+static struct { DWORD mark, lost; WORD given; BYTE seen, wait; } kb;
+
+#define MS(n) (((n) * 1000 * mhz >> 20) + 1)
+
+static void kb_mark(void)
+{
+    outb(0x64, 0xFF);
+    kbc_wait(2, 0, 1000);
+    kb.mark = NOW;
+}
+
+static int kb_put(BYTE cmd, BYTE v)
+{
+    outb(0x64, cmd);
+    if (!kbc_wait(2, 0, 10000))
+        return 2;
+    outb(0x60, v);
+    kbc_wait(3, 1, 3000);                   /* bajt gotowy do odbioru; wcześniejszy 0xFF by go skasował */
+    kb_mark();
+    return 0;
+}
+
+/* Wołane z przerwań, gdy działa program. 1: ktoś czeka na odpowiedź klawiatury. Samo tylko czyta, dopóki nie minie
+ * 50 ms bez niej; prawdziwa przychodzi po 2,5 ms. */
+static int kb_lost(void)
+{
+    BYTE s = inb(0x64), last;
+
+    if (s & 3 || peek8(0x497) & 0x40)
+        return kb.wait = 0;
+    last = inb(0x60);
+    if (last == 0xFA || (s & 8 && last != 0xFE))
+        return kb.wait = 0;
+    if (!kb.wait)
+        kb.wait = 1, kb.lost = NOW;
+    else if (NOW - kb.lost >= MS(50)) {
+        kb_put(0xD2, 0xFA);
+        kb.wait = 0;
+        kb.given++;
+    }
+    return 1;
+}
+
+/* Bajt do bufora kontrolera, jak z prawdziwej klawiatury (0xD2) albo myszy (0xD3); 2: spróbować za chwilę. */
 static int kbc(BYTE cmd, BYTE v)
 {
-    int i;
+    BYTE s = inb(0x64), last;
 
-    if (inb(0x64) & 1)
-        return 2;                           /* poprzedni bajt jeszcze nieodebrany */
-    for (i = 0; inb(0x64) & 2; i++) {
-        if (i > 5000)
-            return 2;
-        udelay(2);
+    if (s & 3 || peek8(0x497) & 0x40)
+        return 2;                           /* poprzedni bajt jeszcze nieodebrany albo BIOS ustawia diody */
+    if (kb_lost())
+        return 2;
+    last = inb(0x60);
+    if (!(s & 8) || (!kb.seen && last == 0xFA)) {
+        kb.seen = 1;
+        kb_mark();
+        return 2;
     }
-    outb(0x64, cmd);
-    for (i = 0; inb(0x64) & 2; i++) {
-        if (i > 5000)
-            return 2;
-        udelay(2);
-    }
-    outb(0x60, v);
-    return 0;
+    if (NOW - kb.mark < MS(8))
+        return 2;
+    kb.seen = 0;
+    return kb_put(cmd, v);
 }
 
 /* Przerwanie zegara RTC raz na sekundę (koniec aktualizacji czasu). */
@@ -567,7 +637,7 @@ static int status(BYTE *o)
     struct {
         WORD version; BYTE running, job, freeze, cpu;
         WORD code, runs; DWORD ticks, now, started, took, quiet, limit, frames, resets;
-        WORD stray, ss, sp, cs, ip, seg, psp; BYTE indos, mode, irq, pic1, pic2, a20; WORD mhz; char name[64];
+        WORD stray, ss, sp, cs, ip, seg, acks; BYTE indos, mode, irq, pic1, pic2, a20; WORD mhz; char name[64];
     } __attribute__((packed)) s;
     DWORD fr = ((DWORD)(WORD)isr_ss << 4) + (WORD)isr_esp + 40;    /* gs fs es ds i pushal na stosie */
 
@@ -578,7 +648,7 @@ static int status(BYTE *o)
     s.quiet = st.quiet; s.limit = st.limit; s.frames = nic.frames; s.resets = nic.resets;
     s.stray = nic.stray;
     s.ss = (WORD)isr_ss; s.sp = (WORD)isr_esp; s.ip = peek16(fr); s.cs = peek16(fr + 2);
-    s.seg = seg(); s.psp = 0;
+    s.seg = seg(); s.acks = kb.given;
     s.indos = peek8(dos_flags); s.mode = peek8(0x449); s.irq = nic.irq; s.pic1 = inb(0x21); s.pic2 = inb(0xA1);
     s.a20 = inb(0x92); s.mhz = (WORD)mhz;
     memcpy(s.name, st.name, sizeof s.name);
@@ -730,6 +800,15 @@ static int nic_poll(void)
     return busy;
 }
 
+#define LIM_BOOT 0x80000000u
+
+static int silent(DWORD more)
+{
+    DWORD lim = st.limit & ~LIM_BOOT;
+
+    return lim && st.quiet > lim + more;
+}
+
 static int service(void)
 {
     QWORD t0;
@@ -747,6 +826,8 @@ static int service(void)
     }
     if (st.boot)
         reboot();
+    if (st.running == 1)
+        kb_lost();
     return busy;
 }
 
@@ -779,8 +860,11 @@ int on_timer(void)
 {
     service();
     st.quiet = (DWORD)((tsc() - last_seen) >> 20) / mhz;    /* 2^20 taktów / MHz: ok. 1,05 s */
-    if (st.limit && st.quiet > st.limit)
-        reboot();
+    if (silent(0)) {
+        st.kill = st.running == 1;
+        if ((st.limit & LIM_BOOT) && silent(120))
+            reboot();
+    }
     return may_kill();
 }
 
@@ -863,6 +947,66 @@ static DWORD here(void (*f)(void)) { return (DWORD)seg() << 16 | (WORD)(DWORD)f;
 
 static DWORD ivt[256];
 
+static int vga(DWORD at, BYTE idx, int v)       /* v < 0: odczyt */
+{
+    BYTE b = (BYTE)v;
+
+    flat(at, &idx, 1, 1, 1);
+    flat(at + 1, &b, 1, 1, v >= 0);
+    return b;
+}
+
+/* Ubity program mógł zostawić włączony silnik 3D i rejestry karty w pamięci (glide2x.ovl). BIOS karty i Windows
+ * mają zastać kartę spokojną: koniec listy, początek obrazu z CRTC, rejestry z powrotem w portach. */
+static void card_quiet(void)
+{
+    DWORD dev = pci_find(0x99101023), m, v = 0;
+    int i;
+
+    if (dev == ~0u)
+        return;
+    m = pci_read(dev, 0x14) & ~15u;
+    flat(m + 0x216C, (BYTE *)&v, 4, 4, 0);
+    if (v == ~0u)                               /* rejestry w pamięci wyłączone: nikt silnika nie ruszał */
+        return;
+    for (i = 0; i < 1000; i++) {                /* koniec listy, najwyżej 1 s */
+        flat(m + 0x2370, (BYTE *)&v, 4, 4, 0);
+        if (!(v & 0x100))
+            break;
+        udelay(1000);
+    }
+    v = 0;
+    flat(m + 0x2368, (BYTE *)&v, 4, 4, 1);
+    v = 0x04000000;
+    flat(m + 0x216C, (BYTE *)&v, 4, 4, 1);
+    vga(m + 0x3C4, 0x0B, -1);                   /* przez lustro w pamięci: porty mogą wtedy milczeć */
+    vga(m + 0x3C4, 0x0E, 0x80);
+    vga(m + 0x3C4, 0x11, 0x92);
+    vga(m + 0x3C4, 0x99, vga(m + 0x3C4, 0x99, -1) & ~1);        /* tablica gammy */
+    vga(m + 0x3D4, 0x3A, vga(m + 0x3D4, 0x3A, -1) & ~0x20);     /* praca układu na szynie, bez czekania na */
+    vga(m + 0x3D4, 0x51, vga(m + 0x3D4, 0x51, -1) & ~4);        /* odświeżenie: jak po starcie z BIOS-u karty */
+    vga(m + 0x3D4, 0x62, vga(m + 0x3D4, 0x62, -1) & ~0x40);
+    vga(m + 0x3D4, 0x39, vga(m + 0x3D4, 0x39, -1) & ~1);
+}
+
+/* Diody klawiatury od nowa, BIOS-em: widzi inny stan niż zapisany i wysyła cały rozkaz. Po grach z klawiszami z sieci
+ * świecił sam Caps Lock, choć był wyłączony, także potem w Windows. */
+static void leds(void)
+{
+    BYTE was = peek8(0x497);
+    DWORD t = TICKS;
+
+    poke8(0x497, was ^ 7);
+    do {
+        memset(&R, 0, sizeof R);
+        R.ax = 0x0100;
+        dosint(0x16, &R);
+        if (!((peek8(0x497) ^ peek8(0x417) >> 4) & 7) && !(peek8(0x497) & 0x40))
+            return;
+    } while (TICKS - t < 4);
+    poke8(0x497, was);
+}
+
 /* dysk\katalog, program, argumenty: trzy napisy zakończone zerem */
 static int exec(char *p)
 {
@@ -896,6 +1040,7 @@ static int exec(char *p)
     st.code = 0xFFFF;
     st.runs++;
     st.killed = 0;
+    kb.given = 0;
     st.running = 1;
     /* odpowiedź „uruchomiony” przed programem, bo potem pętla główna nie działa */
     cli();
@@ -940,10 +1085,12 @@ static int exec(char *p)
         outb(0x61, inb(0x61) & ~3);         /* głośniczek */
         rtc(1);
         sti();
+        card_quiet();
         memset(&R, 0, sizeof R);
         R.ax = 3;
         dosint(0x10, &R);
     }
+    leds();
     st.running = 0;
     return -1;                              /* odpowiedź już poszła */
 }
@@ -982,6 +1129,25 @@ static int foreground(void)
         R.ax = job.d[0];
         dosint(0x10, &R);
         return 0;
+    case OP_INT: {                          /* numer, bity 1: ES:DI, 2: DS:SI, 4: DS:DX na bufor; ax–es; bufor */
+        BYTE *buf = ans.d + sizeof R;
+        DWORD n = job_len < 18 ? 0 : job_len - 18;
+        if (job_len < 18 || n > MAXDATA - sizeof R)
+            return 3;
+        memset(&R, 0, sizeof R);
+        memcpy(&R, job.d + 2, 16);
+        memcpy(buf, job.d + 18, n);
+        if (job.d[1] & 1)
+            R.es = seg(), R.di = (WORD)(DWORD)buf;
+        if (job.d[1] & 2)
+            R.ds = seg(), R.si = (WORD)(DWORD)buf;
+        if (job.d[1] & 4)
+            R.ds = seg(), R.dx = (WORD)(DWORD)buf;
+        dosint(job.d[0], &R);
+        memcpy(ans.d, &R, sizeof R);
+        ans_len = sizeof R + n;
+        return 0;
+    }
     case OP_CLOSE:
     case OP_QUIT:
         file_close();
@@ -1033,7 +1199,6 @@ static void hooks(int on)
 
 int agent_main(void)
 {
-    static BYTE cfg[14];
     static char name[80];
     const char *cmd = (const char *)0x81;   /* PSP: długość wiersza polecenia i sam wiersz */
     DWORD i, t, n;
@@ -1056,7 +1221,7 @@ int agent_main(void)
         print("DAGENT: tylko czysty tryb MS-DOS\r\n");
         return 2;
     }
-    if (!name[0] || file_open(name, 0, 0) || dos(0x3F00, fil.h, 14, cfg) || R.ax != 14) {
+    if (!name[0] || file_open(name, 0, 0) || dos(0x3F00, fil.h, sizeof cfg, cfg) || R.ax < 14) {
         print("DAGENT: brak pliku konfiguracji\r\n");
         return 3;
     }
@@ -1114,6 +1279,8 @@ int agent_main(void)
                 break;
             continue;
         }
+        if (silent(0))
+            break;
         memset(&R, 0, sizeof R);
         R.ax = 0x0100;                      /* klawisz przy Tecrze */
         dosint(0x16, &R);
@@ -1126,6 +1293,7 @@ int agent_main(void)
         __asm__ volatile("sti; hlt");
     }
     udelay(20000);
+    leds();
     hooks(0);
     print("DAGENT: koniec\r\n");
     return 0;

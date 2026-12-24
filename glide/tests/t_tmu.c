@@ -808,8 +808,11 @@ static void t40_state(void)
 {
     DWORD r = rnd();
     GrFog_t fog[GR_FOG_TABLE_SIZE];
-    int two = r & 1, w = r >> 1 & 1;
+    static int w;
+    int two = r & 1;
 
+    if (!(r >> 21 & 15))                        /* rzadko: przepisanie bufora głębi trwa 2 ms */
+        w = r >> 1 & 1;
     gl.grHints(GR_HINT_STWHINT, r & 4 ? GR_STWHINT_ST_DIFF_TMU1 : 0);
     gl.grDepthBufferMode(w ? GR_DEPTHBUFFER_WBUFFER : GR_DEPTHBUFFER_ZBUFFER);
     gl.grDepthBufferFunction(r >> 3 & 7 ? w ? GR_CMP_LEQUAL : GR_CMP_GEQUAL : GR_CMP_ALWAYS);
@@ -940,7 +943,267 @@ static void t40(void)
     ct_close();
 }
 
+/* t41: blokada bufora głębi do odczytu daje kopię zrobioną przez układ (lfb.c). Po każdej zmianie głębi, także bez
+ * zmiany stanu, ma się zgadzać z grLfbReadRegion co do jedności; pośrodku rysowanie bez zapisu głębi. */
+static void zrect(int x0, int y0, int x1, int y1, float w0, float w1)
+{
+    GrVertex v[4];
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        float w = i == 0 || i == 3 ? w0 : w1;
+
+        ct_vtx(&v[i], (float)(i == 0 || i == 3 ? x0 : x1), (float)(i < 2 ? y0 : y1), 255, (float)(y0 & 255), 64, 255);
+        v[i].oow = v[i].tmuvtx[0].oow = 1.f / w;
+        v[i].ooz = 65535.f / w;
+    }
+    gl.grDrawTriangle(&v[0], &v[1], &v[2]);
+    gl.grDrawTriangle(&v[0], &v[2], &v[3]);
+}
+
+static int zdiff(int low)
+{
+    static WORD got[640 * 480], ref[640 * 480];
+    GrLfbInfo_t in;
+    int x, y, d, bad = 0;
+
+    in.size = sizeof in;
+    if (!gl.grLfbLock(GR_LFB_READ_ONLY, GR_BUFFER_AUXBUFFER, GR_LFBWRITEMODE_ANY,
+                      low ? GR_ORIGIN_LOWER_LEFT : GR_ORIGIN_UPPER_LEFT, FXFALSE, &in))
+        return -1;
+    for (y = 0; y < 480; y++)
+        memcpy(got + 640 * (low ? 479 - y : y), (BYTE *)in.lfbPtr + (DWORD)y * in.strideInBytes, 1280);
+    gl.grLfbUnlock(GR_LFB_READ_ONLY, GR_BUFFER_AUXBUFFER);
+    if (!gl.grLfbReadRegion(GR_BUFFER_AUXBUFFER, 0, 0, 640, 480, 1280, ref))
+        return -2;
+    for (x = 0; x < 640 * 480; x++) {
+        d = got[x] - ref[x];
+        bad += d < -1 || d > 1;
+    }
+    return bad;
+}
+
+static void t41(void)
+{
+    GrLfbInfo_t in;
+    int m, r[9], i, bad;
+
+    if (ct_open(2, 1) < 0) return;
+    gl.grColorCombine(F(LOCAL), A(NONE), GR_COMBINE_LOCAL_ITERATED, GR_COMBINE_OTHER_NONE, FXFALSE);
+    for (m = 0; m < 2; m++) {
+        gl.grDepthBufferMode(m ? GR_DEPTHBUFFER_ZBUFFER : GR_DEPTHBUFFER_WBUFFER);
+        gl.grDepthBufferFunction(m ? GR_CMP_GEQUAL : GR_CMP_LEQUAL);
+        gl.grDepthMask(FXTRUE);
+        gl.grBufferClear(0x203040, 0, m ? 0 : 0xFFFF);
+        r[0] = zdiff(0);
+        zrect(20, 20, 400, 300, 2.f, 900.f);
+        r[1] = zdiff(0);
+        zrect(100, 200, 620, 460, 300.f, 40.f);          /* ten sam stan */
+        r[2] = zdiff(0);
+        gl.grDepthMask(FXFALSE);
+        zrect(0, 0, 640, 480, 1.5f, 1.5f);               /* bliżej wszystkiego, ale bez zapisu głębi */
+        r[3] = zdiff(0);
+        r[4] = zdiff(1);
+        gl.grDepthMask(FXTRUE);
+        zrect(300, 10, 500, 470, 5.f, 60000.f);
+        r[5] = zdiff(1);
+        gl.grClipWindow(200, 100, 333, 222);
+        gl.grBufferClear(0x808080, 0, 0x4321);
+        gl.grClipWindow(0, 0, 640, 480);
+        r[6] = zdiff(0);
+        in.size = sizeof in;
+        if (gl.grLfbLock(GR_LFB_WRITE_ONLY, GR_BUFFER_AUXBUFFER, GR_LFBWRITEMODE_ZA16, GR_ORIGIN_UPPER_LEFT, FXFALSE, &in)) {
+            for (i = 0; i < 640; i++)
+                ((WORD *)((BYTE *)in.lfbPtr + 99u * in.strideInBytes))[i] = (WORD)(i * 100);
+            gl.grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_AUXBUFFER);
+        }
+        r[7] = zdiff(0);
+        gl.grBufferSwap(1);
+        r[8] = zdiff(0);
+        for (i = bad = 0; i < 9; i++)
+            bad |= r[i];
+        hx_test(m ? "t41_z" : "t41_w", !bad, "różnych %d %d %d %d %d %d %d %d %d", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]);
+    }
+    ct_close();
+}
+
+/* t42: gra bierze wskaźnik do tylnego bufora raz i pisze przez niego w następnych klatkach bez odblokowania (Extreme
+ * Assault) albo już po nim. Po zamianie bufor przedni ma mieć to, co gra wpisała, w kolejności z trójkątami. */
+struct hrect { int x0, y0, x1, y1; WORD c; };
+
+static void hput(const GrLfbInfo_t *in, const struct hrect *r)
+{
+    int x, y;
+
+    for (y = r->y0; y < r->y1; y++)
+        for (x = r->x0; x < r->x1; x++)
+            ((WORD *)((BYTE *)in->lfbPtr + (DWORD)y * in->strideInBytes))[x] = r->c;
+}
+
+static void hquad(const struct hrect *r)
+{
+    GrVertex v[4];
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        ct_vtx(&v[i], (float)(i == 0 || i == 3 ? r->x0 : r->x1), (float)(i < 2 ? r->y0 : r->y1), 255, 255, 255, 255);
+        v[i].oow = v[i].tmuvtx[0].oow = 1.f;
+    }
+    gl.grDrawTriangle(&v[0], &v[1], &v[2]);
+    gl.grDrawTriangle(&v[0], &v[2], &v[3]);
+}
+
+static int hswap(const struct hrect *r, int n, WORD bg)
+{
+    static WORD got[640 * 480];
+    int x, y, i, bad = 0;
+
+    gl.grBufferSwap(1);
+    if (!gl.grLfbReadRegion(GR_BUFFER_FRONTBUFFER, 0, 0, 640, 480, 1280, got))
+        return -1;
+    for (y = 0; y < 480; y++)
+        for (x = 0; x < 640; x++) {
+            WORD c = bg;
+
+            for (i = 0; i < n; i++)
+                if (x >= r[i].x0 && x < r[i].x1 && y >= r[i].y0 && y < r[i].y1)
+                    c = r[i].c;
+            bad += got[y * 640 + x] != c;
+        }
+    return bad;
+}
+
+static void t42(void)
+{
+    static const char *const name[] = { "t42_potok", "t42_wprost", "t42_po" };
+    static const struct hrect a[] = { { 10, 20, 300, 200, 0xFFE0 } }, b[] = { { 333, 7, 640, 480, 0x07E0 } },
+        c[] = { { 0, 0, 640, 100, 0xF800 } },
+        d[] = { { 50, 50, 600, 400, 0x7BEF }, { 100, 100, 300, 300, 0xFFFF }, { 150, 150, 200, 170, 0x001F } },
+        f[] = { { 5, 300, 505, 350, 0x07FF }, { 400, 320, 464, 352, 0xFD20 } };
+    static WORD px[64 * 32];
+    GrLfbInfo_t in, z;
+    int k, i, r[7], bad;
+    WORD bg;
+
+    for (i = 0; i < 64 * 32; i++)
+        px[i] = f[1].c;
+    for (k = 0; k < 3; k++) {
+        if (ct_open(2, 1) < 0) return;
+        gl.grColorCombine(F(LOCAL), A(NONE), GR_COMBINE_LOCAL_ITERATED, GR_COMBINE_OTHER_NONE, FXFALSE);
+        gl.grDepthBufferMode(GR_DEPTHBUFFER_DISABLE);
+        in.size = z.size = sizeof in;
+        gl.grBufferClear(0x203040, 0, 0xFFFF);
+        gl.grBufferSwap(1);
+        gl.grLfbReadRegion(GR_BUFFER_FRONTBUFFER, 0, 0, 1, 1, 2, &bg);
+        for (i = 0; i < (k == 1 ? 4 : 1); i++) {        /* po trzech blokadach zdjętych od razu adres może być w karcie */
+            if (!gl.grLfbLock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT,
+                              k == 1 ? FXFALSE : FXTRUE, &in))
+                break;
+            if (k == 2 || (k == 1 && i < 3))
+                gl.grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+        }
+        gl.grBufferClear(0x203040, 0, 0xFFFF);
+        hput(&in, a);
+        r[0] = hswap(a, 1, bg);
+        gl.grBufferClear(0x203040, 0, 0xFFFF);
+        hput(&in, b);
+        r[1] = hswap(b, 1, bg);
+        gl.grBufferClear(0x203040, 0, 0xFFFF);
+        gl.grLfbLock(GR_LFB_READ_ONLY, GR_BUFFER_AUXBUFFER, GR_LFBWRITEMODE_ANY, GR_ORIGIN_UPPER_LEFT, FXFALSE, &z);
+        gl.grLfbUnlock(GR_LFB_READ_ONLY, GR_BUFFER_AUXBUFFER);
+        hput(&in, c);
+        r[2] = hswap(c, 1, bg);
+        gl.grBufferClear(0x203040, 0, 0xFFFF);
+        hput(&in, &d[0]);
+        if (k == 1)                             /* wprost do karty: kolejność z trójkątami nie jest zachowana */
+            hput(&in, &d[1]);
+        else
+            hquad(&d[1]);
+        hput(&in, &d[2]);
+        r[3] = hswap(d, 3, bg);
+        gl.grBufferClear(0x203040, 0, 0xFFFF);
+        hput(&in, &f[0]);
+        gl.grLfbWriteRegion(GR_BUFFER_BACKBUFFER, 400, 320, GR_LFB_SRC_FMT_565, 64, 32, 128, px);
+        r[4] = hswap(f, 2, bg);
+        gl.grBufferClear(0x203040, 0, 0xFFFF);
+        hput(&in, a);
+        gl.grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+        r[5] = hswap(a, 1, bg);
+        gl.grBufferClear(0x203040, 0, 0xFFFF);
+        hquad(&d[1]);
+        r[6] = hswap(&d[1], 1, bg);
+        for (i = bad = 0; i < 7; i++)
+            bad |= r[i];
+        hx_test(name[k], !bad, "różnych %d %d %d %d %d %d %d", r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
+        ct_close();
+    }
+}
+
+/* t43: zmiana trybu głębi na zapełnionym buforze. Voodoo porównuje same kody: 1/16 w trybie W to 0x4000. */
+static void zflat(int x0, int y0, int x1, int y1, float w, float ooz, float r, float g, float b)
+{
+    GrVertex v[4];
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        ct_vtx(&v[i], (float)(i == 0 || i == 3 ? x0 : x1), (float)(i < 2 ? y0 : y1), r, g, b, 255);
+        v[i].oow = v[i].tmuvtx[0].oow = 1.f / w;
+        v[i].ooz = ooz;
+    }
+    gl.grDrawTriangle(&v[0], &v[1], &v[2]);
+    gl.grDrawTriangle(&v[0], &v[2], &v[3]);
+}
+
+static int zcodes(void)
+{
+    static const struct { int x, y, z; } at[] = { { 60, 60, 0x4000 }, { 200, 150, 0x3000 }, { 400, 150, 0x4000 }, { 620, 470, 0xFFFF } };
+    WORD v;
+    int i, d, bad = 0;
+
+    for (i = 0; i < 4; i++) {
+        gl.grLfbReadRegion(GR_BUFFER_AUXBUFFER, (FxU32)at[i].x, (FxU32)at[i].y, 1, 1, 2, &v);
+        d = v - at[i].z;
+        bad += d < -1 || d > 1;
+    }
+    return bad;
+}
+
+static void t43(void)
+{
+    static const struct { int x, y; WORD c; } at[] = { { 60, 60, 0xF800 }, { 200, 150, 0x07E0 }, { 400, 150, 0xF800 },
+        { 90, 220, 0xFFFF }, { 200, 220, 0x07E0 }, { 400, 220, 0xFFFF }, { 10, 220, 0x2188 } };
+    int i, r[3], bad = 0;
+    WORD c[7];
+
+    if (ct_open(2, 1) < 0) return;
+    gl.grColorCombine(F(LOCAL), A(NONE), GR_COMBINE_LOCAL_ITERATED, GR_COMBINE_OTHER_NONE, FXFALSE);
+    gl.grDepthBufferMode(GR_DEPTHBUFFER_WBUFFER);
+    gl.grDepthBufferFunction(GR_CMP_LESS);
+    gl.grDepthMask(FXTRUE);
+    gl.grBufferClear(0x203040, 0, 0xFFFF);
+    zflat(50, 50, 590, 430, 16.f, 0, 255, 0, 0);
+    gl.grDepthBufferMode(GR_DEPTHBUFFER_ZBUFFER);
+    zflat(100, 100, 300, 400, 1.f, (float)0x3000, 0, 255, 0);
+    r[0] = zcodes();
+    zflat(320, 100, 520, 400, 1.f, (float)0x5000, 0, 0, 255);
+    gl.grDepthBufferMode(GR_DEPTHBUFFER_WBUFFER);
+    r[1] = zcodes();                            /* tryb już zmieniony, ale nic jeszcze nie narysowane */
+    zflat(620, 0, 640, 10, 2.f, 0, 1, 1, 1);
+    r[2] = zcodes();
+    zflat(80, 200, 560, 250, 12.f, 0, 255, 255, 255);
+    for (i = 0; i < 7; i++) {
+        gl.grLfbReadRegion(GR_BUFFER_BACKBUFFER, (FxU32)at[i].x, (FxU32)at[i].y, 1, 1, 2, &c[i]);
+        bad += c[i] != at[i].c;
+    }
+    hx_test("t43_kody", !r[0] && !r[1] && !r[2], "różnych %d %d %d", r[0], r[1], r[2]);
+    hx_test("t43_obraz", !bad, "%04x %04x %04x %04x %04x %04x %04x", c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
+    ct_close();
+}
+
 const ct_test ct_tmu_tests[] = {
+    { "t43", t43, "depth mode switched with contents" },
+    { "t42", t42, "write lock held across swaps" },
+    { "t41", t41, "depth read lock" },
     { "t40", t40, "texture replacement stress" },
     { "t39", t39, "extreme vertex values" },
     { "t38", t38, "texture replaced right before use" },

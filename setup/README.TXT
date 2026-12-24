@@ -15,6 +15,7 @@ TRIDGL.DLL    hardware OpenGL driver (ICD) built on Mesa 7.8.2
 GLIDE2X.DLL   Glide 2.x library; games see a Voodoo 3
 GLIDE3X.DLL   the same for games that use Glide 3.x
 GLIDE.DLL     the same for the oldest games (Glide 2.1)
+DOS\          GLIDE2X.OVL, Glide for DOS games; you copy it to a game yourself (see below)
 TRIDCFG.DLL   "3D Driver" and "Glide" pages in Display Properties > Settings > Advanced
 MANUAL\       registry files and HAL.INI for a manual installation
 SHA256.TXT    SHA-256 checksums of the program files
@@ -47,7 +48,19 @@ OpenGL or Direct3D see no 3dfx card, so they pick those. To give such a game Gli
 once, then open the "Glide" page, select the game and choose "Show Glide".
 If a game stops finding a 3dfx card after another game was installed, that game probably
 replaced a Glide library in C:\WINDOWS\SYSTEM. Press "Repair library" on the "Glide" page.
-DOS games for 3dfx cards do not work yet.
+
+DOS games for 3dfx cards
+------------------------
+This works for games that keep Glide in a separate file named GLIDE2X.OVL. Games that have
+Glide built into the program do not work.
+1. In the game's folder rename its own GLIDE2X.OVL, for example to GLIDE2X.OLD, and copy
+   DOS\GLIDE2X.OVL there.
+2. Restart the computer in MS-DOS mode and start the game there. In a DOS window under
+   Windows the game finds no 3dfx card.
+3. Do not load EMM386. The mouse and sound need their own DOS drivers.
+Tested with the 3dfx demos of Archimedean Dynasty and Extreme Assault.
+If Archimedean Dynasty stops on a dark screen between the menu and a mission, press
+Num Lock: the game is waiting for an answer from the keyboard that got lost.
 
 License
 -------

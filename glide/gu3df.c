@@ -158,7 +158,7 @@ static WORD be16(const BYTE *p) { return (WORD)((p[0] << 8) | p[1]); }
 FX_ENTRY(FxBool) gu3dfLoad(const char *filename, Gu3dfInfo *info)
 {
     char hdr[HDR_MAX];
-    BYTE raw[256 * 4];
+    G2_BIG BYTE raw[256 * 4];
     HANDLE h;
     int hlen, off, i, bpp, lod, texels = 0;
     FxU32 w, ht;

@@ -19,6 +19,7 @@ tools/tecra/desk/build/
 tools/tecra/dos/build/
 glide/build/
 glide/tests/build/
+glide/dos/build/
 .DS_Store
 setup/build/
 /dist/

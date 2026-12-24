@@ -19,6 +19,13 @@
 
 #define FX_ENTRY(ret) ret GLIDE_API
 
+/* Duże tablice robocze: stos gry DOS-owej bywa mały, a w DOS-ie nie ma wątków, więc mogą tam być stałe. */
+#ifdef G2_DOS
+#define G2_BIG static
+#else
+#define G2_BIG
+#endif
+
 #define G2_INI TGL_DIR "\\GLIDE.INI"
 #define G2_LOG TGL_DIR "\\GLIDE.LOG"
 #define G2_LOG2 TGL_DIR "\\GLIDE3.LOG"
@@ -99,6 +106,9 @@ struct g2_ctx {
     DWORD frame, tris, tris_in;
     DWORD t0;                   /* GetTickCount pierwszej klatki */
     GrErrorCallbackFnc_t errcb;
+    struct g2_surf zcopy;       /* na żądanie: głębia w zapisie Voodoo do odczytu przez grę (lfb.c) */
+    int zread;                  /* zcopy jest aktualna: 1 od góry, 2 od dołu; -1: brak na nią pamięci */
+    int held;                   /* trwa blokada do zapisu: 1 przed trójkątem sprawdzić, co gra wpisała, 2 pisze do karty */
 };
 extern struct g2_ctx g2;
 
@@ -164,10 +174,15 @@ void g2_cb_reset(void);                         /* nowe okno: rejestry nieznane 
 void g2_cb_tri(const GrVertex *a, const GrVertex *b, const GrVertex *c);
 void g2_cb_clear(int x0, int y0, int x1, int y1, int color, DWORD c565, int depth, DWORD zval);
 int  g2_cb_copy(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h);    /* kopia 2D w liście */
+int  g2_cb_zread(const struct g2_surf *d, int flip);     /* głębia do d w zapisie Voodoo, kopią 2D w liście */
+void g2_cb_log(void);
 void g2_cb_carry(void);                         /* poprzednia klatka gry do tylnego bufora (g2.carry) */
 void g2_cb_stretch(const struct g2_surf *d, int dw, int dh, const struct g2_surf *s, int sw, int sh, int smooth);
 FxBool g2_lfb_region(GrBuffer_t dst, FxU32 x, FxU32 y, GrLfbWriteMode_t fmt, GrOriginLocation_t origin, FxU32 w,
                      FxU32 h, FxBool pipe, FxI32 stride, const void *data);    /* pipe: przez potok pikseli */
+int  g2_lfb_swap(int after);                    /* blokada do zapisu trzymana przez wiele klatek (lfb.c) */
+void g2_lfb_held(void);
+void g2_lfb_close(void);
 void g2_sync(void);                             /* wszystko narysowane, procesor może pisać */
 void g2_cb_post(void);                          /* zaległe drugie przejście (cb.c) */
 WORD g2_depth_code(FxU16 v);                    /* wartość głębi Glide -> nasz bufor i z powrotem */
@@ -195,10 +210,13 @@ static inline WORD g2_565(DWORD c)
 }
 static inline int g2_wbuf(void)
 {
-    if (g2.s.zmode == GR_DEPTHBUFFER_DISABLE)   /* np. czyszczenie przed wyborem trybu: jak ostatnio */
+    if (g2.s.zmode == GR_DEPTHBUFFER_DISABLE    /* głębia bez znaczenia, np. przed wyborem trybu: jak ostatnio */
+        || (g2.s.zfunc == GR_CMP_ALWAYS && !g2.s.zmask))
         return g2.zrep;
     return g2.s.zmode == GR_DEPTHBUFFER_WBUFFER || g2.s.zmode == GR_DEPTHBUFFER_WBUFFER_COMPARE_TO_BIAS;
 }
+static inline void g2_zchanged(void) { if (g2.zread > 0) g2.zread = 0; }
+
 static inline DWORD g2_fbits(float f)
 {
     union { float f; DWORD d; } u;

@@ -6,7 +6,7 @@ CFLAGS := -m16 -march=i586 -Os -std=gnu11 -Wall -Wextra -Wno-address-of-packed-m
 	-fno-strict-aliasing -mpreferred-stack-boundary=2 -mgeneral-regs-only
 
 .PHONY: all clean
-all: $(B)/DAGENT.COM $(B)/DOSRUN.BAT
+all: $(B)/DAGENT.COM $(B)/DMOUSE.COM $(B)/DOSRUN.BAT $(B)/DOSBACK.BAT
 
 $(B)/%.o: %.c Makefile
 	@mkdir -p $(B)
@@ -21,7 +21,13 @@ $(B)/DAGENT.COM: $(B)/start.o $(B)/dagent.o com.ld
 	$(CROSS)objcopy -O binary -j .com $(B)/dagent.exe $@
 	@$(CROSS)nm $(B)/dagent.exe | awk '$$3=="end"{print "DAGENT.COM: w pamięci do 0x" $$1}'
 
+$(B)/DMOUSE.COM: $(B)/dmouse.o com.ld
+	$(CROSS)ld --image-base 0 -T com.ld -o $(B)/dmouse.exe $<
+	$(CROSS)objcopy -O binary -j .com $(B)/dmouse.exe $@
+
 $(B)/DOSRUN.BAT: dosrun.bat
+$(B)/DOSBACK.BAT: dosback.bat
+$(B)/%.BAT:
 	@mkdir -p $(B)
 	sed 's/$$/\r/' $< > $@
 

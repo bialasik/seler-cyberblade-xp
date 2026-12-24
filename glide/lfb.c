@@ -8,16 +8,23 @@
 #include "g2.h"
 #include <string.h>
 
+/* Blokada do zapisu. Odczyt ma w Voodoo osobne przełączniki, więc jej nie kończy. */
 static struct {
     int active, shadow, pipe;
     GrBuffer_t buffer;
     GrLfbWriteMode_t mode;
     GrOriginLocation_t origin;
-    DWORD seed;
+    DWORD seed, stride;
+    struct g2_state s;                          /* stan z chwili blokady albo ostatniej zamiany buforów */
 } lk;
+static int reading;
 
-static BYTE *shadow;
-static DWORD shadow_size;
+/* Zwyczaje gry: tame blokad zdjętych jeszcze przed zamianą, wild: zamiana zastała kiedyś blokadę do zapisu, late: po
+ * odblokowaniu bufor pośredni nadal jest we wzorku i co zamianę sprawdzamy, czy gra przez niego pisze. */
+static int tame, wild, late;
+#define TRUST 3
+
+static struct mem { BYTE *p; DWORD size; } wr, rd;      /* bufory pośrednie do zapisu i do odczytu */
 static GrColorFormat_t lfb_cfmt = GR_COLORFORMAT_ARGB;
 static WORD lfb_depth;
 static BYTE lfb_alpha = 0xFF;
@@ -25,10 +32,11 @@ static BYTE lfb_alpha = 0xFF;
 #define STRIDE16 (g2.w <= 1024 ? 2048u : 4096u)
 #define STRIDE32 (STRIDE16 * 2)
 
-/* Wzorek: inny początek wiersza przy każdej blokadzie. W 555 najstarszy bit, a w 888 najstarszy
- * bajt mają wartości, których gra w tych trybach nie zapisze. */
+/* Wzorek: inny początek wiersza przy każdej blokadzie. Piksel gry równy wzorkowi przepada, więc w 565 to same jaskrawe
+ * fiolety (4096 odcieni), rzadkie w obrazach gier. W 555 i 1555 najstarszy bit, a w 888 najstarszy bajt mają wartości,
+ * których gra w tych trybach nie zapisze albo które znaczą piksel przezroczysty. */
 #define PAT_N 3072
-static WORD pat16[PAT_N], pat555[PAT_N];
+static WORD pat16[PAT_N], pat555[PAT_N], pat1555[PAT_N], patza[PAT_N];
 static DWORD pat32[PAT_N], pat888[PAT_N];
 
 static void pat_init(void)
@@ -42,20 +50,47 @@ static void pat_init(void)
     for (i = 0; i < PAT_N; i++) {
         r = r * 1664525u + 1013904223u;
         pat32[i] = r ^ r >> 13;
-        pat16[i] = (WORD)(pat32[i] >> 7);
-        pat555[i] = (WORD)(pat16[i] | 0x8000);
+        patza[i] = (WORD)(pat32[i] >> 7);
+        pat16[i] = (WORD)(0x8010 | (patza[i] & 0x79EF));
+        pat555[i] = (WORD)(patza[i] | 0x8000);
+        pat1555[i] = (WORD)(0x4010 | (patza[i] & 0x3CEF));
         pat888[i] = (pat32[i] & 0xFFFFFF) | 0xA5000000u;
     }
 }
 
 static DWORD row_off(int y) { return ((DWORD)y * 37 + lk.seed) & 1023; }
-static const WORD *srow16(int y) { return (lk.mode == GR_LFBWRITEMODE_555 ? pat555 : pat16) + row_off(y); }
+static const WORD *srow16(int y)
+{
+    return (lk.mode == GR_LFBWRITEMODE_555 ? pat555 : lk.mode == GR_LFBWRITEMODE_1555 ? pat1555
+            : lk.mode == GR_LFBWRITEMODE_ZA16 ? patza : pat16) + row_off(y);
+}
 static const DWORD *srow32(int y) { return (lk.mode == GR_LFBWRITEMODE_888 ? pat888 : pat32) + row_off(y); }
 
 static int is32(GrLfbWriteMode_t m)
 {
     return m == GR_LFBWRITEMODE_888 || m == GR_LFBWRITEMODE_8888 || m == GR_LFBWRITEMODE_565_DEPTH
         || m == GR_LFBWRITEMODE_555_DEPTH || m == GR_LFBWRITEMODE_1555_DEPTH;
+}
+
+static int room(struct mem *m, DWORD need)
+{
+    if (need > m->size) {
+        if (m->p)
+            VirtualFree(m->p, 0, MEM_RELEASE);
+        m->p = VirtualAlloc(NULL, need, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        m->size = m->p ? need : 0;
+    }
+    return m->p != NULL;
+}
+
+static int same(const BYTE *a, const BYTE *b, DWORD n)
+{
+    const DWORD *x = (const DWORD *)a, *y = (const DWORD *)b;
+
+    for (; n >= 16; n -= 16, x += 4, y += 4)
+        if ((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3]))
+            return 0;
+    return !n || !memcmp(x, y, n);
 }
 
 static DWORD order(DWORD c)
@@ -103,80 +138,53 @@ static void vcopy(void *dst, const BYTE *src, DWORD bytes)
         *(WORD *)d = *(const volatile WORD *)src;
 }
 
+/* Cały bufor w RAM we wzorek. */
+static void arm(void)
+{
+    int y;
+
+    pat_init();
+    lk.seed = lk.seed * 1664525u + 1013904223u + g2.frame;
+    for (y = 0; y < g2.h; y++)
+        if (is32(lk.mode))
+            memcpy(wr.p + (DWORD)y * lk.stride, srow32(y), (DWORD)g2.w * 4);
+        else
+            memcpy(wr.p + (DWORD)y * lk.stride, srow16(y), (DWORD)g2.w * 2);
+}
+
 static void depth_row(WORD *d, int n)
 {
     int x;
 
-    if (g2_wbuf())
+    if (g2.zrep)
         for (x = 0; x < n; x++)
             d[x] = g2_depth_code(d[x]);
 }
 
-static FxBool lock(GrLock_t type, GrBuffer_t buffer, GrLfbWriteMode_t mode, GrOriginLocation_t origin,
-                   FxBool pipe, GrLfbInfo_t *info)
+/* Blokada do odczytu głębi, którą karta trzyma inaczej niż Voodoo. Gry pytają tak, czy światło jest zasłonięte: po
+ * kilkanaście razy na klatkę, za każdym razem o parę pikseli (Extreme Assault). Kopia całego bufora procesorem
+ * trwa 54 ms, więc przepisuje go układ, a gra czyta z pamięci karty tylko to, czego potrzebuje. Kopia służy,
+ * dopóki nic nie zmieni głębi (g2_zchanged). */
+static int zread(GrOriginLocation_t origin, GrLfbInfo_t *info)
 {
-    const struct g2_surf *s = surf(buffer);
-    int write = (type & 1) == GR_LFB_WRITE_ONLY, aux = is_aux(buffer), y;
-    DWORD stride, need;
+    int want = origin == GR_ORIGIN_LOWER_LEFT ? 2 : 1;
 
-    if (!g2.open || !info || !s)
-        return FXFALSE;
-    if (lk.active)
-        grLfbUnlock(GR_LFB_WRITE_ONLY, lk.buffer);
-    g2_sync();
-    g2.zclean = 0;
-    if (origin == GR_ORIGIN_ANY)
-        origin = g2.s.origin;
-    if (mode == GR_LFBWRITEMODE_ANY)
-        mode = aux ? GR_LFBWRITEMODE_ZA16 : GR_LFBWRITEMODE_565;
-    lk.active = 1;
-    lk.buffer = buffer;
-    lk.mode = mode;
-    lk.origin = origin;
-    lk.pipe = pipe && write && !aux;
-    lk.shadow = g2.v1 || origin == GR_ORIGIN_LOWER_LEFT || (aux && g2_wbuf())
-             || (write && (lk.pipe || mode != (aux ? GR_LFBWRITEMODE_ZA16 : GR_LFBWRITEMODE_565)));
-    info->size = sizeof *info;
-    info->writeMode = mode;
-    info->origin = origin;
-    if (!lk.shadow) {
-        info->lfbPtr = s->mem;
-        info->strideInBytes = s->pitch;
-        return FXTRUE;
+    if (g2.zread < 0 || g2.w > 1024)
+        return 0;
+    if (!g2.zcopy.dd && !g2_win_extra(&g2.zcopy, 1024, g2.h, "kopia głębi")) {
+        g2.zread = -1;
+        return 0;
     }
-    stride = write && is32(mode) ? STRIDE32 : STRIDE16;
-    need = (g2.v1 ? STRIDE32 : stride) * (DWORD)g2.h;    /* w glide.dll adres nie może się zmienić */
-    if (need > shadow_size) {
-        if (shadow)
-            VirtualFree(shadow, 0, MEM_RELEASE);
-        shadow = VirtualAlloc(NULL, need, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        shadow_size = shadow ? need : 0;
-        if (!shadow) {
-            lk.active = 0;
-            return FXFALSE;
-        }
+    if (g2.zread != want) {
+        if (!g2_cb_zread(&g2.zcopy, want == 2))
+            return 0;
+        g2_sync();
+        g2.zread = want;
+        G2_DIRTY();                             /* przed następnym trójkątem cb.c sprawdzi, czy pisze głębię */
     }
-    if (!write) {
-        for (y = 0; y < g2.h; y++) {
-            int sy = origin == GR_ORIGIN_LOWER_LEFT ? g2.h - 1 - y : y;
-            WORD *d = (WORD *)(shadow + (DWORD)y * stride);
-
-            vcopy(d, s->mem + (DWORD)sy * s->pitch, (DWORD)g2.w * 2);
-            if (aux)
-                depth_row(d, g2.w);
-        }
-    } else {
-        pat_init();
-        lk.seed = lk.seed * 1664525u + 1013904223u + g2.frame;
-        for (y = 0; y < g2.h; y++)
-            if (is32(mode))
-                memcpy(shadow + (DWORD)y * stride, srow32(y), (DWORD)g2.w * 4);
-            else
-                memcpy(shadow + (DWORD)y * stride, srow16(y), (DWORD)g2.w * 2);
-    }
-    info->lfbPtr = shadow;
-    info->strideInBytes = stride;
-    return FXTRUE;
+    info->lfbPtr = g2.zcopy.mem;
+    info->strideInBytes = g2.zcopy.pitch;
+    return 1;
 }
 
 /* ------------------------------------------------- potok pikseli w procesorze
@@ -298,6 +306,14 @@ static void put_row(const struct g2_surf *s, int aux, int dy, int x0, const BYTE
         lo = st->cx0 > x0 ? st->cx0 - x0 : 0;
         hi = st->cx1 - x0 < n ? st->cx1 - x0 : n;
     }
+    if (lk.mode == GR_LFBWRITEMODE_565 && pat && !pipe && !aux) {
+        const WORD *r = (const WORD *)row, *p = (const WORD *)pat;
+
+        for (x = 0; x < n; x++)
+            if (r[x] != p[x])
+                d[x] = r[x];
+        return;
+    }
     for (x = lo; x < hi; x++) {
         DWORD v = w32 ? ((const DWORD *)row)[x] : ((const WORD *)row)[x], c;
         WORD dep;
@@ -319,35 +335,174 @@ static void put_row(const struct g2_surf *s, int aux, int dy, int x0, const BYTE
     }
 }
 
-static void write_back(void)
+/* To, co gra wpisała, na kartę. again: blokada trwa, więc przepisane wiersze wracają do wzorka. */
+static void write_back(int again)
 {
-    const struct g2_surf *s = surf(lk.buffer);
+    const struct g2_surf *s = NULL;
     int aux = is_aux(lk.buffer), w32 = is32(lk.mode), pipe = lk.pipe && !plain(), y;
-    DWORD stride = w32 ? STRIDE32 : STRIDE16;
+    DWORD n = (DWORD)g2.w * (w32 ? 4 : 2);
 
     for (y = 0; y < g2.h; y++) {
-        const BYTE *row = shadow + (DWORD)y * stride;
+        BYTE *row = wr.p + (DWORD)y * lk.stride;
         const BYTE *pat = w32 ? (const BYTE *)srow32(y) : (const BYTE *)srow16(y);
 
-        if (memcmp(row, pat, (DWORD)g2.w * (w32 ? 4 : 2)))
-            put_row(s, aux, lk.origin == GR_ORIGIN_LOWER_LEFT ? g2.h - 1 - y : y, 0, row, pat, g2.w, pipe);
+        if (same(row, pat, n))
+            continue;
+        if (!s) {
+            s = surf(lk.buffer);                /* najpierw zaległa poprzednia klatka */
+            g2_sync();
+            if (aux || pipe || w32) {
+                g2.zclean = 0;
+                g2_zchanged();
+            }
+        }
+        put_row(s, aux, lk.origin == GR_ORIGIN_LOWER_LEFT ? g2.h - 1 - y : y, 0, row, pat, g2.w, pipe);
+        if (again)
+            memcpy(row, pat, n);
     }
+}
+
+/* Czy gra pisze przez wskaźnik po odblokowaniu. Co ósmy wiersz, za każdym razem inny. */
+static int touched(void)
+{
+    int w32 = is32(lk.mode), y;
+
+    for (y = (int)(g2.frame & 7); y < g2.h; y += 8)
+        if (!same(wr.p + (DWORD)y * lk.stride, w32 ? (const BYTE *)srow32(y) : (const BYTE *)srow16(y),
+                  (DWORD)g2.w * (w32 ? 4 : 2)))
+            return 1;
+    return 0;
+}
+
+/* Na Voodoo adres obrazu jest stały i gry potrafią go używać przez wiele klatek bez odblokowania (Extreme Assault: menu
+ * i ekrany 2D) albo już po nim. Karta kieruje takie zapisy do bieżącego bufora na równi z trójkątami. Tu to, co gra
+ * wpisała do bufora pośredniego, idzie na kartę z każdą zamianą i przed pierwszym trójkątem klatki. */
+
+/* Przed zamianą buforów (after = 0) i po niej, bo blokada bufora przedniego dotyczy już nowego obrazu. 1: gra pisze
+ * wprost do pamięci karty i jej tylny bufor ma zostać pod tym samym adresem. */
+int g2_lfb_swap(int after)
+{
+    if (late && !after && touched()) {
+        g2_once(42, "lfb: gra pisze przez wskaźnik po odblokowaniu");
+        lk.active = 1;
+        late = 0;
+    }
+    if (!lk.active || (lk.buffer == GR_BUFFER_FRONTBUFFER) != after)
+        return 0;
+    if (!wild)
+        tgl_log("lfb: gra trzyma blokadę do zapisu przez zamianę buforów (%s)", lk.shadow ? "bufor pośredni" : "pamięć karty");
+    wild = 1;
+    if (!lk.shadow)
+        return !after && !is_aux(lk.buffer);
+    write_back(1);
+    lk.s = g2.s;
+    g2.held = 1;
+    return 0;
+}
+
+/* Pierwszy trójkąt. Tło pod nim powstało, zanim gra zmieniła stan, stąd ustawienia z chwili zamiany. */
+void g2_lfb_held(void)
+{
+    struct g2_state s = g2.s;
+
+    g2.held = 0;
+    if (!lk.active || !lk.shadow)
+        return;
+    g2.s = lk.s;
+    write_back(1);
+    g2.s = s;
+}
+
+void g2_lfb_close(void) { lk.active = reading = g2.held = late = tame = wild = 0; }
+
+static FxBool lock_read(const struct g2_surf *s, GrBuffer_t buffer, GrOriginLocation_t origin, GrLfbInfo_t *info)
+{
+    int low = origin == GR_ORIGIN_LOWER_LEFT, aux = is_aux(buffer), y;
+
+    reading = 1;
+    if (lk.active && lk.shadow && lk.buffer == buffer)
+        write_back(1);
+    if (aux && (low || g2.zrep) && zread(origin, info))
+        return FXTRUE;
+    g2_sync();
+    if (!low && !(aux && g2.zrep)) {
+        info->lfbPtr = s->mem;
+        info->strideInBytes = s->pitch;
+        return FXTRUE;
+    }
+    if (!room(&rd, STRIDE16 * (DWORD)g2.h))
+        return FXFALSE;
+    for (y = 0; y < g2.h; y++) {
+        WORD *d = (WORD *)(rd.p + (DWORD)y * STRIDE16);
+
+        vcopy(d, s->mem + (DWORD)(low ? g2.h - 1 - y : y) * s->pitch, (DWORD)g2.w * 2);
+        if (aux)
+            depth_row(d, g2.w);
+    }
+    info->lfbPtr = rd.p;
+    info->strideInBytes = STRIDE16;
+    return FXTRUE;
+}
+
+static FxBool lock_write(const struct g2_surf *s, GrBuffer_t buffer, GrLfbWriteMode_t mode, GrOriginLocation_t origin,
+                         FxBool pipe, GrLfbInfo_t *info)
+{
+    int aux = is_aux(buffer), direct;
+
+    late = 0;
+    lk.active = 1;
+    lk.buffer = buffer;
+    lk.mode = mode;
+    lk.origin = origin;
+    lk.pipe = pipe && !aux;
+    direct = !g2.v1 && origin != GR_ORIGIN_LOWER_LEFT && !(aux && g2.zrep) && !lk.pipe
+          && mode == (aux ? GR_LFBWRITEMODE_ZA16 : GR_LFBWRITEMODE_565);
+    lk.stride = direct ? s->pitch : is32(mode) ? STRIDE32 : STRIDE16;
+    lk.shadow = !direct || wild;
+#ifdef G2_DOS                                   /* adres w pamięci karty dopiero, gdy widać, że gra blokady zdejmuje */
+    if (tame < TRUST)
+        lk.shadow = 1;
+#endif
+    if (!lk.shadow) {
+        g2.held = 2;
+        g2_sync();
+        if (aux) {
+            g2.zclean = 0;
+            g2_zchanged();
+        }
+        info->lfbPtr = s->mem;
+        info->strideInBytes = s->pitch;
+        return FXTRUE;
+    }
+    if (!room(&wr, STRIDE32 * (DWORD)g2.h)) {   /* od razu na każdy format, żeby adres się nie zmieniał */
+        lk.active = 0;
+        return FXFALSE;
+    }
+    arm();
+    lk.s = g2.s;
+    g2.held = 1;
+    G2_DIRTY();
+    info->lfbPtr = wr.p;
+    info->strideInBytes = lk.stride;
+    return FXTRUE;
 }
 
 FxBool g2_lfb_region(GrBuffer_t dst, FxU32 x, FxU32 y, GrLfbWriteMode_t fmt, GrOriginLocation_t origin, FxU32 w,
                      FxU32 h, FxBool pipe, FxI32 stride, const void *data)
 {
     const struct g2_surf *s = surf(dst);
+    GrLfbWriteMode_t mode = lk.mode;
     int aux = is_aux(dst), r;
 
     if (!g2.open || !s || x + w > (FxU32)g2.w || y + h > (FxU32)g2.h)
         return FXFALSE;
     if (g2_tracing)
         g2_trace_lfb();
-    if (lk.active)
-        grLfbUnlock(GR_LFB_WRITE_ONLY, lk.buffer);
+    if (lk.active && lk.shadow)
+        write_back(1);
     g2_sync();
     g2.zclean = 0;
+    g2_zchanged();
     lk.mode = fmt;
     pipe = pipe && !aux && !plain();
     for (r = 0; r < (int)h; r++) {
@@ -359,29 +514,49 @@ FxBool g2_lfb_region(GrBuffer_t dst, FxU32 x, FxU32 y, GrLfbWriteMode_t fmt, GrO
         else
             put_row(s, aux, dy, (int)x, row, NULL, (int)w, pipe);
     }
+    lk.mode = mode;
     return FXTRUE;
 }
 
 FX_ENTRY(FxBool) grLfbLock(GrLock_t type, GrBuffer_t buffer, GrLfbWriteMode_t mode, GrOriginLocation_t origin,
                            FxBool pipe, GrLfbInfo_t *info)
 {
-    if (g2_tracing && (type & 1) == GR_LFB_WRITE_ONLY)
+    int write = (type & 1) == GR_LFB_WRITE_ONLY;
+    const struct g2_surf *s;
+
+    if (g2_tracing && write)
         g2_trace_lfb();
-    return lock(type, buffer, mode, origin, pipe, info);
+    if (write && lk.active)
+        grLfbUnlock(GR_LFB_WRITE_ONLY, lk.buffer);
+    s = surf(buffer);
+    if (!g2.open || !info || !s)
+        return FXFALSE;
+    if (origin == GR_ORIGIN_ANY)
+        origin = g2.s.origin;
+    if (mode == GR_LFBWRITEMODE_ANY)
+        mode = is_aux(buffer) ? GR_LFBWRITEMODE_ZA16 : GR_LFBWRITEMODE_565;
+    info->size = sizeof *info;
+    info->writeMode = mode;
+    info->origin = origin;
+    return write ? lock_write(s, buffer, mode, origin, pipe, info) : lock_read(s, buffer, origin, info);
 }
 
 FX_ENTRY(FxBool) grLfbUnlock(GrLock_t type, GrBuffer_t buffer)
 {
+    int *on = (type & 1) == GR_LFB_WRITE_ONLY ? &lk.active : &reading, was = *on;
+
     (void)buffer;
-    if (!lk.active)
-        return FXFALSE;
-    if (lk.shadow && (type & 1) == GR_LFB_WRITE_ONLY && g2.open) {
-        g2_sync();
-        g2.zclean = 0;
-        write_back();
+    if (on == &lk.active && was) {
+        if (lk.shadow && g2.open) {
+            late = wild || tame < TRUST;
+            write_back(late);
+        } else if (is_aux(lk.buffer))
+            g2_zchanged();
+        tame++;
+        g2.held = 0;
     }
-    lk.active = 0;
-    return FXTRUE;
+    *on = 0;
+    return was ? FXTRUE : FXFALSE;
 }
 
 FX_ENTRY(FxBool) grLfbReadRegion(GrBuffer_t src, FxU32 sx, FxU32 sy, FxU32 w, FxU32 h, FxU32 stride, void *dst)
@@ -391,8 +566,9 @@ FX_ENTRY(FxBool) grLfbReadRegion(GrBuffer_t src, FxU32 sx, FxU32 sy, FxU32 w, Fx
 
     if (!g2.open || !s || sx + w > (FxU32)g2.w || sy + h > (FxU32)g2.h)
         return FXFALSE;
+    if (lk.active && lk.shadow && lk.buffer == src)
+        write_back(1);
     g2_sync();
-    g2.zclean = 0;
     for (y = 0; y < h; y++) {
         FxU32 r = g2.s.origin == GR_ORIGIN_LOWER_LEFT ? (FxU32)g2.h - 1 - (sy + y) : sy + y;
         WORD *d = (WORD *)((BYTE *)dst + y * stride);
