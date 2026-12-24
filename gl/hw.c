@@ -364,8 +364,9 @@ static void seg_begin(void)
     tgl_list.base = tgl_list.p = ls.lin[ls.cur];
     tgl_list.end = tgl_list.base + (lim < cap ? lim : cap);
     tgl_list.cap = tgl_list.base + cap;
-    tgl_list.fresh = 1;
+    tgl_list.fresh = TGL_LIST_NEW;
     tgl_list.owner = NULL;
+    tgl_list.p2d = NULL;
     tgl_list.serial++;
     ls.cut = 0;
 }
@@ -560,8 +561,9 @@ static void list_sink(void)
         hwtri_front_discard();
     tgl_list.base = tgl_list.p = list_sink_buf;
     tgl_list.cap = tgl_list.end = list_sink_buf + SINK_WORDS - LIST_SLACK;
-    tgl_list.fresh = 1;
+    tgl_list.fresh = TGL_LIST_NEW;
     tgl_list.owner = NULL;
+    tgl_list.p2d = NULL;
     tgl_list.ok = 0;
     ls.cut = 0;
     ls.flip_in = 0;
@@ -673,8 +675,9 @@ static int list_flush(void)
         tgl_list.end = base + (DWORD)tgl_cfg.listkb * 256u;
         ls.cut = 0;
         ls.flip_in = 0;
-        tgl_list.fresh = 1;
+        tgl_list.fresh = TGL_LIST_NEW;
         tgl_list.owner = NULL;
+        tgl_list.p2d = NULL;
         tgl_list_epoch++;
         return TGL_HW_OK;
     }
@@ -745,8 +748,41 @@ drop:
     ls.flip_in = 0;
     ls.cut = 0;
     tgl_list.p = base;
-    tgl_list.fresh = 1;
+    tgl_list.fresh = TGL_LIST_NEW;
     tgl_list.owner = NULL;
+    tgl_list.p2d = NULL;
+    return r;
+}
+
+/*
+ * sync2d (docs/43, „Zawieszenia układu i ich przyczyna”). Pierwszy trójkąt po operacji 2D układ wstrzymuje, dopóki
+ * silnik 2D nie skończy, ale zapisów rejestrów za tym trójkątem już nie: rysuje się więc ze stanem następnych, a
+ * przy zmianie liczby jednostek tekstur układ potrafi stanąć. TGL_LIST_2D każe następnemu emit_state (hwtri.c)
+ * wysłać zaraz za stanem trójkąt poza ekranem: wstrzymany jest on, a właściwy czeka już na niego. Operacja 2D prosto
+ * za trójkątem też potrafi zatrzymać układ, gdy procesor pisze w tym czasie do pamięci karty, więc między nie idzie
+ * drugi taki trójkąt, w stanie ostatniego narysowanego.
+ */
+DWORD tgl_n2d_after, tgl_n2d_alone, tgl_n2d_stale, tgl_tex_copies;
+
+int tgl_list_room_2d(DWORD words)
+{
+    int r;
+
+    tgl_list_take();
+    if (tgl_cfg.sync2d && tgl_list.p != tgl_list.base && tgl_list.p != tgl_list.p2d)
+        words += TGL_OFF_MAX;
+    r = tgl_list_room(words);
+    if (r != TGL_HW_OK || !tgl_list.ok)
+        return r;
+    if (tgl_list.p != tgl_list.base && tgl_list.p != tgl_list.p2d) {
+        tgl_n2d_after++;
+        if (tgl_list.p2d && tgl_list.p == tgl_list.p2d + 1 + 3 * tgl_list.tri_vw)
+            tgl_list.lone = 1;
+        if (tgl_cfg.sync2d)
+            tgl_list.p = tgl_off_tri(tgl_list.p, tgl_list.tri_cmd, tgl_list.tri_vw, tgl_list.tri_w);
+    }
+    if (tgl_cfg.sync2d)
+        tgl_list.fresh |= TGL_LIST_2D;
     return r;
 }
 
@@ -761,7 +797,7 @@ int tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w,
         || dx + w > 0x7FFF || dy + h > 0x7FFF || sx + w > 0x7FFF || sy + h > 0x7FFF)
         return 0;
     hwtri_bg_flush(1);
-    if (!tgl_list.ok || tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok)
+    if (!tgl_list.ok || tgl_list_room_2d(24) != TGL_HW_OK || !tgl_list.ok)
         return 0;
     cmd = 0xCC000000u | tgl_hw_cmd2d_extra() | TGL_FMT2D(cpp) | 1u;
     p = tgl_list.p;
@@ -776,7 +812,7 @@ int tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w,
     *p++ = TGL_REG(0x2124); *p++ = cmd;
     *p++ = TGL_REG(0x2140); *p++ = 0x00010001u;
     *p++ = TGL_REG(0x2124); *p++ = cmd;
-    tgl_list.p = p;
+    tgl_list.p = tgl_list.p2d = p;
     return 1;
 }
 

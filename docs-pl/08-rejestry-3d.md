@@ -98,6 +98,11 @@ najpierw wysłać trójkąt poza oknem obcinania z tym samym stanem ([43](43-pla
 wcześniejsze trójkąty z tej samej listy, ale prosto za trójkątem układ potrafi na niej stanąć, gdy procesor pisze w tym
 czasie do pamięci karty. Pomaga tylko taki sam trójkąt poza oknem przed operacją albo koniec listy, puste słowa nie.
 
+**Pamięć podręczna tekstur (pewne, 24.12.2026).** Kopia 2D do tekstury jej nie czyści: trójkąt narysowany potem bez zapisu
+rejestrów tekstury czyta starą treść (`GLTEXCP same`: 6304 takie trójkąty i wszystkie złe). Czyści ją zapis bloku rejestrów
+tekstur, także tymi samymi wartościami i także wtedy, gdy kopia jeszcze czeka na silnik 2D (0 złych z 28 800). Nie
+sprawdzono, który rejestr bloku wystarcza. Nowa lista z pełnym stanem też ją czyści.
+
 **Culling.** D3D CULL_CCW (domyślny) oryginał robi w układzie: zapala 0x2C04 bit 27 i bit 16
 komendy. CULL_CW robi na CPU (trójkąt nie trafia do listy). Najpewniej układ odrzuca tylko jedną
 orientację; drugą da się uzyskać zamianą kolejności wierzchołków (do sprawdzenia).

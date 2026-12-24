@@ -94,6 +94,10 @@ struct tgl_cfg {
     int sqclip;     /* 1 = obcinanie trójkątów do kwadratu tekstury z czarnym brzegiem przy
                      * mieszaniu, w którym czerń nic nie zmienia (światła dynamiczne, docs/09).
                      * 2 = dodatkowo obrys RGB dla dużych trójkątów bez mipmap */
+    int sync2d;     /* 1 (domyślnie): trójkąty poza ekranem przed operacjami 2D w liście i po nich (docs/43,
+                     * „Zawieszenia układu”): bez nich pojedynczy trójkąt po zmianie tekstury albo Clear
+                     * potrafi się narysować ze stanem następnych, a układ czasem staje; do tego po kopii do
+                     * tekstury jej rejestry jeszcze raz (tgl_tex_copies); 0: bez tego, do porównań */
 };
 
 extern struct tgl_cfg tgl_cfg;
@@ -157,11 +161,19 @@ struct tgl_list {
     DWORD *p, *end;             /* end: następne sprawdzenie (co listkb), cap: koniec odcinka */
     DWORD *cap;
     DWORD *base;
-    int fresh;                  /* lista pusta od ostatniego uruchomienia: stan od nowa */
+    int fresh;                  /* TGL_LIST_NEW: lista pusta od ostatniego uruchomienia, stan od nowa;
+                                 * TGL_LIST_2D: przed następnym trójkątem trójkąt poza ekranem (sync2d) */
     DWORD serial;               /* rośnie z każdą nową listą (odcinkiem) */
     void *owner;                /* kontekst, którego stan jest w tej liście */
     int ok;                     /* bufory przydzielone */
+    DWORD *p2d;                 /* koniec ostatniej operacji 2D w tej liście albo miejsce pierwszego trójkąta po
+                                 * niej (gdy stan poszedł zaraz za nią); NULL: brak */
+    int lone;                   /* między dwiema operacjami 2D był jeden trójkąt (do licznika) */
+    DWORD tri_cmd;              /* trójkąt ostatniego wysłanego stanu: komenda, */
+    int tri_vw, tri_w;          /* słów na wierzchołek i szerokość celu */
 };
+#define TGL_LIST_NEW    1
+#define TGL_LIST_2D     2
 extern struct tgl_list tgl_list;
 /* Rośnie przy każdym potwierdzonym końcu pracy układu (tgl_list_idle): tekstura użyta przy
  * tej samej wartości może być jeszcze czytana przez układ. */
@@ -196,6 +208,32 @@ void  tgl_list_sync(void);                  /* lista do układu i koniec jego pr
 /* Format piksela w słowie komendy 2D (0x2124 bity 8-15): 1 = 16 bpp, 2 = 32 bpp. Należy do
  * operacji, nie do trybu ekranu (tak liczą go HAL i ICD Tridenta 6077, docs/42). */
 #define TGL_FMT2D(cpp)  ((DWORD)((cpp) >> 1) << 8)
+/* Trójkąt za prawą krawędzią celu o szerokości w (obcina go okno nożyczek), najwyżej TGL_OFF_MAX słów. */
+#define TGL_OFF_MAX 31
+static inline DWORD *tgl_off_tri(DWORD *p, DWORD cmd, int vw, int w)
+{
+    int i, k;
+
+    *p++ = cmd;
+    for (i = 0; i < 3; i++) {
+        *(float *)p++ = (float)w + (i == 1 ? 10.0f : 8.0f);
+        *(float *)p++ = i == 2 ? 2.0f : 0.0f;
+        *p++ = 0;
+        *(float *)p++ = 1.0f;
+        for (k = 4; k < vw; k++)
+            *p++ = 0;
+    }
+    return p;
+}
+/* Miejsce na operacje 2D (words słów); przy sync2d przed nimi trójkąt poza ekranem. Po ich zapisaniu
+ * wołający ustawia tgl_list.p2d na koniec. TGL_HW_OK: jest. */
+int   tgl_list_room_2d(DWORD words);
+/* Liczniki: operacje 2D prosto za trójkątem, pojedyncze trójkąty po operacjach 2D, za którymi zmienia się stan,
+ * i podmiany treści tekstury, za którymi jej rejestry miały te same wartości co przedtem. */
+extern DWORD tgl_n2d_after, tgl_n2d_alone, tgl_n2d_stale;
+/* Rośnie z każdą kopią 2D do tekstury w liście (hwtex.c). Nowe teksele układ czyta na pewno dopiero po zapisie
+ * rejestrów tekstury, także tymi samymi wartościami: ten zapis czyści jego pamięć podręczną (docs/07). */
+extern DWORD tgl_tex_copies;
 /* Kopia silnikiem 2D w liście (bez czekania), cpp = bajtów na piksel (2 albo 4); 1: zapisana. */
 int   tgl_list_copy2d(DWORD dst, int dx, int dy, DWORD src, int sx, int sy, int w, int h, int cpp);
 

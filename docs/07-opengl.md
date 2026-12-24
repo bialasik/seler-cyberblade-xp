@@ -92,7 +92,8 @@ By default, the ICD renders according to OpenGL. The options below improve speed
 | `cpuprof=1` | 0 (off) | W4.0 diagnostics (docs/27), only with `log=1` (`gl/cpuprof.c`): time spent in `glDrawElements` (including Mesa state validation), `draw_prims`, `RunPipeline`, each TNL pipeline stage and vertex build; counts of `glLockArraysEXT` locks, draws with and without a lock, TNL-transformed vertices and repeats in the same lock with identical position and matrix, base shifts and splits, selected `t_vertex` emission variant; `cpuprof:   tnl …` rows from Mesa patch `0004-tnl-draw-liczniki-czasu` counters (array binding, indices, type conversions, `get_space`, `free_space`, `vbo_rebase_prims` including redraws). No image changes. |
 | `guard=1` | **1 (default since 19 Dec 2026)** | W4.1 (docs/27). `guard=0` disables it. Guard band: an indexed triangle that Mesa would clip only against viewport sides goes to the chip unclipped when all vertices lie within `-guardlim`…`guardlim-1` px (default 2048, same as D3D HAL, docs/03), and the viewport contains the scissor rectangle. Requires Mesa patch 0003 (`Driver.Render.ClipTri` before `clip_tri_4` in `clip_elt_triangles`). Quake 3 Z profile: 640×480 27.21 → 26.69 s, 1024×768 54.21 → 53.34 s (p95 60.1 → 58.7 ms). Image: different interpolation for triangles crossing the screen edge (0.1–0.9% of frame pixels, visually indistinguishable). |
 | `guardlim=N` | 2048 | Guard-band limit for `guard=1` (diagnostic). |
-| `texstage=1` | 1 | Updates a texture rectangle that the chip may still be using through an intermediate buffer in card memory and a 2D copy in the list (no chip wait, see “Quake 2”). `texstage=0`: synchronize as before. No image changes (GLBENCH 228). |
+| `texstage=1` | 1 | Updates a texture rectangle that the chip may still be using through an intermediate buffer in card memory and a 2D copy in the list (no chip wait, see “Quake 2”). `texstage=0`: synchronize as before. The image is certain only together with `sync2d=1`. |
+| `sync2d=1` | 1 | Protects 2D operations between triangles of one list: an off-screen triangle before and after a group of copies, and texture registers written again after the texture's contents change. Without it, a triangle after a change can have the wrong or the old texture, and with two texture units the chip sometimes stops (section “Textures changed during a frame: `sync2d`”). Game speed unchanged. |
 | `sgis=1` | 0 | Include `GL_SGIS_multitexture` in `GL_EXTENSIONS` (wrappers for ARB functions are always available). Off by default because Quake 2 3.14 is slower with it (see “Quake 2”). |
 | `bgdefer=1` | **1 (default since 19 Dec 2026)** | W3.1 (docs/27). `bgdefer=0` disables it. After a full Clear of Z16 to 0xFFFF (through the chip), triangles with constant Z=1 (sky with `glDepthRange(1,1)`), LEQUAL and Z writes, no blending, alpha test, stencil, or offset, are stored in RAM instead of the list, with the same state and vertex strips. They are submitted before the first draw that might depend on the background color: blending without EQUAL, color mask, Clear Z, lines and points, swrast, screen copy, Flip, Finish, texture changes. In between, only opaque triangles with LESS/LEQUAL and Z writes, and EQUAL triangles, are allowed, with vertex Z below 0xFFFF by a margin (`zmargin` + G/256; for degenerate and steep triangles, `zmargin`+1 from GLBENCH d). The background is then drawn only where it was not covered, with the same Z as originally. Quake 3 1024×768 Z profile: 56.04 → 54.22 s (24.0 → 24.8 fps), p95 61.0 → 60.0 ms; 640×480: 27.61 → 27.09 s. Image: sky color near occluder edges differs by 1–2 levels in a few dozen pixels per frame (up to 9/255), because the chip computes the texture differently beside pixels rejected by Z; changing draw order in the program itself causes the same effect (GLBENCH n, images 255/256). |
 | `flip=1` | 0 (off) | In fullscreen (window covering the screen, foreground and unobscured, 16 or 32 bpp), SwapBuffers does not copy the image. At the end of the frame list it changes the image start (0x216C) to the buffer just drawn to; the next frame draws to the other buffer only after the chip accepts the change. During Flip, CR51 bit 2 is set (no wait for refresh, as with a copy); on leaving fullscreen, resize, surface loss, or process exit, the desktop is restored. No image changes. Helps only with `lazyfinish=1` when chip-bound: Quake 3 `demo001` 1024×768×16 23.6 → 27.3 fps; 640×480 unchanged (57.0) (`docs/09`). |
@@ -455,7 +456,7 @@ Regression: nine `GLBENCH z` images identical to reference; Quake 3 `demo001` 64
 **Textures changed during a frame** (docs/15, task 01). With multitexture, Quake 2 updates lightmap (`glTexSubImage2D`, e.g. 16×16 in 128×128) before each lit surface when dynamic lights are enabled. ICD then uploaded the whole level and waited for chip completion first: 20,685 uploads (638 MB) in demo, `texload` 6.9 ms/frame, 14 synchronizations and over 100 list starts per frame.
 
 - `hwtex.c` tracks the union of changed level rectangles (`part`, `rect`) and uploads only that region (while `sqclip`/`alphaclip` metadata is still computed over the full level in RAM): 5.4 MB instead of 638 MB.
-- If texture may still be in use (`texstage=1`), texels go to an intermediate card buffer (512×256 at 16 bpp, rows allocated sequentially and freed when list containing the copy completes), and a 2D copy into texture (`tgl_list_copy2d`) is added to the list, so update is ordered with drawing. The 2D command itself carries the pixel format, so this also works with a 32 bpp desktop (checked 23 Dec 2026; the ICD used to limit it to 16 bpp); 8- and 32-bit texels are represented as halves or pairs of 16-bit pixels. GLBENCH 228 (rect changes between draws in a frame, 565, 4444, two units): same image as synchronized path, differences from swrast only from 16-bit rounding; chip texture cache did not show stale texels.
+- If texture may still be in use (`texstage=1`), texels go to an intermediate card buffer (512×256 at 16 bpp, rows allocated sequentially and freed when list containing the copy completes), and a 2D copy into texture (`tgl_list_copy2d`) is added to the list, so update is ordered with drawing. The 2D command itself carries the pixel format, so this also works with a 32 bpp desktop (checked 23 Dec 2026; the ICD used to limit it to 16 bpp); 8- and 32-bit texels are represented as halves or pairs of 16-bit pixels. GLBENCH 228 (rect changes between draws in a frame, 565, 4444, two units): same image as synchronized path, differences from swrast only from 16-bit rounding. No stale texels show here because every quad reads the whole texture (8 KB) and pushes the earlier contents out of the cache (about 4 KB, [40](40-pipelines-and-memory-bus.md)). With a small rectangle the old contents stay in it: section “Textures changed during a frame: `sync2d`”.
 
 **Extensions from game log.** `GL_SGIS_multitexture` (Quake 2 3.14 does not know ARB): wrappers `glSelectTextureSGIS`, `glSelectTextureCoordSetSGIS`, `glMTexCoord2fSGIS` (also `glMultiTexCoord2fSGIS` and `fv` versions) around ARB functions, unit IDs as used by games (0x835E, 0x835F). ICD checks SGIS names before Mesa because `_glapi_get_proc_address` returns an empty entry rather than NULL for unknown names (first version crashed game). With SGIS, Quake 2 updates lightmap at every surface (410 state recalculations per frame instead of 80, about 5.4 µs each) and is slower than two passes, so name is in `GL_EXTENSIONS` only with `sgis=1`. `WGL_EXT_swap_control` (Quake 2 and Quake 3 ask for `wglSwapIntervalEXT`) remains to be done; `WGL_EXT_gamma_control` and `WGL_3DFX_gamma_control` unnecessary (Quake 3: “GAMMA: hardware” through `SetDeviceGammaRamp`; Quake 2 recalculates textures). `GL_S3_s3tc` (Quake 3, compress on upload) needs a DXT compressor in ICD and changes image: separate decision.
 
@@ -489,3 +490,54 @@ Regression: nine `GLBENCH z` images identical to reference; Quake 3 `demo001` 64
 | before, console over half screen | 20.4 | 11.7 | 6.3 |
 | `gl_palette_tex 0` (game without palettes), console | 25.2 | 5.4 | 0.2 |
 | palette hash, no console | 34.0 | 3.5 | 0.2 |
+
+## Textures changed during a frame: `sync2d` (24 Dec 2026)
+
+Texture copies in the list (`texstage=1`) and fills (Clear) have the same weak points of the chip in OpenGL as in Glide ([43](43-glide-plan.md), “Chip hangs and their cause”), plus one of the ICD's own. The option `sync2d=1` in `TRIDGL.INI` (“3D Driver” tab, “Safe texture copies”) removes all three. It is on by default.
+
+| | What happens without the option | What `sync2d=1` does |
+| --- | --- | --- |
+| A | The first triangle after a 2D operation waits for the 2D engine, but register writes behind it do not. A single triangle is therefore drawn with the state of the next ones, and when the number of texture units changes, the chip can stop | an off-screen triangle right after the state of the next triangle; that one gets the wrong state instead |
+| B | A 2D operation right behind a triangle can stop the chip while the CPU writes to card memory | another such triangle before the group of operations, in the state of the last one |
+| C | A copy into a texture does not clear the chip's texture cache. When the next triangle has the same texture registers, the ICD does not send them, and the chip reads the old contents | after every copy, the block of texture registers goes into the list again, even with unchanged values |
+
+A and B are how the chip behaves; C is a bug in the ICD, still there with the option off. Unless the chip hangs, none of them shows in the log, so with `log=1` the line `hwtri: sync2d=…` counts the places where A and C could have happened.
+
+### Evidence: `GLTEXCP`
+
+`tools/tecra/bench/gltexcp.c` uses only ordinary OpenGL calls. Tecra, build of 24 Dec 2026, 640×480×16 window; the 32 bpp row is full screen with Z24S8:
+
+| Test | `sync2d=0` | `sync2d=1` |
+| --- | ---: | ---: |
+| A: one triangle right after K = 1…6 copies, 1200 per K (`img=1 heavy=128`) | 1001, 826, 667, 679, 467, 241 wrong | 0 in 7200 |
+| C: the same texture changed before every triangle (`same=2`) | 6304 wrong in 19,200 | 0 in 19,200 |
+| C, when the other unit's texture changes too | 0 in 9600 | 0 in 9600 |
+| A in 32 bpp, textures in card memory (`full=1 bpp=32 zb=24`, `agptex=0`) | 1012, 826, 739, 617, 497, 533 wrong | 0 in 7200 |
+| random changes as in a game, 45 s (`play=45 seed=11`) | 23 hangs in 92 thousand changes | 0 in 137 thousand |
+
+- **The driver from before these changes** behaves like the new one with `sync2d=0`: 11 hangs in 116 thousand changes in the last test.
+- **A:** one copy is enough when the chip still has work queued (here a 128×128 rectangle).
+- **C is fully repeatable:** the log counted 6304 changes without a register write, and exactly that many triangles were wrong. With triangles 158 px wide, that is 11 out of every 12.
+- **Each half on its own:** the triangle behind the operations removes the wrong triangles (A), the one in front of them does not. Either of them removes the hangs in this test; both stay, because B was measured separately with Glide.
+
+### Games
+
+640×480×16, number of frames in parentheses. Places A and C as counted in the log, from runs with the option on.
+
+| Game | A | C | fps without → with the option |
+| --- | ---: | ---: | ---: |
+| Quake 2, default (633) | 5 | 0 | 52.9 → 53.0 |
+| Quake 2 with multitexture, `sgis=1` (633) | 518 | 5137 | 43.6 → 43.4 |
+| Opposing Force, `blast2` (1925) | 8 | 183 | 30.8 → 30.6 |
+| Quake 3, `demo001` (1346) | 1 | 0 | 57.4 → 57.5 |
+| Serious Sam, intro and demos (4544) | 179 | 0 | 47.0 → 48.1 |
+
+- **Quake 2 with `sgis=1` and without the option hung** in one run out of three, with the registers in the same state as in `GLTEXCP` (0x2120 = 4, 0x2370 = 0x100, 0x2800 = 0x9D400A00). With the option it passed 14 times out of 14.
+- **The image was wrong too:** dark patches on the floor and ceiling when shooting (C), and a single triangle of a pillar with the texture of a grating (A). With the option the whole demo matches `texstage=0`: at most 2 of 1024 samples per frame differ. Without part C it was up to 82.
+- **Opposing Force:** 183 to 326 places C in the whole demo, so old texture contents could appear there in default settings. Whether they were visible is not known: the demo does not play back frame by frame, and runs without the option, with it, and with `texstage=0` differ from each other equally (about 350 of 1600 frames). Repeated runs give 29.7 to 32.0 fps.
+- **Full screen:** Quake 3 at 640×480 with the option runs at 62.0 fps in 16 bpp and 45.8 in 32 bpp, against 61.7 and 46.0 before it ([42](42-opengl-32bpp.md)).
+- `GLBENCH` (46 images): with the option on or off the result equals the previous version, except for a few dozen pixels in four images, which differ just as much between two runs of one version.
+
+### Tests that can hang the chip
+
+A stopped chip blocks the whole of Windows, because the ICD has no reset of its own. Any run with `sync2d=0` in which a game changes textures often must therefore run under the watchdog `GPUWD.EXE` ([05](05-testing-on-the-tecra.md), “Hangs”).

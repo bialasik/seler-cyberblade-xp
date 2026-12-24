@@ -534,6 +534,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         tgl_cfg.guard = GetPrivateProfileIntA("gl", "guard", 1, TGL_INI);
         tgl_cfg.guardlim = GetPrivateProfileIntA("gl", "guardlim", 2048, TGL_INI);
         tgl_cfg.texstage = GetPrivateProfileIntA("gl", "texstage", 1, TGL_INI);
+        tgl_cfg.sync2d = GetPrivateProfileIntA("gl", "sync2d", 1, TGL_INI) != 0;
         tgl_cfg.agptex = GetPrivateProfileIntA("gl", "agptex", 1, TGL_INI);
         tgl_cfg.sgis = GetPrivateProfileIntA("gl", "sgis", 0, TGL_INI);
         tgl_cfg.flip = GetPrivateProfileIntA("gl", "flip", 1, TGL_INI);
@@ -572,11 +573,12 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             exe[0] = 0;
         tgl_log("start: tridgl " __DATE__ " " __TIME__ ", proces %s, null=%d hw=%d vram=%d"
                 " tri=%d dither=%d listkb=%d tex=%d tex32=%d lclear=%d lpresent=%d vreuse=%d lazy=%d"
-                " alphazero=%d earlyclear=%d coverage=%d nokick=%d lodfix=%d sqclip=%d alphacut=%d lazyfinish=%d flip=%d frontsort=%d alphaclip=%d zskip=%d zmargin=%d grid=%d bgdefer=%d guard=%d texstage=%d sgis=%d texstrip=%d agptex=%d flipbufs=%d z16=%d zslice=%d", exe, tgl_cfg.null, tgl_cfg.hw,
+                " alphazero=%d earlyclear=%d coverage=%d nokick=%d lodfix=%d sqclip=%d alphacut=%d lazyfinish=%d flip=%d frontsort=%d alphaclip=%d zskip=%d zmargin=%d grid=%d bgdefer=%d guard=%d texstage=%d sgis=%d texstrip=%d agptex=%d flipbufs=%d z16=%d zslice=%d sync2d=%d", exe, tgl_cfg.null, tgl_cfg.hw,
                 tgl_cfg.vram, tgl_cfg.tri, tgl_cfg.dither, tgl_cfg.listkb, tgl_cfg.tex, tgl_cfg.tex32,
                 tgl_cfg.lclear, tgl_cfg.lpresent, tgl_cfg.vreuse, tgl_cfg.lazy, tgl_cfg.alphazero,
                 tgl_cfg.earlyclear, tgl_cfg.coverage, tgl_cfg.nokick, tgl_cfg.lodfix, tgl_cfg.sqclip, tgl_cfg.alphacut, tgl_cfg.lazyfinish, tgl_cfg.flip, tgl_cfg.frontsort, tgl_cfg.alphaclip, tgl_cfg.zskip, tgl_cfg.zmargin, tgl_cfg.grid, tgl_cfg.bgdefer, tgl_cfg.guard, tgl_cfg.texstage, tgl_cfg.sgis, tgl_cfg.texstrip,
-                tgl_cfg.agptex, tgl_cfg.flipbufs, tgl_cfg.z16, tgl_cfg.zslice);
+                tgl_cfg.agptex, tgl_cfg.flipbufs, tgl_cfg.z16, tgl_cfg.zslice,
+                tgl_cfg.sync2d);
     } else if (reason == DLL_PROCESS_DETACH) {
         tgl_log("koniec procesu");
         tgl_surf_flip_off();

@@ -71,6 +71,9 @@ static const struct opt k_opt[] = {
     { F_GL, "gl", "texstage", 1, 0, 1, L"Staged texture updates",
       L"A texture still in use is updated by a copy in the command list, without waiting "
       L"for the chip. (texstage)" },
+    { F_GL, "gl", "sync2d", 1, 0, 1, L"Safe texture copies",
+      L"For games that change textures while drawing with them: no wrong triangles, no old "
+      L"texture contents and no chip hangs. Speed unchanged. (sync2d)" },
     { F_GL, "gl", "agptex", 1, 0, 1, L"AGP texture overflow",
       L"When video memory is full, new textures go to AGP memory instead of evicting others. "
       L"Quake 3 with highest texture detail about +5%, image unchanged. (agptex)" },
@@ -345,11 +348,11 @@ static LPCDLGTEMPLATE build_template(void)
     int i, ngl = 0, nhal = 0;
 
     tpl_begin(g_tpl, L"3D Driver");
-    tpl_item(BS_GROUPBOX, 6, 4, 122, 180, NO_ID, CLS_BUTTON, L"OpenGL (tridgl.dll)");
+    tpl_item(BS_GROUPBOX, 6, 4, 122, 188, NO_ID, CLS_BUTTON, L"OpenGL (tridgl.dll)");
     tpl_item(BS_GROUPBOX, 132, 4, 114, 125, NO_ID, CLS_BUTTON, L"DirectDraw / Direct3D");
     for (i = 0; i < NOPT; i++) {
         int gl = k_opt[i].file == F_GL, row = gl ? ngl++ : nhal++;
-        /* OpenGL 16 pól w ramce 180, DD/D3D 11 w ramce 125, F_REG razem z HAL-em */
+        /* OpenGL 17 pól w ramce 188, DD/D3D 11 w ramce 125, F_REG razem z HAL-em */
         tpl_item(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138, 16 + row * 10,
                  gl ? 112 : 104, 10, ID_OPT0 + i, CLS_BUTTON, k_opt[i].label);
     }

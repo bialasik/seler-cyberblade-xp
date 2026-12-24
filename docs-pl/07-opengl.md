@@ -123,7 +123,8 @@ obrazu albo odstępstwa od specyfikacji i są domyślnie wyłączone; ustawia si
 | `cpuprof=1` | 0 (wyłączone) | Diagnostyka W4.0 (docs/27), tylko przy `log=1` (`gl/cpuprof.c`): czas `glDrawElements` (z walidacją stanu Mesy), `draw_prims`, `RunPipeline`, każdego etapu potoku tnl i budowy wierzchołków; liczba blokad `glLockArraysEXT`, rysowań z blokadą i bez, wierzchołków liczonych przez TNL i powtórzonych w tej samej blokadzie z tą samą pozycją i macierzą, przesunięć bazy i podziałów, wybrany wariant emisji `t_vertex`; wiersze `cpuprof:   tnl …` z liczników łatki Mesy `0004-tnl-draw-liczniki-czasu` (wiązanie tablic, indeksów, konwersje typów, `get_space`, `free_space`, `vbo_rebase_prims` razem z ponownym rysowaniem). Obraz bez zmian. |
 | `guard=1` | **1 (domyślne od 19.12.2026)** | W4.1 (docs/27). `guard=0` wyłącza. Pas ochronny: indeksowany trójkąt, który Mesa musiałaby obciąć tylko do boków viewportu, idzie do układu bez obcinania, gdy wszystkie wierzchołki mieszczą się w `-guardlim`…`guardlim-1` px (domyślnie 2048, jak D3D HAL-a, docs/03), a viewport obejmuje prostokąt nożyczek. Wymaga łatki Mesy 0003 (`Driver.Render.ClipTri` przed `clip_tri_4` w `clip_elt_triangles`). Quake 3 profil Z: 640×480 27,21 → 26,69 s, 1024×768 54,21 → 53,34 s (p95 60,1 → 58,7 ms). Obraz: inna interpolacja w trójkątach przecinających krawędź ekranu (0,1–0,9 % pikseli klatki, wizualnie bez różnic). |
 | `guardlim=N` | 2048 | Granica pasa ochronnego dla `guard=1` (diagnostyka). |
-| `texstage=1` | 1 | Zmiana prostokąta tekstury, której układ może jeszcze używać, przez bufor pośredni w karcie i kopię 2D w liście (bez czekania na układ, sekcja „Quake 2”). `texstage=0`: synchronizacja jak dawniej. Obraz bez zmian (GLBENCH 228). |
+| `texstage=1` | 1 | Zmiana prostokąta tekstury, której układ może jeszcze używać, przez bufor pośredni w karcie i kopię 2D w liście (bez czekania na układ, sekcja „Quake 2”). `texstage=0`: synchronizacja jak dawniej. Obraz pewny dopiero razem z `sync2d=1`. |
+| `sync2d=1` | 1 | Zabezpiecza operacje 2D między trójkątami jednej listy: trójkąt poza ekranem przed grupą kopii i po niej oraz ponowny zapis rejestrów tekstury po zmianie jej treści. Bez tego trójkąt po podmianie potrafi mieć cudzą albo starą teksturę, a układ przy dwóch jednostkach tekstur czasem staje (sekcja „Podmiany tekstur w trakcie klatki: `sync2d`”). Szybkość gier bez zmian. |
 | `sgis=1` | 0 | `GL_SGIS_multitexture` w `GL_EXTENSIONS` (wrappery na funkcje ARB są zawsze). Domyślnie nie, bo Quake 2 3.14 jest z nim wolniejszy (sekcja „Quake 2”). |
 | `bgdefer=1` | **1 (domyślne od 19.12.2026)** | W3.1 (docs/27). `bgdefer=0` wyłącza. Po pełnym Clear Z16 do 0xFFFF (przez układ) trójkąty ze stałym Z=1 (niebo z `glDepthRange(1,1)`), LEQUAL z zapisem Z, bez mieszania, testu alfa, szablonu i przesunięcia, idą do RAM zamiast do listy, z tym samym stanem i tymi samymi pasami wierzchołków. Wysyłane są przed pierwszym rysowaniem, które mogłoby zależeć od koloru tła: mieszanie bez EQUAL, maska koloru, Clear Z, linie i punkty, swrast, kopia na ekran, Flip, Finish, zmiana tekstur. Po drodze dozwolone tylko trójkąty nieprzezroczyste z LESS/LEQUAL i zapisem Z oraz trójkąty EQUAL, z Z wierzchołków poniżej 0xFFFF z zapasem (`zmargin` + G/256, dla trójkątów zdegenerowanych i stromych `zmargin`+1 z GLBENCH d). Tło rysuje się wtedy tylko tam, gdzie nic go nie zakryło, z tym samym Z co w oryginale. Quake 3 1024×768 profil Z: 56,04 → 54,22 s (24,0 → 24,8 fps), p95 61,0 → 60,0 ms; 640×480: 27,61 → 27,09 s. Obraz: kolor nieba przy krawędziach zasłon różni się w kilkudziesięciu pikselach na klatkę o 1–2 poziomy (do 9/255), bo układ liczy teksturę inaczej obok pikseli odrzuconych testem Z; to samo daje zmiana kolejności rysowania w samym programie (GLBENCH n, obrazy 255/256). |
 | `flip=1` | 0 (wyłączone) | W pełnym ekranie (okno na cały ekran, na pierwszym planie, niczym niezasłonięte, 16 albo 32 bpp) SwapBuffers nie kopiuje obrazu, tylko na końcu listy klatki zmienia początek obrazu (0x216C) na bufor, do którego rysowano; następna klatka rysuje do drugiego bufora, dopiero gdy układ przyjmie zmianę. Na czas Flipa CR51 bit 2 (bez czekania na odświeżenie, jak przy kopii); przy wyjściu z pełnego ekranu, zmianie rozmiaru, utracie powierzchni i końcu procesu ekran wraca na pulpit. Obraz bez zmian. Zysk tylko razem z `lazyfinish=1`, gdy granicą jest układ: Quake 3 `demo001` 1024×768×16 23,6 → 27,3 fps, 640×480 bez zmian (57,0) (`docs/09`). |
@@ -800,8 +801,9 @@ i ponad 100 uruchomień list na klatkę.
   (sprawdzone 23.12.2026, wcześniej ICD ograniczał to do 16 bpp); teksele 8 i 32
   bit jako połówki albo pary pikseli 16 bit. GLBENCH 228 (zmiany prostokątów między
   rysowaniami w klatce, 565, 4444, dwie jednostki): ten sam obraz co przy synchronizacji,
-  różnice wobec swrast tylko z zaokrąglenia 16 bit; pamięć podręczna tekstur układu nie
-  pokazała starych tekseli.
+  różnice wobec swrast tylko z zaokrąglenia 16 bit. Starych tekseli tu nie widać, bo każdy czworokąt
+  czyta całą teksturę (8 KB) i wypycha poprzednią treść z pamięci podręcznej (ok. 4 KB, [40](40-potoki-i-szyna.md)).
+  Przy małym prostokącie zostaje w niej stara treść: sekcja „Podmiany tekstur w trakcie klatki: `sync2d`”.
 
 **Rozszerzenia z logu gry.** `GL_SGIS_multitexture` (Quake 2 3.14 nie zna ARB): wrappery
 `glSelectTextureSGIS`, `glSelectTextureCoordSetSGIS`, `glMTexCoord2fSGIS` (też
@@ -879,3 +881,68 @@ różnic obrazu; test zmiany zawartości palety dalej przeładowuje.
 | `gl_palette_tex 0` (gra bez palet), konsola | 25,2 | 5,4 | 0,2 |
 | skrót palety, bez konsoli | 34,0 | 3,5 | 0,2 |
 
+## Podmiany tekstur w trakcie klatki: `sync2d` (24.12.2026)
+
+Kopie tekstur w liście (`texstage=1`) i wypełnienia (Clear) trafiają w OpenGL na te same słabe punkty układu co w Glide
+([43](43-plan-glide.md), „Zawieszenia układu i ich przyczyna”), a do tego ICD miał jeden własny błąd. Opcja `sync2d=1`
+w `TRIDGL.INI` (zakładka „3D Driver”, „Safe texture copies”) usuwa wszystkie trzy przyczyny. Jest włączona domyślnie.
+
+| | Co się dzieje bez opcji | Co robi `sync2d=1` |
+| --- | --- | --- |
+| A | Pierwszy trójkąt po operacji 2D czeka na silnik 2D, ale zapisy rejestrów za nim już nie. Pojedynczy trójkąt rysuje się więc ze stanem następnych, a przy zmianie liczby jednostek tekstur układ potrafi stanąć | zaraz za stanem następnego trójkąta idzie trójkąt poza ekranem i to on dostaje cudzy stan |
+| B | Operacja 2D prosto za trójkątem potrafi zatrzymać układ, gdy procesor pisze do pamięci karty | drugi taki trójkąt przed grupą operacji, w stanie ostatniego |
+| C | Kopia do tekstury nie czyści pamięci podręcznej tekstur układu. Gdy następny trójkąt ma te same rejestry tekstury, ICD ich nie wysyła i układ czyta starą treść | po każdej kopii blok rejestrów tekstury idzie do listy jeszcze raz, także z tymi samymi wartościami |
+
+A i B to zachowanie układu, C to błąd ICD, który z wyłączoną opcją nadal występuje. Dopóki układ nie stanie, w logu ich
+nie widać, dlatego przy `log=1` wiersz `hwtri: sync2d=…` liczy miejsca, w których A i C mogły się zdarzyć.
+
+### Dowód: `GLTEXCP`
+
+`tools/tecra/bench/gltexcp.c` używa tylko zwykłych wywołań OpenGL. Tecra, wersja z 24.12.2026, okno 640×480×16, a w wierszu
+32 bpp pełny ekran z Z24S8:
+
+| Próba | `sync2d=0` | `sync2d=1` |
+| --- | ---: | ---: |
+| A: jeden trójkąt zaraz po K = 1…6 kopiach, po 1200 na K (`img=1 heavy=128`) | 1001, 826, 667, 679, 467, 241 złych | 0 z 7200 |
+| C: ta sama tekstura zmieniana przed każdym trójkątem (`same=2`) | 6304 złe z 19 200 | 0 z 19 200 |
+| C, gdy zmienia się też tekstura drugiej jednostki | 0 z 9600 | 0 z 9600 |
+| A w 32 bpp, tekstury w pamięci karty (`full=1 bpp=32 zb=24`, `agptex=0`) | 1012, 826, 739, 617, 497, 533 złych | 0 z 7200 |
+| losowe podmiany jak w grze, 45 s (`play=45 seed=11`) | 23 zawieszenia na 92 tys. podmian | 0 na 137 tys. |
+
+- **Sterownik sprzed zmian** zachowuje się tak samo jak nowy z `sync2d=0`: w ostatniej próbie 11 zawieszeń na 116 tys.
+  podmian.
+- **A:** wystarcza jedna kopia, gdy układ ma jeszcze zaległą pracę (tu prostokąt 128×128).
+- **C jest w pełni powtarzalne:** licznik w logu pokazał 6304 podmiany bez zapisu rejestrów i dokładnie tyle było złych
+  trójkątów. Przy trójkątach o boku 158 px to 11 z każdych 12.
+- **Każda część z osobna:** sam trójkąt za operacjami usuwa złe trójkąty (A), sam trójkąt przed nimi nie. Zawieszenia w tej
+  próbie usuwa każdy z nich; oba zostają, bo B zostało zmierzone osobno przy Glide.
+
+### Gry
+
+640×480×16, w nawiasach liczba klatek. Miejsca A i C według licznika w logu, z przebiegów z opcją.
+
+| Gra | A | C | fps bez opcji → z opcją |
+| --- | ---: | ---: | ---: |
+| Quake 2, domyślnie (633) | 5 | 0 | 52,9 → 53,0 |
+| Quake 2 z multiteksturą, `sgis=1` (633) | 518 | 5137 | 43,6 → 43,4 |
+| Opposing Force, `blast2` (1925) | 8 | 183 | 30,8 → 30,6 |
+| Quake 3, `demo001` (1346) | 1 | 0 | 57,4 → 57,5 |
+| Serious Sam, intro i dema (4544) | 179 | 0 | 47,0 → 48,1 |
+
+- **Quake 2 z `sgis=1` bez opcji stanął** w jednym z trzech przebiegów, w tym samym stanie rejestrów co `GLTEXCP`
+  (0x2120 = 4, 0x2370 = 0x100, 0x2800 = 0x9D400A00). Z opcją przeszedł 14 razy na 14.
+- **Obraz też był zły:** ciemne łaty na podłodze i suficie przy strzałach (C) i pojedynczy trójkąt słupa z teksturą kraty (A).
+  Z opcją całe demo zgadza się z `texstage=0`: różnią się najwyżej 2 z 1024 próbek na klatkę, a bez części C różniło się
+  do 82.
+- **Opposing Force:** od 183 do 326 miejsc C na całe demo, więc stara treść tekstury mogła się tam pojawić w zwykłych
+  ustawieniach. Czy było to widać, nie wiadomo: demo nie odtwarza się co do klatki, a przebiegi bez opcji, z opcją i z
+  `texstage=0` różnią się między sobą tak samo (ok. 350 z 1600 klatek). Kolejne przebiegi mają od 29,7 do 32,0 fps.
+- **Pełny ekran:** Quake 3 640×480 z opcją ma 62,0 fps w 16 bpp i 45,8 w 32 bpp, przed nią 61,7 i 46,0
+  ([42](42-opengl-32bpp.md)).
+- `GLBENCH` (46 obrazów): opcja włączona i wyłączona dają to samo co poprzednia wersja, poza kilkudziesięcioma pikselami w
+  czterech obrazach, które różnią się tak samo między dwoma przebiegami jednej wersji.
+
+### Próby grożące zawieszeniem
+
+Zatrzymany układ blokuje cały Windows, bo ICD nie ma własnego resetu. Każdy przebieg z `sync2d=0`, w którym gra często
+podmienia tekstury, trzeba więc puszczać pod strażnikiem `GPUWD.EXE` ([05](05-testy-na-tecrze.md), „Zawieszenia”).

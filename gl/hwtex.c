@@ -706,6 +706,7 @@ static int stage_level(struct ttex *t, int i, const struct gl_color_table *pal)
     st.rec[st.nrec].epoch = tgl_list_epoch;
     st.nrec++;
     st.copies++;
+    tgl_tex_copies++;
     st.bytes += w16 * 2 * h;
     t->used = 1;
     t->used_epoch = tgl_list_epoch;

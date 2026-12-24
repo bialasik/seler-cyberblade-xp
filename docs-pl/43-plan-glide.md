@@ -644,7 +644,8 @@ obraz, a przy włączeniu drugiej jednostki tekstur (0x2D00 bit 7) układ staje.
 | 12 małych kopii i jeden trójkąt (`rsyn`) | zły obraz 60 na 60 | 0 na 100 |
 
 - **Liczy się liczba operacji, nie ich rozmiar.** Jedna zajmuje układowi ok. 1,5 µs, a w kolejce czekają najwyżej
-  dwie. Po jednej kopii błędu nie było, po dwóch zdarza się (2 na 60), po dwunastu jest zawsze.
+  dwie. Po jednej kopii błędu nie było, po dwóch zdarza się (2 na 60), po dwunastu jest zawsze. Gdy układ ma jeszcze
+  zaległe trójkąty, na które kopia czeka, wystarcza jedna (test OpenGL, [07](07-opengl.md)).
 - **Sama przerwa też pomaga:** 64 puste słowa listy usuwają zawieszenia, ale nie wszystkie błędy obrazu, a 128
   usuwa oba.
 - **Kolejność w drugą stronę jest zachowana.** Kopia i wypełnienie czekają na wcześniejsze trójkąty z tej
@@ -686,10 +687,10 @@ wątek (`g2_watch` w `glide/hang.c`), który resetuje układ po 2 s. Używa tylk
 Win16Mutex (sprawdzone na Tecrze). W próbie wątek gry rysował przez GDI przy zatrzymanym układzie: 14 zawieszeń,
 14 udanych resetów, system działał dalej.
 
-**Ten sam układ operacji jest w ICD OpenGL:** kopie poziomów tekstury (`stage_level` w `gl/hwtex.c`) między
-trójkątami jednej listy, a procesor pisze w tym czasie do bufora pośredniego w pamięci karty. Grożą mu więc obie
-przyczyny, także rzadkie zawieszenie (prawdopodobne, w grach tego nie widziałem). Zwykłe czyszczenie ekranu, czyli
-dwa wypełnienia, w pomiarze błędu nie dało. Poprawka w ICD to osobne zadanie.
+**ICD OpenGL miał te same dwie przyczyny (pewne, 24.12.2026)** i jeszcze jedną: po kopii do tekstury, której rejestry się
+nie zmieniły, układ czytał starą treść z pamięci podręcznej. W Glide tego nie było, bo biblioteka po podmianie zawsze
+zapisuje rejestry od nowa (`g2_cb_tex_changed`). Poprawka w ICD jest opcją `sync2d`, domyślnie włączoną; dowody, gry i
+pomiary w [07](07-opengl.md), sekcja „Podmiany tekstur w trakcie klatki: `sync2d`”.
 
 ### Opcje
 

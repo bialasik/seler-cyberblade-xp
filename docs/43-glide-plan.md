@@ -355,7 +355,7 @@ Once the world in Uprising was visible, the chip stopped within the first frames
 | random texture replacement for 20 s (t40) | 5 hangs | 0 |
 | 12 small copies and one triangle (`rsyn`) | wrong image 60 in 60 | 0 in 100 |
 
-- **The number of operations matters, not their size.** Each takes the chip about 1.5 µs, and at most two wait in the queue. One copy never caused an error, two did sometimes (2 in 60), and twelve always did.
+- **The number of operations matters, not their size.** Each takes the chip about 1.5 µs, and at most two wait in the queue. One copy never caused an error, two did sometimes (2 in 60), and twelve always did. When the chip still has triangles queued that the copy must wait for, one is enough (OpenGL test, [07](07-opengl.md)).
 - **A plain gap helps too:** 64 empty list words remove the hangs but not every image error, and 128 remove both.
 - **The order is kept in the other direction.** A copy or a fill waits for earlier triangles in the same list, so the image is right. The chip can still stop there, though (see below).
 
@@ -380,7 +380,7 @@ Copies now go into the current list without ending it, and without the two dummy
 
 The game's own thread can be stuck as well: its GDI or USER call waits together with Windows. A separate thread (`g2_watch` in `glide/hang.c`) therefore watches the chip and resets it after 2 s. It uses only calls that do not need Win16Mutex (checked on the Tecra). In a test where the game thread drew through GDI while the chip was stopped, there were 14 hangs and 14 successful resets, and the system kept running.
 
-**The OpenGL driver has the same sequence:** copies of texture levels (`stage_level` in `gl/hwtex.c`) between triangles of one list, while the CPU writes to the staging buffer in the card's memory. Both causes therefore apply to it, including the rare hang (probable; I have not seen it in games). A normal screen clear, which is two fills, showed no error in the measurements. A fix in the OpenGL driver is a separate task.
+**The OpenGL driver had the same two causes (certain, 24 Dec 2026)** and one more: after a copy into a texture whose registers did not change, the chip read the old contents from its cache. Glide never had that one, because the library always writes the registers again after a change (`g2_cb_tex_changed`). The fix in the OpenGL driver is the option `sync2d`, on by default; evidence, games and measurements are in [07](07-opengl.md), section “Textures changed during a frame: `sync2d`”.
 
 ### Options
 

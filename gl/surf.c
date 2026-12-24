@@ -1025,7 +1025,7 @@ static int present_list(struct tgl_vrb *v, LPDIRECTDRAWCLIPPER c, POINT p, LONG 
             return 0;
     }
     hwtri_bg_flush(1);
-    if (tgl_list_room(24 * rd.h.nCount) != TGL_HW_OK || !tgl_list.ok)
+    if (tgl_list_room(24 * rd.h.nCount + (tgl_cfg.sync2d ? TGL_OFF_MAX : 0)) != TGL_HW_OK || !tgl_list.ok)
         return 0;
     for (i = 0; i < rd.h.nCount; i++) {
         RECT r = rd.r[i];

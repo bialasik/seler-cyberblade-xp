@@ -187,6 +187,7 @@ struct hwtri {
     int ntb;
     DWORD sent_tb[TB_MAX][2];
     int sent_ntb;
+    DWORD sent_copies;              /* tgl_tex_copies przy ostatnim zapisie bloku tekstur */
     GLuint W, H;
     GLfloat mrd;                    /* najmniejsza różnica Z w jednostkach [0, 1] */
     struct gl_renderbuffer *crb, *zrb;
@@ -1125,10 +1126,20 @@ static void eval_viewport(struct hwtri *h)
 
 static DWORD *emit_state(struct hwtri *h, DWORD *p)
 {
-    int full = tgl_list.fresh || tgl_list.owner != h;
+    int full = (tgl_list.fresh & TGL_LIST_NEW) || tgl_list.owner != h;
+    int off = tgl_list.fresh & TGL_LIST_2D, first = 0;
     int i, n = h->opt ? NSTATE : NBASE;
+    int alone = !(tgl_list.fresh & TGL_LIST_NEW) && tgl_list.lone;
+    DWORD *start = p;
 
     tgl_prof_mark();
+    if (tgl_list.p2d) {             /* pierwsza zmiana stanu po operacjach 2D (hw.c, tgl_list_room_2d) */
+        first = p == tgl_list.p2d;
+        if (p == tgl_list.p2d + 1 + 3 * tgl_list.tri_vw)
+            alone = 1;
+        tgl_list.p2d = NULL;
+    }
+    tgl_list.lone = 0;
 
     h->run.next = NULL;             /* także gdy wracamy do tego samego adresu listy */
     for (i = 0; i < n; i++)
@@ -1137,22 +1148,34 @@ static DWORD *emit_state(struct hwtri *h, DWORD *p)
             *p++ = h->regs[i];
             h->sent[i] = h->regs[i];
         }
-    if (h->ntb && (full || h->ntb != h->sent_ntb
-                   || memcmp(h->tb, h->sent_tb, h->ntb * sizeof h->tb[0]))) {
-        for (i = 0; i < h->ntb; i++) {
-            *p++ = REG(h->tb[i][0]);
-            *p++ = h->tb[i][1];
+    if (h->ntb) {
+        int same = !full && h->ntb == h->sent_ntb && !memcmp(h->tb, h->sent_tb, h->ntb * sizeof h->tb[0]);
+        if (same && h->sent_copies != tgl_tex_copies) {
+            tgl_n2d_stale++;                /* nowa treść pod tymi samymi rejestrami (tgl.h) */
+            same = !tgl_cfg.sync2d;
         }
-        memcpy(h->sent_tb, h->tb, h->ntb * sizeof h->tb[0]);
-        h->sent_ntb = h->ntb;
-        h->texblocks++;
+        h->sent_copies = tgl_tex_copies;
+        if (!same) {
+            for (i = 0; i < h->ntb; i++) {
+                *p++ = REG(h->tb[i][0]);
+                *p++ = h->tb[i][1];
+            }
+            memcpy(h->sent_tb, h->tb, h->ntb * sizeof h->tb[0]);
+            h->sent_ntb = h->ntb;
+            h->texblocks++;
+        }
     }
     if (full || h->sent_fmt != h->fmt) {
         *p++ = h->fmt;
         h->sent_fmt = h->fmt;
     }
+    if (alone && p != start)
+        tgl_n2d_alone++;
     tgl_list.fresh = 0;
     tgl_list.owner = h;
+    tgl_list.tri_cmd = h->cmd;
+    tgl_list.tri_vw = h->vw;
+    tgl_list.tri_w = (int)h->W;
     h->dirty = 0;
     /* Nowa lista i każda zmiana stanu przechodzą tędy. Do następnego
      * opróżnienia kolejne trójkąty używają tych samych tekstur. */
@@ -1161,6 +1184,10 @@ static DWORD *emit_state(struct hwtri *h, DWORD *p)
         if (h->tobj[1])
             hwtex_used(h->tobj[1]);
     }
+    if (off)
+        p = tgl_off_tri(p, h->cmd, h->vw, (int)h->W);
+    if (first)
+        tgl_list.p2d = p;           /* tu zacznie się pierwszy trójkąt */
     return p;
 }
 
@@ -1208,6 +1235,7 @@ static int front_ok(struct hwtri *h, const struct vertex_buffer *vb)
     DWORD en = h->regs[S2C04];
     unsigned i;
     if (h->units != 2 || h->opt || h->unfilled || h->zfmt != 0
+        || (tgl_cfg.sync2d && h->spec)      /* jedna długość wierzchołka we wszystkich grupach (tri_vw) */
         || (en & (EN_BLEND | EN_ATEST | EN_ZWRITE | EN_ZTEST)) != (EN_ZWRITE | EN_ZTEST)
         || (h->regs[S2C00] & C00_STENCIL) || ctx->Polygon.OffsetFill
         || ctx->Depth.Func != GL_LEQUAL || h->regs[S2C94] != 0xffffffffu)
@@ -1246,6 +1274,7 @@ static DWORD *front_reserve(struct hwtri *h, const GLfloat *a, const GLfloat *b,
         /* Każda grupa jest samodzielna. Po sortowaniu nie znamy stanu
          * końcowego, więc następny zwykły reserve też wyśle pełny stan. */
         tgl_list.owner = NULL;
+        tgl_list.p2d = NULL;
         p = emit_state(h, p);
         tgl_list.owner = NULL;
     } else {
@@ -1272,7 +1301,8 @@ static inline void tri_commit(struct hwtri *h, DWORD *end)
 static inline DWORD *reserve(struct hwtri *h, DWORD words)
 {
     int dirty = tgl_list.fresh || tgl_list.owner != h || h->dirty;
-    DWORD needed = words + (dirty ? 2 * (NSTATE + h->ntb) + 1 : 0);
+    DWORD needed = words + (dirty ? 2 * (NSTATE + h->ntb) + 1 : 0)
+                   + (RARE(tgl_list.fresh & TGL_LIST_2D) ? TGL_OFF_MAX : 0);
 
     if (RARE(needed > (DWORD)(tgl_list.end - tgl_list.p)))
         tgl_list_room(needed);
@@ -1809,6 +1839,8 @@ static struct {
     DWORD words[BG_WORDS];
     DWORD opens, held, sent, dropped, flushes, closes[BG_NR], steep;
     double area;
+    DWORD tri_cmd;                  /* trójkąt ostatniego stanu w words (jak w tgl_list) */
+    int tri_vw, tri_w;
 } bgq;
 
 void hwtri_bg_flush(int close)
@@ -1830,6 +1862,11 @@ void hwtri_bg_flush(int close)
             memcpy(tgl_list.p, bgq.words, n * sizeof(DWORD));
             tgl_list.p += n;
             tgl_list.owner = NULL;          /* następne rysowanie wyśle pełny stan */
+            tgl_list.fresh &= ~TGL_LIST_2D; /* trójkąt poza ekranem jest za pierwszym stanem tła */
+            tgl_list.p2d = NULL;
+            tgl_list.tri_cmd = bgq.tri_cmd;
+            tgl_list.tri_vw = bgq.tri_vw;
+            tgl_list.tri_w = bgq.tri_w;
             for (i = 0; i < bgq.nhdr; i++) {
                 if (bgq.tex[i][0])
                     hwtex_used(bgq.tex[i][0]);
@@ -1864,19 +1901,25 @@ static void bg_close(int reason)
 static void bg_hold(struct hwtri *h, GLuint e0, GLuint e1, GLuint e2, const GLfloat *v0,
                     const GLfloat *v1, const GLfloat *v2, GLfloat cc)
 {
-    DWORD need = 2 * (NSTATE + h->ntb) + 2 + 3 * h->vw, *p;
+    DWORD need = 2 * (NSTATE + h->ntb) + 2 + 3 * h->vw + (tgl_cfg.sync2d ? TGL_OFF_MAX : 0), *p;
     int vw = h->vw;
 
     if (bgq.used + need > BG_WORDS || (h->bgnew && bgq.nhdr == BG_HDR))
         hwtri_bg_flush(0);
     p = bgq.words + bgq.used;
     if (h->bgnew) {
-        int fresh = tgl_list.fresh;
+        struct tgl_list keep = tgl_list;
         DWORD *s = p;
         tgl_list.owner = NULL;              /* pełny stan, jak w front_reserve */
+        tgl_list.p2d = NULL;
+        /* Tło może trafić do listy prosto za Clear, więc pierwsza grupa ma własny trójkąt poza ekranem. */
+        tgl_list.fresh = tgl_cfg.sync2d && !bgq.used ? TGL_LIST_2D : 0;
         p = emit_state(h, p);
+        bgq.tri_cmd = tgl_list.tri_cmd;
+        bgq.tri_vw = tgl_list.tri_vw;
+        bgq.tri_w = tgl_list.tri_w;
+        tgl_list = keep;
         tgl_list.owner = NULL;
-        tgl_list.fresh = fresh;
         bgq.tex[bgq.nhdr][0] = h->tobj[0];
         bgq.tex[bgq.nhdr][1] = h->tobj[0] ? h->tobj[1] : NULL;
         bgq.nhdr++;
@@ -3041,7 +3084,7 @@ static void hw_start(GLcontext *ctx)
     h->run.next = NULL;
     h->bsv_p = NULL;
     h->sv_limit = VB->Count;
-    h->front_first = h->front = tgl_cfg.frontsort && front_ok(h, VB);
+    h->front_first = h->front = tgl_cfg.frontsort && !(tgl_list.fresh & TGL_LIST_2D) && front_ok(h, VB);
     CPX_END(t0, CPX_START);
 }
 
@@ -3307,6 +3350,11 @@ void hwtri_destroy(struct hwtri *h)
             h->swprims, h->switches, h->clears, h->swclears, h->texblocks, h->reused);
     tgl_log("hwtri: linii %lu, punktów %lu (czworokąty w liście), Clear czworokątem %lu",
             h->lines, h->points, h->qclears);
+    if (tgl_n2d_after || tgl_n2d_alone || tgl_n2d_stale)
+        tgl_log("hwtri: sync2d=%d: operacji 2D prosto za trójkątem %lu, pojedynczych trójkątów po operacjach 2D"
+                " tuż przed zmianą stanu %lu, podmian tekstury bez zmiany jej rejestrów %lu", tgl_cfg.sync2d,
+                tgl_n2d_after, tgl_n2d_alone, tgl_n2d_stale);
+    tgl_n2d_after = tgl_n2d_alone = tgl_n2d_stale = 0;
     if (tgl_cfg.alphaclip == 3)
         tgl_log("alphaband: test=%lu hit=%lu parts=%lu cut_kpx=%lu",
                 h->ab_test, h->ab_hit, h->ab_parts, (DWORD)(h->ab_cut / 1000));
@@ -3465,7 +3513,7 @@ static int list_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWO
     if (!tgl_list.ok || !tgl_vrb_hw(rb, &off, &pitch) || (off & 15) || (pitch & 15)
         || pitch > 0x3FF0 || x < 0 || y < 0 || x + w > 0x7FFF || y + h > 0x7FFF)
         return 0;
-    if (tgl_list_room(24) != TGL_HW_OK || !tgl_list.ok)
+    if (tgl_list_room_2d(24) != TGL_HW_OK || !tgl_list.ok)
         return 0;
     cpp = tgl_vrb_cpp(rb);
     cmd = 0xF0000000u | tgl_hw_cmd2d_extra() | TGL_FMT2D(cpp) | 2u;
@@ -3481,7 +3529,7 @@ static int list_fill(struct gl_renderbuffer *rb, int x, int y, int w, int h, DWO
     *p++ = REG(0x2124); *p++ = cmd;
     *p++ = REG(0x2140); *p++ = 0x00010001u;
     *p++ = REG(0x2124); *p++ = cmd;
-    tgl_list.p = p;
+    tgl_list.p = tgl_list.p2d = p;
     return 1;
 }
 
@@ -3536,6 +3584,8 @@ static int quad_fill(struct hwtri *h, int x, int y, int w, int hh, int color, in
     }
     r[S2C00] = c00;
     r[S2C04] = en;
+    /* Dwa trójkąty w jednym stanie: po operacjach 2D drugi czeka na pierwszy, bez trójkąta poza ekranem. */
+    tgl_list.fresh &= ~TGL_LIST_2D;
     p = reserve(h, 2 * NSTATE + 1 + 2 + 4 * 5);
     n = h->opt ? NSTATE : NBASE;
     for (i = 0; i < n; i++)
@@ -3568,6 +3618,10 @@ static int quad_fill(struct hwtri *h, int x, int y, int w, int hh, int color, in
     p[0] = (CMD_TRI & ~CMD_SLOTS) | CMD_FAN;
     memcpy(p + 1, q[3], 5 * sizeof(DWORD));
     tgl_list.p = p + 6;
+    tgl_list.p2d = NULL;
+    tgl_list.tri_cmd = CMD_TRI;
+    tgl_list.tri_vw = 5;
+    tgl_list.tri_w = (int)h->W;
     h->dirty = 1;
     h->sv_p = NULL;
     return 1;
