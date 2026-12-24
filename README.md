@@ -76,6 +76,11 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.1.13**: DOS games for 3dfx cards run too, if they keep Glide in a separate file. Put
+  `DOS\GLIDE2X.OVL` from the ZIP in the game's folder in place of its own file, and start the game in
+  MS-DOS mode. Archimedean Dynasty runs at 120–137 fps and Extreme Assault at 30 fps, the game's own
+  limit. Windows games for 3dfx cards are as fast as before
+  ([docs/43](docs/43-glide-plan.md#dos-games-glide2xovl-v7)).
 - **v0.1.12**: Glide 3.x is now tested with two games. The Slave Zero demo runs at 69 fps and the
   Diablo II demo at 25 fps, which is the game's own limit. Both also have Direct3D, so they use
   Glide only after you enable it for them ([how](docs/43-glide-plan.md#diablo-ii-and-slave-zero-glide-3x-games)).
@@ -148,7 +153,8 @@ Download the driver ZIP and its SHA-256 checksum from [Releases](https://github.
 Extract the entire ZIP and run `SETUP.EXE`. Keep `T820VID8.EXE` beside it so setup can
 install the original driver if needed. Keep the extracted folder until installation finishes.
 Setup also installs the Glide libraries and both settings pages. `SETUP.EXE /u` removes the driver
-and puts back the Glide libraries that were in `C:\WINDOWS\SYSTEM` before.
+and puts back the Glide libraries that were in `C:\WINDOWS\SYSTEM` before. The library for DOS games
+is in the `DOS` folder; setup does not install it, you copy it to each game yourself.
 
 Pushing a version tag such as `v1.2.3` triggers GitHub Actions. It builds the HAL, ICD, Glide
 libraries, settings pages and installer from that tag, checks the Win98 binaries, then publishes
