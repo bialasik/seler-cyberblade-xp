@@ -23,8 +23,8 @@ def reg(r):
     return 0x7F88000F | ((r - 0x2000) // 4) << 4
 
 
-def frames(path):
-    """Klatki bez dziur: (rejestry na początku, format, pakiety)."""
+def frames(path, loose=False):
+    """Klatki bez dziur: (rejestry na początku, format, pakiety). loose: także te, w których zmienił się znacznik (mogą mieć dziury)."""
     hdr, recs = capdec.records(open(path, "rb").read())
     st, R, cur, out, r0, f0, lm = {}, {}, [], [], None, 0, None
     for r in recs:
@@ -33,7 +33,7 @@ def frames(path):
                 R[a] = v
             cur.append((k, h, tuple(d)))
         if r["id"] == 0x203:
-            out.append((r0, f0, cur) if r0 is not None and lm == r["mark"] else None)
+            out.append((r0, f0, cur) if r0 is not None and (loose or lm == r["mark"]) else None)
             cur, r0, f0, lm = [], dict(R), st.get("fmt", 0), r["mark"]
     return out
 

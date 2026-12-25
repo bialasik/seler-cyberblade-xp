@@ -1,0 +1,115 @@
+# Direct3D: where the driver loses time, and a plan of fixes
+
+26 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL + original 6.50.6046 · [Polish version](../docs-pl/46-plan-direct3d.md)
+
+**Status:** the analysis is finished; nothing in the HAL has been changed yet.
+
+**Conclusion.** Games fall into three groups, each held back by something different. The most time can be recovered where the CPU and the chip wait for each other: the
+original starts the chip only after the whole frame has been built. In Carmageddon 2 this costs about 9 of 32 ms. In fill-limited games (Need for Speed III,
+3DMark 2000) 3–9% is left without changing the image. The rules are general; none of them recognises a game.
+
+## 1. What limits each game
+
+| Program | Frame | Limited by | Time in the driver per frame |
+| --- | --- | --- | --- |
+| Need for Speed III, 1024×768×16, DirectX 5 | 34.2 ms at the start, 32.0 driving | chip, busy 99.5% | Flip 20.6–23.7 ms, `DrawPrimitives2` 1.8–2.9 |
+| 3DMark 2000 Helicopter, three levels, DirectX 7 | 33 / 46 / 105 ms | chip, 99–100% | Flip 21 / 27 / 62, `DrawPrimitives2` 2.0 / 3.3 / 9.6 |
+| 3DMark 2000 Adventure, three levels | 35 / 39 / 43 ms | chip; in High the CPU is close behind | Flip 25 / 18 / 9, `DrawPrimitives2` 1.4 / 3.1 / 5.6 |
+| GTA III, 640×480×16, DirectX 8 | 34 ms (30 fps cap), 39–43 in heavier scenes | CPU | `DrawPrimitives2` 6.5–7.1, 12.7 in heavier scenes |
+| Carmageddon 2 Demo, 640×480×16, DirectX 5 | 31.6 ms | **waiting**: the chip works only 28% of the time | one `Blt` 9.6, five `Lock` 1.4, `DrawPrimitives2` 1.5 |
+| Half-Life: Uplink, 640×480×16, DirectX 6 | median 14.0 ms (72 fps game cap) | game cap | usually about 1; nine small `Blt` in 6 s took 2–38 ms each |
+
+NFS3 ran with the default settings, the others with `z16=1` and `maxq=1`. 3DMark was measured with its game tests only (`m2kgames.py`).
+
+## 2. Points in the driver
+
+| # | What the driver does | Where | Effect | Certainty |
+| --- | --- | --- | --- | --- |
+| 1 | A list starts only once it is closed, and only Flip, `Blt`, `Lock` or filling all 3 MB closes it. `DrawPrimitives2` can start a finished list when the chip is free, but none is finished during a frame | 0xB00BE8D0 (close), 0xB00BE9A4 (start), 0xB00F2140 | The chip idles while the CPU builds the frame. The first synchronisation then waits for all of its work | certain |
+| 2 | `Blt` from system memory (a texture upload) drains the whole queue without checking whether the chip uses the target | 0xB00BBD90 | Stutter when DirectX 5–7 games load textures. `texup` covers only `TEXBLT` | certain for the code; that the small `Blt` calls in Half-Life are textures is probable |
+| 3 | `Lock` with D3D active drains the whole queue whatever the surface | 0xB00B405E | Games that draw gauges into the back buffer wait for the chip every frame | certain |
+| 4 | When blending, the chip reads and writes the target even where alpha is 0 | state set by the game | 3–4% of chip time in Helicopter | certain, measured |
+| 5 | Blending stays on for opaque textures | state set by the game | 5–9% of chip time in NFS3, 0 in 3DMark | certain, [44](44-nfs3-d3d-plan.md) section 4b |
+| 6 | `DrawPrimitives2` re-checks the whole state on every call and calls a function through a pointer for every triangle | 0xB00F2140, 0xB00E2AA0 | About 6–10 µs per call and 0.15–0.45 µs per triangle, including our options | rough figures (fitted to events) |
+| 7 | `maxq` shortens the queue only after `Flip` | `trim_queue` in `hal/newhal.c` | Games that present with `Blt` (Half-Life) keep 3 lists queued, so the image is about 3 frames late | certain |
+| 8 | In a window, Clear and EndScene wait for the chip | [03](03-win98-driver-analysis.md) item 8 | The CPU and the chip do not work in parallel; the `e1` option removes this but is unfinished | certain |
+
+## 3. Plan
+
+| Stage | Change | Who benefits | Expected gain | Image |
+| --- | --- | --- | --- | --- |
+| 1 | The chip starts during the frame (`kick`) | games with a `Lock` or `Blt` every frame, CPU-limited games | Carmageddon 2: 31.6 → about 23 ms (model) | unchanged |
+| 2 | `texup` for `Blt` as well | DirectX 5–7 games that load textures while running | stalls of 2–38 ms disappear; average fps almost unchanged | unchanged |
+| 3 | Alpha test > 0 when blending | games with smoke, trees, particles | Helicopter −0.9 / −2.0 / −5.4 ms (3–4%) | no change beyond chip noise |
+| 4 | No blending for opaque textures (step 3b of [44](44-nfs3-d3d-plan.md)) | NFS3 and similar | NFS3 −1.7 to −2.1 ms (5–9%) | practically unchanged |
+| 5 | `maxq` also when presenting with `Blt` | Half-Life and similar | lower latency, same fps | unchanged |
+| 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | unknown; the upper bound in GTA III is 6–12 ms per frame | unchanged |
+
+Stages 1 and 2 can be deployed together, since both need a Windows restart. 3DMark gains mainly from stage 3: about 3–4% in Helicopter and almost nothing in Adventure.
+
+Point 3 has no stage of its own: after stage 1 a `Lock` has much less to wait for, and skipping the wait would be unsafe. Point 8 (windows) is also left for later, because
+none of the measured games draws in a window and `e1` still needs tests with switching to DOS ([06](06-new-hal-mode.md)).
+
+### Stage 1: the chip starts during the frame
+
+- After each `DrawPrimitives2`: when the ring holds no closed lists, the current list has at least N bytes and the chip is free, close it and start it with the
+  original's functions. The original does the same when a buffer fills up, so chip state carries over between lists (certain from the code).
+- **Do not start while an image change is pending** (0x2120 bit 2 = 0): the original's start can then wait for the screen refresh.
+- **Settle `texup` first,** then close the list, because its journal assigns textures to a list number.
+- **Cost:** in a chip-limited game the queue is not empty, so the check ends after comparing two words in RAM. Read registers only above the threshold. One start costs
+  about 7 µs in the chip and 10 µs of CPU. Pick the threshold by measuring 1, 4 and 16 KB.
+- **Model** (recorded events, chip work spread by command length): waiting drops from about 11 to about 2 ms per frame, and the threshold hardly matters.
+  Stage 2 without stage 1 gives nothing in Carmageddon 2, because the wait moves from `Blt` to `Lock`.
+
+### Stage 2: `texup` for `Blt`
+
+- Copy only a plain upload ourselves: source in system memory, target a texture in video memory, same format and size, no colour key. The original handles the rest.
+- The safety rules already exist in `hal/texup.c`: whether the target is in use, in which list, and whether the running list has a 2D operation after a triangle.
+- Today every `Blt` invalidates the `texup` journal, so this stage also helps games that mix `Blt` and `TEXBLT`.
+- `Lock` on a texture is left for later: the program then writes to video memory whenever it likes, which can hang the chip while it is working ([07](07-opengl.md), cause B).
+
+### Stage 3: alpha test > 0
+
+- Conditions: `SRCALPHA` blending with `INVSRCALPHA` or `ONE`, alpha test turned off by the game, Z writes and stencil off. A pixel with alpha 0 then changes nothing,
+  whatever the texture, so its contents need not be known.
+- Insertion into the command stream and automatic switching off already exist in `hal/dp2.c` (the `opaque` option). The states and a separate benefit counter have to be added.
+
+| 3DMark frame | Today | With alpha test | Pixels differing from the reference (unchanged repeat) |
+| --- | --- | --- | --- |
+| Helicopter Low | 30.46 ms | 29.57 ms | 80 (111) |
+| Helicopter Medium | 49.02 ms | 46.98 ms | 206 (232) |
+| Helicopter High | 125.69 ms | 120.13 ms | 498 (400) |
+| Adventure Low | 40.95 ms | 40.77 ms | 61 (85) |
+| Adventure Medium | 45.27 ms | 45.11 ms | 310 (245) |
+
+For Helicopter High the count is against the repeat. NFS3 turns the alpha test on itself, so it gains nothing here.
+
+### Stage 6: measure first
+
+Part of the `DrawPrimitives2` cost is simply writing the list to AGP memory (588 MB/s), which our own code cannot remove. In Helicopter High that is about 4 of 9.6 ms.
+Before writing anything, replay the same GTA III calls on the Tecra through the original and through a trial loop. If the loop is not at least 30% faster, the stage is dropped.
+
+## 4. Verification
+
+- **Tests on the Mac** (`make -C hal test`): a simulated list ring for stage 1, the same random streams as for `opaque` in stage 3.
+- **On the Tecra after each stage:** Carmageddon 2, GTA III, NFS3, Half-Life and both 3DMark game tests, with and without the option. Also screenshots, and switching to the desktop and back.
+- **Hangs:** stages 1 and 2 change concurrency, so 60 s of the GTA III intro under `D3DHANG.EXE` and the `GDISTRES` loop must pass without a stall.
+- **Criterion:** no game slows down beyond the spread between runs, and the gain is within one third of the table. Only then can an option become the default.
+
+## 5. Tested and rejected
+
+Variants of 3DMark and NFS3 frames replayed in `FRAMEBENCH`:
+
+| Idea | Result |
+| --- | --- |
+| Cutting empty parts of textures (trees, smoke) out of triangles | Helicopter Medium 49.0 → 48.8–54.9 ms, NFS3 from −0.5 to +4.0 ms. The new edges cost more than the pixels saved |
+| Drawing front to back | at most about 2 ms in the 3DMark scenes, and it would mean changing the game's order |
+| Turning off trilinear filtering, dithering, fog | 0 ms in 3DMark |
+| Rotating indices so that triangles share vertices | 0–0.5 ms |
+| Skipping the colour Clear | 1.7 ms in Adventure, but the driver cannot know whether the game will paint the whole screen |
+
+## 6. Tools
+
+- `python3 -I tools/tecra/nfs3/m2kgames.py NAME [-o option=value]`: only the game tests of 3DMark 2000, about 4 min; `-c` records frames with textures.
+- `python3 -I tools/tecra/nfs3/m2kframe.py DIRECTORY PREFIX -v 0,1,7`: a frame in variants for `FRAMEBENCH.EXE`, with the real textures (also from `nfsrun.py -t`).
+- `python3 -I tools/tecra/nfs3/framerun.py DIRECTORY NAME [obraz=0,3]`: runs them on the Tecra under the watchdog and compares the images with the first variant.

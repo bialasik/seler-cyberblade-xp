@@ -22,7 +22,16 @@
 #define REG(r)    (0x7F88000Fu | (((r) - 0x2000u) / 4u) << 4)
 #define BURST(r, n) (0x7FB00000u | (DWORD)(n) << 10 | ((r) - 0x2000u) / 4u)
 
+#ifndef MAX_BYTES
 #define MAX_BYTES (1u << 20)
+#endif
+
+#ifdef PROBE_SIDE                           /* powierzchnia testu: kwadrat albo PROBE_W x PROBE_H */
+#ifndef PROBE_W
+#define PROBE_W PROBE_SIDE
+#define PROBE_H PROBE_SIDE
+#endif
+#endif
 
 static volatile BYTE *M;
 static unsigned long long g_cyc_us;
@@ -200,7 +209,8 @@ static int run(const char *tests)
     d.dwFlags = DDSD_CAPS;
 #ifdef PROBE_SIDE
     d.dwFlags |= DDSD_WIDTH | DDSD_HEIGHT;
-    d.dwWidth = d.dwHeight = PROBE_SIDE;
+    d.dwWidth = PROBE_W;
+    d.dwHeight = PROBE_H;
     d.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_VIDEOMEMORY;
 #else
     d.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE;
@@ -220,8 +230,8 @@ static int run(const char *tests)
     target = d;
     target_off = (DWORD)d.lpSurface - ring->fb;
     if (!ring->fb || !d.lpSurface || !target_off || (target_off & 15)
-        || d.lPitch < 2 * PROBE_SIDE || d.lPitch > 4096 || (d.lPitch & 15)
-        || target_off > (16u << 20) - PROBE_SIDE * d.lPitch
+        || d.lPitch < 2 * PROBE_W || d.lPitch > 4096 || (d.lPitch & 15)
+        || target_off > (16u << 20) - PROBE_H * d.lPitch
         || d.ddpfPixelFormat.dwRGBBitCount != 16 || d.ddpfPixelFormat.dwGBitMask != 0x7e0) {
         IDirectDrawSurface_Unlock(prim, NULL);
         code = 8;
