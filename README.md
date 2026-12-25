@@ -9,7 +9,10 @@ optimized DirectDraw/Direct3D HAL that extends the original Trident driver. Read
   original Toshiba package only has Microsoft's software OpenGL.
 - **`hal/` – `TRID9910.DLL`**: DirectDraw/Direct3D HAL proxy. It loads the original HAL
   (`TRI9910O.DLL`) and, in `new` mode, takes over part of the callbacks (Blt, Lock, Flip,
-  status; `docs/06`). It also gives the ICD access to the chip (`hal/tridicd.h`).
+  status; `docs/06`). In Direct3D games it clips triangles that hang the chip, shortens the queue of
+  waiting frames, skips needless blending and can load textures without stopping the chip
+  ([docs/44](docs/44-nfs3-d3d-plan.md), [docs/45](docs/45-gta3-stalls.md)). It also gives the ICD
+  access to the chip (`hal/tridicd.h`).
 - **`glide/` – `GLIDE2X.DLL`, `GLIDE3X.DLL`, `GLIDE.DLL`**: Glide 2.x, 3.x and 2.1 (for the oldest
   games) drawn directly by the chip, without OpenGL in between.
   Games made for 3dfx cards see a Voodoo 3; games that also have OpenGL or Direct3D see no
@@ -49,6 +52,22 @@ In the [DirectDraw test](docs/06-new-hal-mode.md) with 1 ms of CPU work per fram
 the new HAL cut frame time in half, from **3.33 ms** with the original driver to **1.66 ms**.
 A single Blt call took **1.1–1.2 µs**, down from **8–9 µs**.
 
+### Direct3D games
+
+Measured on the same Tecra. "Without" means without the options named in the second column.
+
+| Game | Test conditions | Without | With |
+| --- | --- | ---: | ---: |
+| [Need for Speed III](docs/44-nfs3-d3d-plan.md) | race start, 1024×768, 16 bpp, default settings (`opaque=1`, `maxq=2`) | 27.5 fps | **29.2 fps** |
+| [Need for Speed III](docs/44-nfs3-d3d-plan.md) | same place, **16-bit Z in older games** also on (`z16=1`) | 27.5 fps | **35.9 fps** |
+| [GTA III](docs/45-gta3-stalls.md) | one minute of the intro, triangle clipping (`guard=1`, on by default) | 6 chip hangs, 48 s in total | **none** |
+| [GTA III](docs/45-gta3-stalls.md) | 8 seconds of the intro, **Smooth texture loading** (`texup=2`, off by default) | 19 hitches | **none** |
+
+The default settings also cut the input lag in full-screen Direct3D games from about five frames to
+three (calculated from the number of waiting frames). Need for Speed III goes back to 32-bit colour at
+every start, so choose 1024×768×16 in its graphics menu to get these speeds. GTA III was tested in the
+intro only, not in longer play in the city.
+
 ### Games for 3dfx Voodoo cards
 
 These programs were tested on the Tecra with default settings at 640×480 (Surf at 1024×768) and a
@@ -76,6 +95,13 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.2.3**: Two of the Direct3D options from v0.2.2 are now on by default. `opaque` skips blending
+  where it changes nothing in the image, and it now turns itself off in games where that gains nothing.
+  `maxq=2` lets fewer finished frames wait for the chip, so controls respond sooner; it keeps the
+  3DMark 2000 score at 1,668 points. The **3D Driver** page has checkboxes for these two and for `texup`
+  and `z16`, which stay off by default. Changes to them work from the next game start, without
+  restarting Windows ([docs/44](docs/44-nfs3-d3d-plan.md),
+  [settings](#directdraw-and-direct3d)).
 - **v0.2.2**: The freezes of about five seconds in the GTA III intro are gone. The chip hangs on
   Direct3D triangles that reach far beyond the screen, and the original driver then waits and resets
   it. The driver now clips such triangles first (`guard`, on by default, for every game): in one minute

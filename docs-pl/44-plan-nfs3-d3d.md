@@ -149,6 +149,8 @@ z 30 s trzyma się tej granicy, więc pomiar nie mówi, ile `maxq` kosztuje w gr
 | `maxq=2` | 27,8 ms | 25,6 ms | 3 | ok. 84 ms |
 | `maxq=1` | 28,2 ms | 26,0 ms | 2 | ok. 56 ms |
 
+Te czasy są z `z16=1`. Z samymi ustawieniami domyślnymi (`opaque=1`, `maxq=2`, `z16=0`) start wyścigu trwa 34,3 ms (29,2 fps), a jazda 32,0 ms (31,2 fps); bez żadnej z opcji start trwa 36,3 ms (27,5 fps).
+
 GTA III, 20 s intro: 34,68 ms z `maxq=2`, 34,68–34,73 ms z `maxq=1`. Kto woli najmniejsze opóźnienie, wpisuje `maxq=1` w `HAL.INI`; zakładka tę wartość zachowuje.
 
 ## 4. Krok 3: bez zbędnego mieszania (`[new] opaque=1`)

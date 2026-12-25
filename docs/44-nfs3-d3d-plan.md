@@ -149,6 +149,8 @@ texture test). "CPU Speed" is not in the table, because it also depends on `guar
 | `maxq=2` | 27.8 ms | 25.6 ms | 3 | about 84 ms |
 | `maxq=1` | 28.2 ms | 26.0 ms | 2 | about 56 ms |
 
+These times are with `z16=1`. With the default settings alone (`opaque=1`, `maxq=2`, `z16=0`) the race start takes 34.3 ms (29.2 fps) and driving 32.0 ms (31.2 fps); with none of the options the race start takes 36.3 ms (27.5 fps).
+
 GTA III, 20 s of the intro: 34.68 ms with `maxq=2`, 34.68–34.73 ms with `maxq=1`. For the lowest latency put `maxq=1` in `HAL.INI`; the settings page keeps that value.
 
 ## 4. Step 3: no needless blending (`[new] opaque=1`)
