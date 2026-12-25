@@ -569,6 +569,7 @@ def cmd_hal_new(conf, args):
         "%s=%d\r\n" % (n, 0 if n in off else 1) for n in names)
     if args.e1:
         text += "e1=1\r\n"
+    text += "".join(o + "\r\n" for o in args.opt)
     sess = connect(conf, args)
     sess.call("PUT", r"C:\TRIDTEST\HAL.INI", data=text.encode("ascii"), timeout=60)
     sess.close()
@@ -1079,6 +1080,8 @@ def main(argv):
                    help="zapis list komend oryginału, KB na znacznik testu (tridcap.h, CAPDUMP.EXE)")
     s.add_argument("--e1", action="store_true",
                    help="eksperyment E1: kontekst D3D w oknie bez opróżniania (docs/06)")
+    s.add_argument("--opt", action="append", default=[], metavar="K=V",
+                   help="dowolny wpis [new], np. z16=1 albo maxq=1 (docs/29)")
     s = sub.add_parser("log", help="logi sterownika na dysku Tecry: on, off albo stan")
     s.add_argument("state", nargs="?", choices=["on", "off"])
     s.add_argument("--only", action="append", choices=[x[0] for x in LOG_INIS])

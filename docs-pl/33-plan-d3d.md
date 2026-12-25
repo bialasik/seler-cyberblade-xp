@@ -489,6 +489,63 @@ czasu całej pustej klatki. Samo czyszczenie w 1024×768 zajęło 3,627 ms.
 - Ścieżka C (wierzchołki pobierane przez układ) była wolniejsza i zawieszała układ; T&L bez dowodu
   w rev. 63 (docs/12, docs/17).
 
+### D9. Need for Speed III: na co idzie czas klatki i co z tym zrobić (25.12.2026)
+
+Gra używa Direct3D 5 (`drivers\dx5\dx5a.dll`), 1024×768, ustawienia grafiki użytkownika bez zmian. Pomiar w wyścigu
+(`tools/tecra/nfs3/d3dprof.py`), a potem nagrane klatki odtworzone na Tecrze w wariantach (`mkframe.py`, `FRAMEBENCH.EXE`
+pod strażnikiem). Odtworzona klatka trwa 35,2 ms, w grze zmierzono 35,6 ms, więc warianty dobrze oddają grę.
+
+**Granicą jest układ (pewne).** Jest zajęty przez 99,3–99,8% czasu. Procesor potrzebuje 8–12 ms na klatkę, resztę czeka w `Flip`.
+
+| Przebieg | Klatka średnio | 95% klatek poniżej | Najdłuższa | Czekanie w `Flip` |
+| --- | --- | --- | --- | --- |
+| 16 bpp, jazda, 8 s | 34,7 ms (28,8 fps) | 43,9 ms | 48,6 ms | 78% |
+| 32 bpp, 45 s | 64,4 ms (15,5 fps) | 78,1 ms | 87,6 ms | 82% |
+
+„Ścinki co kilka sekund” to nie pojedyncze długie klatki, tylko 2–3-sekundowe spadki do 12–13 fps w 32 bpp. Rośnie wtedy prawie
+wyłącznie czas układu (pewne). W nagraniach z jazdy klatka rośnie z 2,2 do 2,8 ekranu pikseli i z 1,7 do 2,9 tys. trójkątów, gdy na
+ekranie jest więcej obiektów; że to ta sama przyczyna co w przebiegu 32 bpp, jest prawdopodobne.
+
+**Gra sama wraca do 32 bpp.** Tryb 16 bpp wybrany w menu działa do wyjścia z gry; po następnym uruchomieniu w `config.dat`
+(0x16AC) znów jest 32. Przyczyna nieustalona.
+
+**Podział czasu układu** (ms; z różnic między wariantami, więc przybliżony):
+
+| Część klatki | zwykła, 16 bpp | ciężka, 16 bpp | start wyścigu, 32 bpp |
+| --- | --- | --- | --- |
+| Clear koloru | 1,7 | 1,8 | 3,6 |
+| Clear Z | 3,6 | 3,6 | 3,5 |
+| Geometria i stan | 1,4 | 1,1 | 2,5 |
+| Warstwy bez Z: niebo i ziemia, chmury, wskaźniki | 10,0 | 10,1 | 17,6 |
+| Samochody (dwa przebiegi) | 3,5 | 2,3 | 4,5 |
+| Droga i otoczenie | 15 | 26 | 29 |
+| **Razem** | **35,2** | **44,6** | **60,6** |
+
+**Skąd straty (pewne, z list komend):**
+
+- **Bufor Z ma 32 bity także przy kolorze 16 bpp** (0x2C28 = `0x…23000`: pitch 4096, format 2). Sterownik zgłasza
+  `dwDeviceZBufferBitDepth` = 0x500 (16 i 32), a gra bierze najgłębszy, nie patrząc na głębię koloru.
+- **Mieszanie alfa jest włączone prawie dla wszystkiego**, także dla nieprzezroczystych powierzchni (0x2C04 = `0x029C85C2`), więc
+  układ niepotrzebnie czyta cel. Ok. 1,5–1,7 ekranu z 2,4–3,0 ma alfę wierzchołków 255.
+- Kolejka oryginału jest przy takim obciążeniu pełna: układ rysuje jedną klatkę, a trzy czekają. Od ruchu kierownicą do obrazu mija więc ok. 5 czasów
+  klatki: ok. 180 ms w 16 bpp i 300 ms w 32 bpp (z długości kolejki zmierzonej w [44](44-plan-nfs3-d3d.md), samo opóźnienie niezmierzone).
+
+**Zmierzony zysk** (ms układu na klatkę, najlepszy z trzech przebiegów):
+
+| Wariant | zwykła, 16 bpp | ciężka, 16 bpp | start wyścigu, 32 bpp |
+| --- | --- | --- | --- |
+| dziś | 35,2 | 44,6 | 60,6 |
+| Z16 | 28,8 | 35,6 | 52,0 |
+| Z16, niebo i ziemia bez mieszania | 27,0 | 33,8 | 47,6 |
+| Z16, wszystko z alfą 255 bez mieszania | 23,2 | 28,3 | 40,7 |
+| jw. i mipmapy | 22,1 | 26,6 | 39,5 |
+| jw. i bez Clear koloru | 20,4 | 24,9 | 35,9 |
+
+Czwarty wiersz to górna granica: zakłada, że tekstury przy alfie 255 nie mają przezroczystych miejsc. Treści tekstur w zapisie nie
+ma, więc udział drzew, płotów i podobnych jest nieznany.
+
+**Plan wdrożenia**, z analizą kodu oryginału, opisem zmian, ryzykiem i sposobem sprawdzania: [44](44-plan-nfs3-d3d.md).
+
 ## 4. Kolejność
 
 1. D0.0 (pola AGP), D0.1–D0.4 (własne listy, ok. 1–2 dni) i D0.5 (3DMark w rozbiciu).

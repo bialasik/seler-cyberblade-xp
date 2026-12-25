@@ -171,6 +171,10 @@ Opisy w `docs/09`, kod nieudanych prób w `git stash`:
 
 ## Otwarte tematy
 
+**Direct3D (25.12.2026):** opcje HAL-a `z16` i `maxq` zrobione, domyślnie wyłączone, na Tecrze włączone: Need for Speed III 1024×768×16
+36,3 → 29,8 ms na klatkę, kolejka 3 → 0 czekających klatek. Dalej: wyłączanie zbędnego mieszania ([44](44-plan-nfs3-d3d.md)). Pomiar jednym
+poleceniem: `tools/tecra/nfs3/nfsrun.py`, 3DMark: `mark2000.py` w tym samym katalogu. Kopia poprzedniego HAL-a: `work/tecra/TRID9910-przed-z16.DLL`.
+
 1. **G6, solidność** (`docs/07`): przełączanie na pełnoekranowy DOS w trakcie OpenGL i D3D
    w oknie (E1), zmiany trybu, wygaszony ekran (Blt zwraca `DDERR_SURFACEBUSY`, odczyt pamięci
    karty daje jedynki), długie pętle stabilności, zestaw zgodności OpenGL (glean). Test DOS wymaga

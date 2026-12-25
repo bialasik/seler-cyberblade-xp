@@ -361,6 +361,64 @@ Keep 2D fill. Earlier 4.7 ms forecast came from scaling the time of the whole em
 - 0.19 µs per triangle in original, 4–12% of 3DMark time: does not improve FPS in games waiting for chip.
 - Path C (vertices fetched by chip) was slower and hung the chip; no evidence of T&L in rev. 63 (docs/12, docs/17).
 
+### D9. Need for Speed III: where the frame time goes and what to do about it (25 December 2026)
+
+The game uses Direct3D 5 (`drivers\dx5\dx5a.dll`) at 1024×768 with the user's graphics settings unchanged. It was measured during
+a race (`tools/tecra/nfs3/d3dprof.py`); recorded frames were then replayed on the Tecra in variants (`mkframe.py`, `FRAMEBENCH.EXE`
+under the watchdog). The replayed frame takes 35.2 ms and the game measured 35.6 ms, so the variants represent the game well.
+
+**The graphics chip is the limit (certain).** It is busy 99.3–99.8% of the time. The CPU needs 8–12 ms per frame and spends the
+rest waiting in `Flip`.
+
+| Run | Average frame | 95% of frames below | Longest | Waiting in `Flip` |
+| --- | --- | --- | --- | --- |
+| 16 bpp, driving, 8 s | 34.7 ms (28.8 fps) | 43.9 ms | 48.6 ms | 78% |
+| 32 bpp, 45 s | 64.4 ms (15.5 fps) | 78.1 ms | 87.6 ms | 82% |
+
+The "stutter every few seconds" is not caused by single long frames. It is a drop to 12–13 fps lasting 2–3 seconds at 32 bpp, during
+which almost only the chip time grows (certain). In the driving recordings a frame grows from 2.2 to 2.8 screens of pixels and from
+1,700 to 2,900 triangles when more objects are visible; that this also explains the drops in the 32 bpp run is likely.
+
+**The game returns to 32 bpp by itself.** A 16 bpp mode chosen in the menu lasts until the game exits; after the next start
+`config.dat` (0x16AC) contains 32 again. The cause is not known.
+
+**Chip time by part of the frame** (ms; from differences between variants, therefore approximate):
+
+| Part of the frame | typical, 16 bpp | heavy, 16 bpp | race start, 32 bpp |
+| --- | --- | --- | --- |
+| Color Clear | 1.7 | 1.8 | 3.6 |
+| Z Clear | 3.6 | 3.6 | 3.5 |
+| Geometry and state | 1.4 | 1.1 | 2.5 |
+| Layers without Z: sky and ground, clouds, gauges | 10.0 | 10.1 | 17.6 |
+| Cars (two passes) | 3.5 | 2.3 | 4.5 |
+| Road and surroundings | 15 | 26 | 29 |
+| **Total** | **35.2** | **44.6** | **60.6** |
+
+**Where the losses come from (certain, from the command lists):**
+
+- **The Z buffer is 32-bit even with 16 bpp color** (0x2C28 = `0x…23000`: pitch 4096, format 2). The driver reports
+  `dwDeviceZBufferBitDepth` = 0x500 (16 and 32), and the game takes the deepest one regardless of color depth.
+- **Alpha blending is enabled for almost everything**, including opaque surfaces (0x2C04 = `0x029C85C2`), so the chip reads the
+  target needlessly. About 1.5–1.7 of 2.4–3.0 screens have a vertex alpha of 255.
+- The original driver's queue is full under this load: the chip draws one frame while three wait. A steering input therefore reaches the screen after
+  about 5 frame times: about 180 ms at 16 bpp and 300 ms at 32 bpp (from the queue length measured in [44](44-nfs3-d3d-plan.md); latency itself was not measured).
+
+**Measured gain** (chip ms per frame, best of three runs):
+
+| Variant | typical, 16 bpp | heavy, 16 bpp | race start, 32 bpp |
+| --- | --- | --- | --- |
+| today | 35.2 | 44.6 | 60.6 |
+| Z16 | 28.8 | 35.6 | 52.0 |
+| Z16, sky and ground without blending | 27.0 | 33.8 | 47.6 |
+| Z16, everything with alpha 255 without blending | 23.2 | 28.3 | 40.7 |
+| same plus mipmaps | 22.1 | 26.6 | 39.5 |
+| same without the color Clear | 20.4 | 24.9 | 35.9 |
+
+The fourth row is an upper bound: it assumes that textures drawn with alpha 255 have no transparent areas. The recording does not
+contain texture contents, so the share of trees, fences and similar objects is unknown.
+
+**Implementation plan** with the analysis of the original code, the changes, risks and verification: [44](44-nfs3-d3d-plan.md).
+
 ## 4. Order
 
 1. D0.0 (AGP fields), D0.1–D0.4 (custom lists, about 1–2 days), and D0.5 (3DMark breakdown).

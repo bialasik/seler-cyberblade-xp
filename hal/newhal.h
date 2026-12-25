@@ -36,6 +36,12 @@ int new_original_known(HMODULE original);
  * 2 MTRR1 już WC, 3 przywrócony UC; -1 TRIDMSR.VXD się nie załadował (val = błąd), -2 odczyt
  * nieudany, -3 inny układ MTRR1 (val = base lo), -4 zapis odrzucony. val: base lo MTRR1. */
 long new_agpwc_state(DWORD *val);
+/* Opcja z16 ([new] z16=1, docs/44): po każdym DriverInit zostawia w opisie urządzenia D3D (gd,
+ * D3DHAL_GLOBALDRIVERDATA oryginału) tylko 16-bitowy bufor Z. Dotyczy gier DirectX 5 i starszych,
+ * które biorą głębokość z tego pola; lista ZPixelFormats dla nowszych zostaje bez zmian. Po
+ * wyłączeniu wartość przywraca sam oryginał, bo przy każdym DriverInit wypełnia opis od nowa.
+ * Poza trybem new i przy innym układzie opisu nic nie robi. */
+void new_z16(void *gd);
 /* Włączone grupy podmian (NEW_*), do pamięci współdzielonej. */
 DWORD new_groups(void);
 
@@ -55,5 +61,10 @@ DWORD new_groups(void);
 #define NEW_SCALE3D 0x100u      /* scale3d= skalowanie Blt bez klucza silnikiem 3D (jeden
                                    teksturowany trójkąt, docs/11); wymaga blt=1, domyślnie
                                    wyłączone; czytane w q_params jak qmax */
+#define NEW_Z16    0x200u       /* z16= opis urządzenia D3D zgłasza tylko 16-bitowy Z (new_z16),
+                                   domyślnie wyłączone; czytane przy każdym DriverInit */
+#define NEW_Z16_ON 0x400u       /* nie z HAL.INI: new_z16 zmieniło opis po ostatnim DriverInit */
+/* [new] maxq=N: ile list naraz może mieć układ po Flipie przy D3D, razem z tą, którą rysuje
+ * (docs/44, krok 2); 0 (domyślnie): jak oryginał. Czytane przy pierwszym kontekście D3D. */
 
 #endif

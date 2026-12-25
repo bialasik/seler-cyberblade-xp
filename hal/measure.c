@@ -28,6 +28,9 @@
 A(sizeof(DDHALINFO), 0x1CC);
 A(offsetof(DDHALINFO, GetDriverInfo), 0x1A0);
 A(offsetof(DDHALINFO, lpD3DHALCallbacks), 0x1C4);
+A(offsetof(DDHALINFO, lpD3DGlobalDriverData), 0x1C0);
+A(sizeof(D3DHAL_GLOBALDRIVERDATA), 0xC0);
+A(offsetof(D3DHAL_GLOBALDRIVERDATA, hwCaps.dwDeviceZBufferBitDepth), 0xA4);
 A(sizeof(DDHAL_DDCALLBACKS), 0x30);
 A(sizeof(DDHAL_DDSURFACECALLBACKS), 0x40);
 A(sizeof(DDHAL_DDPALETTECALLBACKS), 0x10);
@@ -403,7 +406,6 @@ int measure_patch(HMODULE original, DWORD context)
         g_ring->mmio = *(DWORD *)(g + G_MMIO);
         g_ring->fb = *(DWORD *)(g + G_FB);
         g_ring->agp = *(DWORD *)(g + G_AGP);
-        g_ring->new_groups = new_groups();
     }
     p = hal_mapsl(*(DWORD *)(g + G_P16));
     if (!p)
@@ -412,6 +414,7 @@ int measure_patch(HMODULE original, DWORD context)
         DDHALINFO *hi = P_HALINFO(p, k);
         if (hi->dwSize != sizeof(DDHALINFO) || !in_text((DWORD)hi->GetDriverInfo))
             continue;
+        new_z16((void *)hi->lpD3DGlobalDriverData);
 #define TAB(ptr, type, first, id) \
         if ((ptr) && ((type *)(ptr))->dwSize == sizeof(type)) \
             n += patch_table((void *)(ptr), (first), sizeof(type) / 4, (id))
@@ -424,5 +427,7 @@ int measure_patch(HMODULE original, DWORD context)
         n += patch_table(hi, offsetof(DDHALINFO, GetDriverInfo) / 4,
                          offsetof(DDHALINFO, GetDriverInfo) / 4 + 1, TRIDEV_TAB_HALINFO);
     }
+    if (g_ring)
+        g_ring->new_groups = new_groups();  /* po new_z16: NEW_Z16_ON */
     return n;
 }

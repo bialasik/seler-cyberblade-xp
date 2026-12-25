@@ -302,6 +302,8 @@ ones.
 |---|---|---|
 | `win2d` | 1 | With one windowed Direct3D context in the program (Tibia 7.6 in game), DirectDraw copies and fills go through Seler's code and the write queue instead of the original driver. Requires **Blt write queue**. Main part of the Tibia 7.6 gain from 15.8 to 26.4 FPS. |
 | `qmax` | 6000 | Write queue limit in thousands of work units; 6000 is about 14 ms of GPU work, allowed range 500–12000. Higher values gained under 1% in Tibia and lengthen the longest wait for Lock and Windows drawing. |
+| `z16` | 0 | 1 reports only a 16-bit Z buffer to DirectX 5 and older games, which otherwise pick the deepest one. Need for Speed III at 1024×768×16: 27.5 → 33.6 fps. Distant surfaces may flicker. DirectX 6 and newer games are not affected. |
+| `maxq` | 0 | Limits how many Direct3D frames wait for the chip in full screen. 1 cuts input lag from about five frames to two; 0 keeps the original behaviour. |
 | `qold` | 0 | 1 selects the older queue cost model, for comparisons (limit capped at 6000). |
 
 ## Test bench (Tecra on the local network)

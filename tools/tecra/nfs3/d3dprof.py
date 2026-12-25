@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""d3dprof.py: gdzie idzie czas klatki w działającej grze D3D (docs-pl/33). Gra działa dalej, nic w niej nie zmienia.
+
+  python3 -I tools/tecra/nfs3/d3dprof.py NAZWA [sekundy=8]
+  python3 -I tools/tecra/nfs3/d3dprof.py -f work/results/nfs3/NAZWA.udp     tylko analiza zapisu
+
+W jednym połączeniu z agentem: zeruje liczniki HAL-a, włącza zdarzenia CALL, uruchamia GPUBUSY.EXE (próbki stanu
+układu co 1 ms, tylko odczyt), zbiera zdarzenia po UDP, wyłącza zdarzenia i pobiera liczniki. Klatka = od Flipa do
+Flipa, który się udał. Czas klatki dzieli na callbacki HAL-a i resztę (gra, runtime D3D, dźwięk, Windows).
+"""
+import argparse
+import os
+import socket
+import struct
+import sys
+import threading
+import time
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import tecractl as T
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+OUT = os.path.join(ROOT, "work", "results", "nfs3")
+MHZ = 847
+FLIP, DP2 = 2 << 8 | 3, 7 << 8 | 5
+
+
+class Listen(threading.Thread):
+    def __init__(self, conf, path):
+        super().__init__(daemon=True)
+        self.ip, self.path, self.stop = conf["agent_ip"], path, False
+        self.u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.u.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+        self.u.bind(("", conf["udp"]))
+        self.u.settimeout(0.3)
+
+    def run(self):
+        with open(self.path, "wb") as f:
+            while not self.stop:
+                try:
+                    d, a = self.u.recvfrom(65536)
+                except socket.timeout:
+                    continue
+                if a[0] == self.ip:
+                    f.write(struct.pack("<dI", time.time(), len(d)) + d)
+
+
+def pct(v, p):
+    v = sorted(v)
+    return v[min(len(v) - 1, int(len(v) * p))]
+
+
+def longs(ms, detail, first):
+    """Ścinki: klatki ponad 1,7 raza dłuższe od mediany sąsiednich 41 i co w nich trwało najdłużej."""
+    out = []
+    for i, m in enumerate(ms):
+        near = pct(ms[max(0, i - 20):i + 21], .5)
+        if m > 1.7 * near and m > near + 15:
+            out.append((i, m, near))
+    span = (detail[-1][1] - first) / MHZ / 1e6
+    print("ścinki: %d w %.0f s, razem %.0f ms ponad zwykły czas" % (len(out), span, sum(m - n for _, m, n in out)))
+    for i, m, near in out[:40]:
+        t0, end, calls = detail[i]
+        best, prev, pid = (0, ""), t0, "Flip"
+        for a, b, cid in calls:
+            best = max(best, (a - prev, "poza HAL-em, po %s przed %s" % (pid, T.cb_name(cid))), (b - a, "w " + T.cb_name(cid)))
+            prev, pid = b, T.cb_name(cid)
+        n = {}
+        for _, _, cid in calls:
+            n[cid] = n.get(cid, 0) + 1
+        flip = sum(b - a for a, b, c in calls if c == FLIP) / MHZ / 1000
+        other = ", ".join("%s %d" % (T.cb_name(c), k) for c, k in n.items() if c not in (FLIP, DP2))
+        print("  %6.1f s  klatka %5.0f ms (zwykle %3.0f), Flip %4.0f ms; najdłużej %4.0f ms %s%s" % (
+            (t0 - first) / MHZ / 1e6, m, near, flip, best[0] / MHZ / 1000, best[1], "; " + other if other else ""))
+
+
+def analyse(path):
+    ev, lost = T.read_udp_events(path)
+    print("zdarzeń %d, zgubione %d" % (len(ev), lost))
+    frames, cur, t0, last = [], {}, None, None
+    calls, first = [], None                     # wywołania bieżącej klatki: (początek, koniec, id)
+    detail = []
+    for seq, typ, tsc, a, b, c, d in ev:
+        if last is not None and seq != last + 1:
+            t0, cur = None, {}                  # dziura w zapisie: ta klatka się nie liczy
+        last = seq
+        if typ != 6:
+            continue
+        first = first or tsc
+        calls.append((tsc, tsc + b, a & 0xFFFF))
+        cid = a & 0xFFFF
+        n = cur.setdefault(cid, [0, 0, 0, 0])
+        n[0] += 1
+        n[1] += b
+        if cid == DP2:
+            n[2] += c & 0x7FFFFF
+            n[3] += d
+        if cid == FLIP and d == 0:
+            end = tsc + b
+            if t0 is not None:
+                frames.append((end - t0, cur))
+                detail.append((t0, end, calls))
+            t0, cur, calls = end, {}, []
+    if not frames:
+        print("brak pełnych klatek")
+        return
+    ms = [f[0] / MHZ / 1000 for f in frames]
+    tot = sum(ms)
+    print("klatek %d, średnio %.1f ms (%.1f fps), mediana %.1f, 95%% %.1f, najdłuższa %.1f ms" % (
+        len(ms), tot / len(ms), 1000 * len(ms) / tot, pct(ms, .5), pct(ms, .95), max(ms)))
+    longs(ms, detail, first)
+    s = {}
+    for _, f in frames:
+        for cid, n in f.items():
+            x = s.setdefault(cid, [0, 0, 0, 0])
+            for i in range(4):
+                x[i] += n[i]
+    hal = 0
+    print("  %-30s %9s %9s %7s" % ("na klatkę", "wywołań", "ms", "%"))
+    for cid, n in sorted(s.items(), key=lambda kv: -kv[1][1]):
+        m = n[1] / MHZ / 1000
+        hal += m
+        ex = "  %d B komend, %d wierzchołków" % (n[2] // len(ms), n[3] // len(ms)) if cid == DP2 else ""
+        print("  %-30s %9.1f %9.2f %6.1f%%%s" % (T.cb_name(cid), n[0] / len(ms), m / len(ms), 100 * m / tot, ex))
+    print("  %-30s %9s %9.2f %6.1f%%" % ("poza HAL-em (gra, runtime)", "", (tot - hal) / len(ms), 100 * (tot - hal) / tot))
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("-f", "--file")
+    a.add_argument("name", nargs="?")
+    a.add_argument("secs", nargs="?", type=int, default=8)
+    a = a.parse_args()
+    if a.file:
+        return analyse(a.file)
+    os.makedirs(OUT, exist_ok=True)
+    base = os.path.join(OUT, a.name)
+    conf = T.load_conf(argparse.Namespace(agent_timeout=30, port=None, conf=None))
+    s = T.wait_agent(conf, 30, quiet=True)
+    li = Listen(conf, base + ".udp")
+    li.start()
+    try:
+        s.call("STATS", 1)
+        s.call("HALEVENTS", 1)
+        try:
+            s.call("RUN", (a.secs + 10) * 1000, 0, "C:\\TRIDTEST",
+                   "C:\\TRIDTEST\\GPUBUSY.EXE C:\\TRIDTEST\\GPUBUSY.TXT %d" % a.secs, timeout=a.secs + 40)
+        finally:
+            s.call("HALEVENTS", 0)
+        _, st = s.call("STATS", 0)
+        _, gb = s.call("GET", "C:\\TRIDTEST\\GPUBUSY.TXT", timeout=30)
+    finally:
+        time.sleep(0.5)
+        li.stop = True
+        li.join()
+        s.close()
+    open(base + ".stats", "wb").write(st)
+    open(base + ".gpu.txt", "wb").write(gb)
+    print(gb.decode("utf-8", "replace"))
+    T.print_stats(T.parse_stats(st), MHZ)
+    analyse(base + ".udp")
+
+
+if __name__ == "__main__":
+    main()

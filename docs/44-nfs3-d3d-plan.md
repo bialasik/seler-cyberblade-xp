@@ -1,0 +1,163 @@
+# Direct3D in Need for Speed III: implementation plan
+
+25 Dec 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · HAL `new` + original 6.50.6046 · [Polish version](../docs-pl/44-plan-nfs3-d3d.md)
+
+**Status: steps 1 and 2 are done and measured on the Tecra** (options `z16` and `maxq`, off by default; results in section 2a). Steps 3 and 4 are open. The measurements and the frame time breakdown are in [33, section D9](33-d3d-plan.md).
+This document analyses the code that has to change and derives the steps from it. The chip limits the game, not the CPU, so the
+plan reduces the chip's work (steps 1 and 3) and the display latency (step 2).
+
+| Step | Change | Frame: typical / heavy 16 bpp / race start 32 bpp | Image | Size of the change |
+| --- | --- | --- | --- | --- |
+| today | | 35.2 / 44.6 / 60.6 ms | | |
+| 1 | report only a 16-bit Z buffer | 28.8 / 35.6 / 52.0 ms | 0.03–0.05% different pixels | a dozen or so lines |
+| 2 | at most one frame in the queue | same; latency halved | unchanged | a few dozen lines |
+| 3a | no blending when there is no texture and alpha = 255 | 27.0 / 33.8 / 47.6 ms | unchanged | new file, `DrawPrimitives2` parser |
+| 3b | the same for opaque textures | down to 23.2 / 28.3 / 40.7 ms | practically unchanged | texture tracking |
+| 4 | make the game remember 16 bpp | today 16 bpp frames are 1.7 times shorter than 32 bpp | | outside the driver |
+
+Times were measured on replayed frames (`FRAMEBENCH.EXE`); each step includes the previous ones.
+
+## 1. What the code analysis showed
+
+For Direct3D our HAL is only a proxy so far: `DrawPrimitives2` reaches the original driver unchanged, and `impl_flip` also hands the
+work to the original while a D3D context is alive (`hal/newhal.c`). Everything below therefore describes the original driver.
+
+| Place | How it works | Meaning for the plan | Confidence |
+| --- | --- | --- | --- |
+| D3D device description | A constant template in the original's data. Every `DriverInit` copies it into the `D3DHAL_GLOBALDRIVERDATA` structure that `DDHALINFO` points to. `dwDeviceZBufferBitDepth` = 0x500 (16 and 32 bits) | Changing one field after `DriverInit` is enough. With the option off, the next `DriverInit` restores the old value by itself | certain |
+| `ZPixelFormats` list | A separate table for DirectX 6 and later: Z16, Z24S8, Z32 | Leave it alone, games look for stencil there | certain |
+| Choice in the game (`dx5a.dll`) | Takes the deepest reported Z: 32, then 24, then 16. It does not check color depth | After step 1 the game will pick Z16 by itself | certain for the game's code |
+| Exception for `NFS3CLASS` | Only changes the number of texture formats (14) | The original has nothing about Z or blending for this game | certain |
+| List ring | 4 buffers according to the original's counter, but in the game 3 closed lists wait besides the one being drawn (measured with `GPUBUSY`, 25 Dec 2026). Flip closes the frame's buffer and waits only when none is free. The next buffer starts when the chip is idle, and only from inside a driver call | When Flip returns, the chip is drawing frame n−3 while n−2, n−1 and n wait | certain: code, docs/05, and each of 1064 Flips in the game waited |
+| Original `GetFlipStatus` and `GetBltStatus` | With a D3D context and command lists, asking whether a Flip or blit has finished always returns "done". The `CANFLIP` query shows a running list transfer but not how many frames are waiting | A program cannot see the queue length, so the driver has to shorten it. NFS3 does not ask anyway (0 calls in the measurements) | certain |
+| `DirectDrawLagFix` in the game | Calls `SetAppCompatData` in `DDRAW.DLL`, a function from newer Windows versions | Most likely does nothing on Windows 98; the measurements show no trace of it | likely |
+| `ALPHABLENDENABLE` | Changes bit 1 in the shadow copy of register 0x2C04, sent before the next primitive | Inserting state into the command stream is enough, without touching the original's context | certain |
+| **Dithering** | With blending enabled the original turns dithering off (bit 0 of register 0x2C04) | **Once blending is off, dithering could come back and change the image.** Step 3 must turn it off explicitly | certain |
+| `DrawPrimitives2` data | From the command buffer the original takes only the address, offset and length | We can pass our own corrected copy | certain |
+| Calls made by the game | 111–180 per frame, typically 78 B of commands (5358 B at most) and about 35 vertices; flags 0x9, 0xC, 0x8, never `EXECUTEBUFFER` | Copying is cheap and the vertices are in system memory | certain, event recording |
+
+## 2. Step 1: 16-bit Z only (`[new] z16=1`)
+
+- In `new_init`, after every `DriverInit`: for both devices take `DDHALINFO.lpD3DGlobalDriverData`, check `dwSize` (0xC0) and keep only
+  `DDBD_16` in `hwCaps.dwDeviceZBufferBitDepth`. Do nothing if that bit is not there.
+- Read the option at every `DriverInit`, like `bus128`.
+- The option changes the image, so by project rule it is off by default. Enable it on the Tecra after testing.
+- The rule is general, with no per-game detection: it affects every game that chooses Z from this field (DirectX 5 and older), also at 32 bpp.
+
+**Checked:** the runtime reads the field after our change. `ZCAPS.EXE` with `z16=1`: the DirectX 5, 6 and 7 interfaces return `dwDeviceZBufferBitDepth`
+= 0x400 instead of 0x500, and the format list (Z16, Z24S8, Z32) stays the same. With the option off again, the next program sees 0x500.
+
+**Effect on other games** (read from the code of `D3DIM.DLL`, `D3DIM700.DLL`, `DDRAW.DLL` and `D3D8.DLL` from the Tecra and of the games; the field and the list were also checked on the Tecra):
+
+| Games | Where Z comes from | Effect of the option | Certainty |
+| --- | --- | --- | --- |
+| DirectX 6, 7 and 8 | the `ZPixelFormats` list. The runtime uses the field only when the driver gives no list, and ours does | none: Z24S8, Z32 and stencil stay, and there is no gain either | certain for the runtime |
+| DirectX 5 and older, taking the deepest Z (32, 24, 16) | the field | Z16. NFS3 (`dx5a.dll`), Carmageddon 2 Demo (`d3d.bdd`, `hardware_d3d.bdd`) and two 3dfx demos (`race.exe`, `wiz.exe`) choose this way | certain for the game code |
+| DirectX 5 and older, taking Z16 | the field, or fixed | none | certain |
+
+- The runtime does not compare the Z buffer with this field: `CreateDevice` and a render target change check only the color depth. Creating Z24 or Z32 therefore still works.
+- **Precision.** With the near plane at 1 m and the far plane at 1000 m, one Z16 step is 4 cm at a distance of 50 m, 15 cm at 100 m and 1.4 m at 300 m. With
+  the near plane at 0.1 m it is about 10 times larger. Surfaces closer together than that can flicker: road markings, distant buildings, flight simulators.
+- **Gain** goes to games limited by fill. Measured only in NFS3. In OpenGL the same chip goes from 15.5 to 21.3 fps at 32 bpp (Quake 3,
+  1024×768, Z24S8 → Z16, [42](42-opengl-32bpp.md)). At 1024×768 the buffer takes 1.5 MB instead of 3 MB, which leaves more room for textures.
+- **Rejected: following the color depth** (Z16 only at 16 bpp). A game may read the field before it sets its mode, and the result would depend
+  on the desktop depth (likely).
+
+**Risk:** flickering of distant surfaces in some DirectX 5 games. A game that accepts only a 32-bit Z buffer may not start; none of those checked
+does. Before the option becomes the default, go through NFS3 and Carmageddon 2 Demo (old path) and 3DMark 2000 (new path, must stay unchanged).
+
+## 2a. Results in the game (25 Dec 2026)
+
+NFS3, 1024×768×16, `nfsrun.py` (same track, car standing at the start for 5 s, then full throttle for 8 s), chip busy in 99.1–99.7% of samples:
+
+| Options | Start | Driving | Flip (waiting), start |
+| --- | --- | --- | --- |
+| old HAL | 35.6 ms | | 22.8 ms |
+| none | 36.3 ms (27.5 fps) | 34.7 ms (28.8 fps) | 22.7 ms |
+| `z16=1` | 29.8 ms (33.6 fps) | 28.3 ms (35.3 fps) | 16.3 ms |
+| `maxq=1` | 36.0 ms (27.7 fps) | 33.8 ms (29.6 fps) | 24.7 ms |
+| both | 29.8 ms (33.6 fps) | 28.3 ms (35.4 fps) | 17.4 ms |
+
+At 1024×768×32 both options shorten the frame at the start from 60.4 to 52.9 ms (plan: 52.0) and while driving from 59.5 to 51.3 ms. Latency
+there drops from about 300 to about 105 ms.
+
+Other programs, both options against none:
+
+| Program | Result | Notes |
+| --- | --- | --- |
+| 3DMark 2000 (DirectX 7, Z16, 1024×768×16) | 1664 against 1668 points (−0.2%) | without the options the score equals the old HAL |
+| Carmageddon 2 Demo (DirectX 5, 640×480×16) | chip busy 25.8 against 33.6% of the time, frame 34.8 against 39.9 ms | the starting place is random, so the frame times are only indicative; image correct |
+
+Carmageddon 2 ends with a program error at the same address on exit, with and without the options. Switching NFS3 from the race to the desktop
+and back works. The `GPUWD.EXE` watchdog was not used: with a D3D context it does nothing, and the original driver resets the chip itself.
+
+The predicted 28.8 ms came out as 29.8 ms, within the accepted 10%. The opponents and the exact start moment differ slightly between runs, so
+differences below 1 ms mean nothing. The screenshots show no image errors.
+
+## 3. Step 2: shorter queue (`[new] maxq=N`)
+
+- In `impl_flip`, after the original Flip returns with a live D3D context and lists enabled: count the buffers that are closed but not
+  started yet (from `RVA_KICKBUF` to `RVA_CURBUF`) and start them with the original's function (RVA 0xE9A4) until at most `N − 1` are
+  left. That function waits for the chip to become idle by itself.
+- `N` = 1: the chip draws the current frame and nothing waits. `N` = 4: as today. Option missing: as today.
+- The addresses are known only for HAL 6.50.6046, so the same version check applies as for the rest of `new` mode.
+
+Before the measurement the simulation assumed 4 frames from input to display. There are really 5, so the gain is larger than in the first version of
+the plan. Latency is counted from the return of Flip to the end of drawing the next frame, from the queue length and the frame time:
+
+| Run (race start, 1024×768×16) | Frame | Lists waiting after Flip | Frames to display | Latency |
+| --- | --- | --- | --- | --- |
+| no options | 36.3 ms | 3 | 5 | about 180 ms |
+| `maxq=1` | 36.0 ms | 0 | 2 | about 72 ms |
+| `z16=1`, `maxq=1` | 29.8 ms | 0 | 2 | about 60 ms |
+
+In none of the 1052 frames did the CPU work longer than the chip, which is why the shorter queue costs nothing here.
+
+**Risk:** in games where the CPU sometimes takes longer than the chip, `maxq=1` removes the reserve and can lower the frame rate. It costs 0.2%
+in 3DMark 2000, so the values 2 and 3 were not measured.
+
+## 4. Step 3: no needless blending (`[new] opaque=1`)
+
+A new file `hal/dp2.c` and a `DrawPrimitives2` entry in the replacement table. The original receives a corrected copy of the stream.
+
+1. **Track state** per context: blending and its factors, dithering, the texture handle, and the alpha operations of the first stage.
+2. **Treat a group as opaque** when blending is `SRCALPHA`/`INVSRCALPHA`, all its vertices have alpha 255, and:
+   - 3a: there is no texture;
+   - 3b: the texture has no texels below full alpha, and the alpha operation is a selection or a multiplication.
+3. **Insert before the group** `ALPHABLENDENABLE=0` and `DITHERENABLE=0`, then restore the game's values after it. Always restore them at the end of the call.
+4. **Pass the stream unchanged** when it contains an unknown command, a state block or the `EXECUTEBUFFER` flag.
+5. **After the call, restore** the fields of the call structure (buffer, offset, length) and recompute `dwErrorOffset`.
+
+The alpha test stays as it is. The copy buffer must be in a shared section because the HAL runs in many processes; Win16Mutex protects it.
+
+**Additionally for 3b:** check texture alpha after changes (`Blt`, `Lock`/`Unlock`, the `TEXBLT` command) and store the result with the handle
+from `CreateSurfaceEx`. Reading card memory is slow, so do it once per texture, preferably from the source during upload. Before building
+this, count in the running game how many 1555 and 8888 textures really are opaque. The stated gain assumes all of them.
+
+## 5. Step 4: the game returning to 32 bpp
+
+Choosing 16 bpp is saved in `config.dat` on exit (0x16AC = 16), but after the next start the file contains 32 again. The place in `nfs3.exe`
+that changes it is unknown. The simplest experiment is to check the file right after the start and after entering the Graphics menu. Until
+then, select 1024×768×16 in the menu at every start.
+
+## 6. Order and verification
+
+1. Steps 1 and 2 together in one HAL build, as separate options. One Windows restart.
+2. Step 3a, then the texture count, then 3b.
+
+After each step, with the option on and off:
+
+- NFS3 at 16 and 32 bpp: `d3dprof.py` (frame time, waiting in Flip, `DrawPrimitives2` time), a list recording and a screenshot.
+- 3DMark 2000 and `D3DBENCH`: no slowdown. No image differences except with `z16`.
+- Exit, restart, and switching to the desktop and back.
+- The first run under the `GPUWD.EXE` watchdog.
+
+A step is accepted when the frame time measured in the game is within 10% of the table at the top.
+
+## 7. Rejected
+
+- **Driver-generated mipmaps:** 1.1–1.7 ms, different image, more memory.
+- **Shorter geometry and fewer state writes:** all geometry with state is 1.1–2.5 ms.
+- **Lower CPU cost:** it is not the limit, and `DrawPrimitives2` takes 1.5–2.4 ms per frame.
+- **Skipping the color Clear:** 1.7–3.6 ms, but the driver cannot know in advance that the game will paint the whole screen.
+- **Our own `DrawPrimitives2` from scratch** (N3 in [06](06-new-hal-mode.md)): the steps above deliver the gain without it.

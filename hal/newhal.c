@@ -120,6 +120,9 @@
 #define RVA_KICKBUF  0x5CA80u               /* opis następnego bufora do uruchomienia */
 #define RVA_BUFTAB   0x5CAA0u               /* opisy po 0x18 B: +0 AGP, +4 początek, +0x14 następny */
 #define RVA_P        0x5CB88u               /* P (dane DirectDraw sterownika), adres płaski */
+#define RVA_KICKNEXT 0x0E9A4u               /* funkcja bez argumentów: gdy bufor pod RVA_KICKBUF jest
+                                               zamknięty (+0xC), czeka na bezczynność układu, uruchamia
+                                               go i przechodzi do następnego */
 #define SRCCOPY_ROP 0x00CC0020u
 
 /* Stan we wspólnej sekcji: callbacki przychodzą z różnych procesów, a silnik jest jeden. */
@@ -144,6 +147,7 @@ static volatile int g_nbusy, g_busy_all;    /* g_busy_all: zbiór przepełniony,
 static volatile DWORD g_q_cost;             /* praca zlecona od ostatniej bezczynności (Q_MAX_COST) */
 static volatile int g_q_d3d;                /* kolejkę włączyliśmy przy kontekście D3D (win2d) */
 static int g_win2d = 1;                     /* [new] win2d=, czytane przy pierwszym kontekście D3D */
+static DWORD g_maxq;                        /* [new] maxq=, czytane przy pierwszym kontekście D3D */
 static int g_crtc_mmio;                     /* CRTC przez lustro portów VGA w MMIO */
 static volatile int g_flip_pending;         /* nasz Flip mógł jeszcze nie wejść na ekran */
 static volatile DWORD g_flip_old;           /* fpVidMem schodzącego z ekranu (nowy tylny bufor) */
@@ -668,6 +672,7 @@ static DWORD impl_context_create(void *data, CB1 orig)
     orig_handoff();
     if (!g_contexts) {
         g_win2d = GetPrivateProfileIntA("new", "win2d", 1, MODE_FILE) != 0;
+        g_maxq = GetPrivateProfileIntA("new", "maxq", 0, MODE_FILE);
         if (!g_pending)
             q_params();
     }
@@ -1905,6 +1910,31 @@ static void set_novsync(int on)
         __atomic_fetch_and((volatile DWORD *)(g_G + G_FLAGS56), ~F56_NOVSYNC, __ATOMIC_SEQ_CST);
 }
 
+/* maxq (docs/44, krok 2): oryginał po Flipie zostawia zamknięte listy w pierścieniu, więc układ
+ * rysuje jedną klatkę, a do dwóch następnych czeka i obraz spóźnia się o ten czas. Uruchamiamy je
+ * po kolei funkcją oryginału, która przed każdą czeka na bezczynność układu, aż zostanie ich
+ * najwyżej maxq - 1. Listy zamyka też Blt, więc limit liczy listy, a nie klatki. Bez Windows na
+ * ekranie (DOS w pełnym ekranie) rejestrów nie ruszamy. */
+static void trim_queue(void)
+{
+    typedef void (*KICKNEXT)(void);
+    DWORD cur, e, left, nbuf, n = 0;
+
+    if (!g_maxq || (g56() & (F56_BACKGROUND | F56_VGA_DOS | F56_NO_CMDLIST)))
+        return;
+    nbuf = *(volatile DWORD *)(g_orig + RVA_NBUF);
+    cur = *(volatile DWORD *)(g_orig + RVA_CURBUF);
+    e = *(volatile DWORD *)(g_orig + RVA_KICKBUF);
+    if (!cur || !e || nbuf > TRIDICD_LISTS)
+        return;
+    for (; e && e != cur && n < nbuf; n++)
+        e = *(volatile DWORD *)(e + 0x14);
+    if (e != cur)                           /* nie ten pierścień: nic nie robić */
+        return;
+    for (left = n; left > g_maxq - 1; left--)
+        ((KICKNEXT)(g_orig + RVA_KICKNEXT))();
+}
+
 #define FLIP_OK_FLAGS (DDFLIP_WAIT | DDFLIP_NOVSYNC | DDFLIP_DONOTWAIT)
 
 static DWORD impl_flip(void *data, CB1 orig)
@@ -1921,8 +1951,12 @@ static DWORD impl_flip(void *data, CB1 orig)
     else if (g_groups & NEW_FORCEVSYNC)
         f->dwFlags &= ~DDFLIP_NOVSYNC;      /* diagnoza: zawsze z vsync, także gdy aplikacja nie chce */
     if (g_contexts || !cur || !tgt || special(cur) || special(tgt) || (f->dwFlags & ~FLIP_OK_FLAGS)
-        || (*(volatile DWORD *)(g_G + G_FLAGS62) & 0xC))
-        return call_orig(orig, data);       /* nakładki, przeplot, stereo, inna ścieżka ekranu */
+        || (*(volatile DWORD *)(g_G + G_FLAGS62) & 0xC)) {
+        DWORD r = call_orig(orig, data);    /* nakładki, przeplot, stereo, inna ścieżka ekranu */
+        if (g_contexts && tgt && !special(tgt) && r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK)
+            trim_queue();
+        return r;
+    }
     g = g56();
     if (g & F56_BACKGROUND) {
         f->ddRVal = DD_OK;                  /* jak oryginał */
@@ -2015,6 +2049,17 @@ IMPL new_impl_for(DWORD id)
         if (k_impl[k].id == id && (!k_impl[k].group || (g_groups & k_impl[k].group)))
             return k_impl[k].impl;
     return NULL;
+}
+
+void new_z16(void *gd)
+{
+    D3DHAL_GLOBALDRIVERDATA *d = gd;
+
+    if (!g_G || !(g_groups & NEW_Z16) || !d || d->dwSize != sizeof *d
+        || !(d->hwCaps.dwDeviceZBufferBitDepth & DDBD_16))
+        return;
+    d->hwCaps.dwDeviceZBufferBitDepth = DDBD_16;
+    g_groups |= NEW_Z16_ON;
 }
 
 DWORD new_groups(void)
@@ -2181,6 +2226,9 @@ int new_init(HMODULE original, BYTE *g)
     /* Po każdym DriverInit (pierścień oryginału jest wtedy pusty): poza D3D oryginał na MMIO. */
     if (!g_contexts)
         orig_mmio(1);
+    g_groups &= ~(NEW_Z16 | NEW_Z16_ON);
+    if (GetPrivateProfileIntA("new", "z16", 0, MODE_FILE))
+        g_groups |= NEW_Z16;
     bus128_apply();
     agpwc_apply();
     icd_publish();
