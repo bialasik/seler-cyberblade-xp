@@ -8,9 +8,9 @@
  *   = {CLSID}, HKCR\CLSID\{CLSID}\InProcServer32 = TRIDCFG.DLL, ThreadingModel = Apartment
  * (cfg/tridcfg.reg). Pola wyboru odpowiadają przełącznikom z docs/29-driver-settings.md:
  * OpenGL w C:\TRIDTEST\TRIDGL.INI [gl] (ICD czyta przy starcie programu), DirectDraw/Direct3D
- * w C:\TRIDTEST\HAL.INI (HAL czyta przy DriverInit, czyli po restarcie Windows), PCIRetryOff
- * w tConfig klucza sterownika (czyta go oryginalny .drv przy starcie Windows). Wartość równa
- * domyślnej jest usuwana z INI, żeby plik zawierał tylko odstępstwa.
+ * w C:\TRIDTEST\HAL.INI (HAL czyta przy starcie Windows; opcje F_GAME przy starcie gry),
+ * PCIRetryOff w tConfig klucza sterownika (czyta go oryginalny .drv przy starcie Windows).
+ * Wartość równa domyślnej jest usuwana z INI, żeby plik zawierał tylko odstępstwa.
  *
  * Bez CRT (jak HAL), szablon okna budowany w pamięci; napisy jako UTF-16 w źródle, do funkcji
  * ANSI zamieniane przez WideCharToMultiByte(CP_ACP) (polskie litery w Win98 PL, CP1250).
@@ -117,13 +117,25 @@ static const struct opt k_opt[] = {
       L"Experiment: windowed D3D without flushing the pipeline. Faster in a window; "
       L"switching to DOS not tested. Needs a Windows restart. (e1)" },
     { F_HAL, "new", "agpwc", 1, 0, 0, L"AGP textures WC",
-      L"Write-combining for AGP texture memory (CPU MTRR1 to WC via TRIDMSR.VXD): loading "
-      L"textures into AGP about 65 -> 540 MB/s. Helps only games that keep textures in AGP. "
-      L"Experimental. Windows restart. (agpwc)" },
-    { F_HAL, "new", "scale3d", 1, 0, 0, L"3D engine stretch",
+      L"Write-combining for AGP texture memory via TRIDMSR.VXD: loading textures into AGP about "
+      L"65 -> 540 MB/s. Helps only games that keep textures there. Experimental. Windows restart. "
+      L"(agpwc)" },
+    { F_GAME, "new", "scale3d", 1, 0, 0, L"3D engine stretch",
       L"Stretched DirectDraw copies drawn by the 3D engine as one textured triangle instead "
       L"of hundreds of 2D copies (Tibia 7.6). Same image in tests. Experimental, needs \"Own "
-      L"Blt\". Takes effect at the next game start. (scale3d)" },
+      L"Blt\". Next game start. (scale3d)" },
+    { F_GAME, "new", "texup", 2, 0, 0, L"Smooth texture loading",
+      L"Textures that a Direct3D game loads while you play no longer stop the chip. GTA III: no "
+      L"more short hitches. New option, tested with few games. Next game start. (texup=2)" },
+    { F_GAME, "new", "maxq", 1, 0, 0, L"Lower input lag",
+      L"Full-screen Direct3D: at most one frame queued for the chip instead of four, so the "
+      L"game reacts sooner to your controls. Next game start. (maxq=1)" },
+    { F_GAME, "new", "opaque", 1, 0, 0, L"Skip needless blending",
+      L"Direct3D triangles without a texture are drawn without blending where it changes "
+      L"nothing. Need for Speed III 33.8 -> 35.8 fps, image unchanged. Next game start. (opaque)" },
+    { F_GAME, "new", "z16", 1, 0, 0, L"16-bit Z in older games",
+      L"DirectX 5 and older games get a 16-bit Z buffer. Need for Speed III 27.5 -> 33.6 fps. "
+      L"Distant surfaces may flicker. Next game start. (z16)" },
     /* Wartość tekstowa w podkluczu tConfig klucza sterownika; czyta ją oryginalny .drv. */
     { F_REG, NULL, "PCIRetryOff", 1, 0, 0, L"PCI retry off",
       L"The card no longer makes the chipset retry CPU writes: writes to video memory 116 -> "
@@ -197,14 +209,17 @@ static const char *ini_of(const struct opt *o)
 
 int opt_read(const struct opt *o)
 {
+    int v;
+
     if (o->file == F_REG)
         return reg_read(o->key);
-    if (o->file == F_HAL && o->key[0] == 'm') {         /* [hal] mode */
+    if (o->file == F_HAL && o->sec[0] == 'h') {         /* [hal] mode */
         char m[16];
         GetPrivateProfileStringA("hal", "mode", "orig", m, sizeof m, HAL_INI);
         return lstrcmpiA(m, "new") == 0;
     }
-    return (int)GetPrivateProfileIntA(o->sec, o->key, o->def, ini_of(o)) == o->on;
+    v = (int)GetPrivateProfileIntA(o->sec, o->key, o->def, ini_of(o));
+    return o->file == F_GAME ? v != o->off : v == o->on;    /* texup=1 i maxq=2 też są włączone */
 }
 
 int ini_write(const char *file, const char *sec, const char *key, int v, int def)
@@ -221,7 +236,9 @@ int opt_write(const struct opt *o, int checked)
 {
     if (o->file == F_REG)
         return reg_write(o->key, checked);
-    if (o->file == F_HAL && o->key[0] == 'm') {
+    if (o->file == F_GAME && opt_read(o) == checked)
+        return 0;                       /* wpisana ręcznie inna wartość (texup=1, maxq=2) zostaje */
+    if (o->file == F_HAL && o->sec[0] == 'h') {
         int old = opt_read(o);
         WritePrivateProfileStringA("hal", "mode", checked ? "new" : "orig", HAL_INI);
         return old != checked;
@@ -257,7 +274,8 @@ static INT_PTR CALLBACK page_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         load_page(dlg, 0);
         set_text(GetDlgItem(dlg, ID_HELP),
                  L"Select an option to see its description. OpenGL changes take effect the next "
-                 L"time a program starts; DirectDraw and Direct3D after a Windows restart.");
+                 L"time a program starts; DirectDraw and Direct3D options say when. Settings are "
+                 L"in C:\\TRIDTEST: TRIDGL.INI and HAL.INI.");
         return TRUE;
     case WM_COMMAND: {
         int id = LOWORD(wp), code = HIWORD(wp);
@@ -277,12 +295,12 @@ static INT_PTR CALLBACK page_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             int i, hal = 0;
             for (i = 0; i < NOPT; i++)
                 if (opt_write(&k_opt[i], IsDlgButtonChecked(dlg, ID_OPT0 + i) == BST_CHECKED)
-                    && k_opt[i].file != F_GL)
+                    && (k_opt[i].file == F_HAL || k_opt[i].file == F_REG))
                     hal = 1;
             if (hal) {
                 char t[160], c[64];
-                WideCharToMultiByte(CP_ACP, 0, L"DirectDraw and Direct3D changes take effect "
-                                    L"after you restart Windows.", -1, t, sizeof t, NULL, NULL);
+                WideCharToMultiByte(CP_ACP, 0, L"Some of these changes take effect after "
+                                    L"you restart Windows.", -1, t, sizeof t, NULL, NULL);
                 WideCharToMultiByte(CP_ACP, 0, L"3D Driver", -1, c, sizeof c, NULL, NULL);
                 MessageBoxA(dlg, t, c, MB_OK | MB_ICONINFORMATION);
             }
@@ -349,20 +367,17 @@ static LPCDLGTEMPLATE build_template(void)
     int i, ngl = 0, nhal = 0;
 
     tpl_begin(g_tpl, L"3D Driver");
-    tpl_item(BS_GROUPBOX, 6, 4, 122, 188, NO_ID, CLS_BUTTON, L"OpenGL (tridgl.dll)");
-    tpl_item(BS_GROUPBOX, 132, 4, 114, 125, NO_ID, CLS_BUTTON, L"DirectDraw / Direct3D");
+    tpl_item(BS_GROUPBOX, 6, 3, 122, 184, NO_ID, CLS_BUTTON, L"OpenGL (tridgl.dll)");
+    tpl_item(BS_GROUPBOX, 132, 3, 114, 164, NO_ID, CLS_BUTTON, L"DirectDraw / Direct3D");
     for (i = 0; i < NOPT; i++) {
         int gl = k_opt[i].file == F_GL, row = gl ? ngl++ : nhal++;
-        /* OpenGL 17 pól w ramce 188, DD/D3D 11 w ramce 125, F_REG razem z HAL-em */
-        tpl_item(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138, 16 + row * 10,
+        /* OpenGL 17 pól w ramce 184, DD/D3D 15 w ramce 164, F_REG razem z HAL-em */
+        tpl_item(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138, 14 + row * 10,
                  gl ? 112 : 104, 10, ID_OPT0 + i, CLS_BUTTON, k_opt[i].label);
     }
-    tpl_item(BS_GROUPBOX, 132, 131, 114, 60, NO_ID, CLS_BUTTON, L"Description");
-    tpl_item(SS_LEFT, 138, 141, 104, 48, ID_HELP, CLS_STATIC, L"");
-    tpl_item(SS_LEFT, 6, 194, 176, 28, NO_ID, CLS_STATIC,
-             L"Settings: C:\\TRIDTEST\\TRIDGL.INI, HAL.INI and the display driver key (PCI "
-             L"retry). Defaults: as listed in docs/29 (new HAL on).");
-    tpl_item(BS_PUSHBUTTON | WS_TABSTOP, 186, 194, 60, 14, ID_DEFAULTS, CLS_BUTTON, L"&Defaults");
+    tpl_item(BS_PUSHBUTTON | WS_TABSTOP, 186, 171, 60, 14, ID_DEFAULTS, CLS_BUTTON, L"&Defaults");
+    tpl_item(BS_GROUPBOX, 6, 188, 240, 36, NO_ID, CLS_BUTTON, L"Description");
+    tpl_item(SS_LEFT, 12, 197, 230, 25, ID_HELP, CLS_STATIC, L"");
     return (LPCDLGTEMPLATE)g_tpl;
 }
 

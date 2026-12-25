@@ -123,8 +123,11 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
 
 - Pola wyboru: 17 opcji OpenGL z `TRIDGL.INI` [gl] (`guard`, `bgdefer`, `alphaclip=2`, `lodfix`,
   `dither`, `tex32`, `sqclip`, `alphazero`, `earlyclear`, `texstage`, `sync2d`, `agptex`, `lazyfinish`, `flip`,
-  `flipbufs`, `sgis`, `log`) i 10 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
-  `status`, `queue`, `e1`, `agpwc`, `scale3d`). Pole „Description” pokazuje opis zaznaczonej opcji.
+  `flipbufs`, `sgis`, `log`) i 14 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
+  `status`, `queue`, `e1`, `agpwc`, `scale3d`, a od 25.12.2026 także `texup`, `maxq`, `opaque` i `z16`). Pole
+  „Description” pokazuje opis zaznaczonej opcji.
+- „Smooth texture loading” zapisuje `texup=2`, „Lower input lag” `maxq=1`. Wpisane ręcznie `texup=1` albo `maxq=2`
+  też są widoczne jako zaznaczone i zostają, dopóki nie zmieni się tego pola.
 - Pole „PCI retry off” (20.12.2026) w grupie DirectDraw/Direct3D: wartość tekstowa
   `PCIRetryOff` = „1” w podkluczu `tConfig` klucza sterownika (`Display\NNNN`, w którym
   `DEFAULT\drv` = `trid9910.drv`; na Tecrze `0001`); puste pole usuwa wpis. Czyta ją oryginalny
@@ -132,12 +135,15 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
   procesora do pamięci karty 116 → ok. 195 MB/s, gry bez zmian (docs/33). Domyślnie wyłączone,
   jak u Tridenta; na Tecrze włączone od 20.12.2026.
 - „Zastosuj” zapisuje do INI tylko wartości inne niż domyślne (domyślną usuwa). Zmiany OpenGL
-  działają od następnego startu programu, HAL-a po restarcie Windows (zakładka o tym informuje).
+  działają od następnego startu programu, `scale3d`, `texup`, `maxq`, `opaque` i `z16` od następnego startu gry,
+  a pozostałe opcje HAL-a po restarcie Windows (zakładka przypomina o nim tylko po zmianie takiej opcji).
 - „Defaults” ustawia wartości domyślne z tego dokumentu, z nowym HAL-em włączonym (`mode=new`),
   czyli wyłącza też `novsync`.
 - Instalacja na Tecrze: `TRIDCFG.DLL` do `C:\WINDOWS\SYSTEM`, `regedit /s TRIDCFG.REG`. Okno
   właściwości ekranu trzyma bibliotekę, więc przed podmianą trzeba je zamknąć.
-- Sprawdzone na Tecrze 19.12.2026: zakładka widoczna, napisy mieszczą się w polach.
+- Sprawdzone na Tecrze 19.12.2026: zakładka widoczna, napisy mieszczą się w polach. 25.12.2026, po dodaniu czterech pól
+  Direct3D (opis przeniesiony na dół strony): pola i opisy się mieszczą, „Zastosuj” wpisuje i usuwa nowe opcje, a „Defaults”
+  je wyłącza (`cfg/tests/uidrive.c`).
 
 **Zakładka „Glide”** (`cfg/glidepg.c`, 23.12.2026) zapisuje `C:\TRIDTEST\GLIDE.INI`, które biblioteki
 `GLIDE2X.DLL`, `GLIDE3X.DLL` i `GLIDE.DLL` czytają przy starcie gry. Zasady wyboru są w

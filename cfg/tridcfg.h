@@ -11,8 +11,9 @@
 #define HAL_INI   "C:\\TRIDTEST\\HAL.INI"
 #define GLIDE_INI "C:\\TRIDTEST\\GLIDE.INI"
 
-/* F_GL: TRIDGL.INI [gl], F_HAL: HAL.INI, F_REG: tConfig, F_GLIDE: GLIDE.INI [glide] */
-enum { F_GL, F_HAL, F_REG, F_GLIDE };
+/* F_GL: TRIDGL.INI [gl], F_HAL: HAL.INI (po restarcie Windows), F_GAME: HAL.INI (od następnego
+ * startu gry), F_REG: tConfig, F_GLIDE: GLIDE.INI [glide] */
+enum { F_GL, F_HAL, F_GAME, F_REG, F_GLIDE };
 
 struct opt {
     int file;

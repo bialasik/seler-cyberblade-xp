@@ -116,6 +116,19 @@ In none of the 1052 frames did the CPU work longer than the chip, which is why t
 **Risk:** in games where the CPU sometimes takes longer than the chip, `maxq=1` removes the reserve and can lower the frame rate. It costs 0.2%
 in 3DMark 2000, so the values 2 and 3 were not measured.
 
+**GTA III, a game limited by the CPU** (25 Dec 2026, the same 30 s of the intro, `gtarun.py -s 30 -p 3`, two runs each in the order
+without, with, with, without; `z16`, `opaque` and `texup=2` on):
+
+| | without `maxq` | `maxq=1` |
+| --- | --- | --- |
+| Average frame | 34.17 and 34.17 ms | 34.27 and 34.27 ms (+0.3%) |
+| Frames longer than 45 ms | 6 and 6 | 7 and 7 |
+| Flip, average | 1.3 ms | 2.0–2.3 ms |
+| Samples with more than one list waiting for the chip | 14–18% | 0% |
+
+Almost all of the cost falls in one three-second scene that the chip limits anyway (38.5 → 39.2 ms). The game has a 30 fps limit and stays at
+it for about 20 of the 30 s, so this does not show what `maxq` costs in a CPU-limited game without such a limit.
+
 ## 4. Step 3: no needless blending (`[new] opaque=1`)
 
 **Step 3a is done.** The command parser is in `hal/dp2.c` (no Windows calls), the

@@ -116,6 +116,19 @@ W żadnej z 1052 klatek procesor nie pracował dłużej niż układ, dlatego kr�
 **Ryzyko:** w grach, w których procesor co jakiś czas pracuje dłużej niż układ, `maxq=1` odbiera zapas i może obniżyć fps. W 3DMark 2000
 kosztuje 0,2%, więc wartości 2 i 3 nie były mierzone.
 
+**GTA III, czyli gra ograniczana przez procesor** (25.12.2026, te same 30 s intro, `gtarun.py -s 30 -p 3`, po dwa przebiegi w kolejności
+bez, z, z, bez; `z16`, `opaque` i `texup=2` włączone):
+
+| | bez `maxq` | `maxq=1` |
+| --- | --- | --- |
+| Średnia klatka | 34,17 i 34,17 ms | 34,27 i 34,27 ms (+0,3%) |
+| Klatki dłuższe niż 45 ms | 6 i 6 | 7 i 7 |
+| Flip, średnio | 1,3 ms | 2,0–2,3 ms |
+| Próbki z więcej niż jedną listą czekającą na układ | 14–18% | 0% |
+
+Prawie cały koszt przypada na jedną trzysekundową scenę, w której i tak ogranicza układ (38,5 → 39,2 ms). Gra ma limit 30 fps i przez ok. 20
+z 30 s trzyma się tej granicy, więc pomiar nie mówi, ile `maxq` kosztuje w grze ograniczanej przez procesor, która limitu nie ma.
+
 ## 4. Krok 3: bez zbędnego mieszania (`[new] opaque=1`)
 
 **Krok 3a jest zrobiony.** Parser poleceń jest w `hal/dp2.c` (bez Windows), wywołanie

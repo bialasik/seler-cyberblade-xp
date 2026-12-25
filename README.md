@@ -84,7 +84,7 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
   removes the short hitches when GTA III loads textures during play, and `z16`, `maxq` and `opaque`
   make Need for Speed III faster and more responsive: 27.5 → 35.8 fps at the start of a race at
   1024×768×16 with all three ([docs/44](docs/44-nfs3-d3d-plan.md)). See
-  [Other HAL.INI parameters](#other-halini-parameters).
+  [DirectDraw and Direct3D settings](#directdraw-and-direct3d).
 - **v0.2.1**: The driver no longer writes logs to the disk in normal use. The OpenGL log is now off by
   default; before, every OpenGL game added to `TRIDGL.LOG`. The DirectDraw/Direct3D HAL no longer adds
   a line to `C:\TRIDHAL.LOG` each time a program starts DirectDraw; it records only a start error. To
@@ -217,8 +217,9 @@ ICD entry.
 
 Open **Display Properties → Settings → Advanced**, pages **3D Driver** and **Glide**. The tables
 show the checkbox states and values selected by **Defaults**. Click **Apply** to save changes.
-Restart the game for OpenGL and Glide changes and for **3D engine stretch**. Restart Windows for other
-DirectDraw, Direct3D or PCI changes.
+Restart the game for OpenGL and Glide changes and for **3D engine stretch**, **Smooth texture loading**,
+**Lower input lag**, **Skip needless blending** and **16-bit Z in older games**. Restart Windows for
+other DirectDraw, Direct3D or PCI changes.
 
 ### OpenGL
 
@@ -270,6 +271,10 @@ the driver falls back to `mode=orig`. **PCI retry off** uses the Trident registr
 | Own status calls | On (`status=1`) | Uses Seler's checks for completion of copy and flip operations. |
 | Blt write queue | On (`queue=1`) | Queues the next copy or fill while the GPU works on the previous one. |
 | 3D engine stretch | Off (`scale3d=0`) | Draws DirectDraw stretches without a color key as one textured triangle on the 3D engine instead of many 2D copies. Requires **Own Blt**. Takes effect at the next game start. Tibia 7.6 in game: 30.8 → 47.9 FPS. The image matches the 2D stretch pixel for pixel in all tests. |
+| Smooth texture loading | Off (`texup=0`) | Loads Direct3D textures during the game (DirectX 7 and 8) without stopping the chip. GTA III: 19 → 0 hitches in 8 seconds of the intro. On writes `texup=2`, which copies even while the chip is drawing; `texup=1`, entered by hand, copies only once it has finished. |
+| Lower input lag | Off (`maxq=0`) | Limits how many full-screen Direct3D frames wait for the chip: from about five frames of input lag to two. |
+| Skip needless blending | Off (`opaque=0`) | Turns off Direct3D blending for fully opaque untextured triangles, where it changes nothing in the image. Need for Speed III at 1024×768 (with the options above and below): 33.8 → 35.8 fps in 16-bit colour, 19.0 → 20.5 fps in 32-bit. |
+| 16-bit Z in older games | Off (`z16=0`) | Reports only a 16-bit Z buffer to DirectX 5 and older games, which otherwise pick the deepest one. Need for Speed III at 1024×768×16: 27.5 → 33.6 fps. Distant surfaces may flicker. DirectX 6 and newer games are not affected. |
 | Windowed D3D (E1) | Off (`e1=0`) | Experimental. Reduces pipeline flushes in windowed Direct3D. Switching to DOS is untested. |
 | AGP textures WC | Off (`agpwc=0`) | Experimental. Enables write combining for faster CPU uploads to AGP texture memory. Requires `TRIDMSR.VXD`, which the release ZIP does not include. |
 | PCI retry off | Off (`PCIRetryOff` absent) | Disables PCI retries to speed up CPU writes to video memory. Enabling it sets `PCIRetryOff` to `1` under the display driver's `tConfig` key. |
@@ -311,10 +316,6 @@ ones.
 |---|---|---|
 | `win2d` | 1 | With one windowed Direct3D context in the program (Tibia 7.6 in game), DirectDraw copies and fills go through Seler's code and the write queue instead of the original driver. Requires **Blt write queue**. Main part of the Tibia 7.6 gain from 15.8 to 26.4 FPS. |
 | `qmax` | 6000 | Write queue limit in thousands of work units; 6000 is about 14 ms of GPU work, allowed range 500–12000. Higher values gained under 1% in Tibia and lengthen the longest wait for Lock and Windows drawing. |
-| `z16` | 0 | 1 reports only a 16-bit Z buffer to DirectX 5 and older games, which otherwise pick the deepest one. Need for Speed III at 1024×768×16: 27.5 → 33.6 fps. Distant surfaces may flicker. DirectX 6 and newer games are not affected. |
-| `maxq` | 0 | Limits how many Direct3D frames wait for the chip in full screen. 1 cuts input lag from about five frames to two; 0 keeps the original behaviour. |
-| `opaque` | 0 | 1 turns off Direct3D blending for fully opaque untextured triangles, where it changes nothing in the image. Need for Speed III at 1024×768 (with `z16` and `maxq`): 33.8 → 35.8 fps in 16-bit colour, 19.0 → 20.5 fps in 32-bit. |
-| `texup` | 0 | Streams Direct3D textures during the game (DirectX 7 and 8) without stopping the chip. 2 copies even while the chip is drawing, 1 only once it has finished. GTA III: 19 → 0 hitches in 8 seconds of the intro. |
 | `qold` | 0 | 1 selects the older queue cost model, for comparisons (limit capped at 6000). |
 
 ## Test bench (Tecra on the local network)
