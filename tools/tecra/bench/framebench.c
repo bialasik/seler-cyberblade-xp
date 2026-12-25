@@ -78,8 +78,8 @@ static void execute(const char *tests)
                 return;
             g_t[i][k] = (DWORD)(c / g_cyc_us);
         }
-        for (j = 0; j < 1024 * 768 / 2; j += 97)
-            g_check[i] = (g_check[i] << 5 | g_check[i] >> 27) ^ s[j];
+        for (j = 0; j < 1024 * 768; j++)    /* cały obraz w 32 bpp, w 16 bpp także bufor Z za nim */
+            g_check[i] = (g_check[i] ^ s[j]) * 0x01000193u;
         g_done = i + 1;
     }
 }

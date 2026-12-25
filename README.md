@@ -304,6 +304,7 @@ ones.
 | `qmax` | 6000 | Write queue limit in thousands of work units; 6000 is about 14 ms of GPU work, allowed range 500–12000. Higher values gained under 1% in Tibia and lengthen the longest wait for Lock and Windows drawing. |
 | `z16` | 0 | 1 reports only a 16-bit Z buffer to DirectX 5 and older games, which otherwise pick the deepest one. Need for Speed III at 1024×768×16: 27.5 → 33.6 fps. Distant surfaces may flicker. DirectX 6 and newer games are not affected. |
 | `maxq` | 0 | Limits how many Direct3D frames wait for the chip in full screen. 1 cuts input lag from about five frames to two; 0 keeps the original behaviour. |
+| `opaque` | 0 | 1 turns off Direct3D blending for fully opaque untextured triangles, where it changes nothing in the image. Need for Speed III at 1024×768 (with `z16` and `maxq`): 33.8 → 35.8 fps in 16-bit colour, 19.0 → 20.5 fps in 32-bit. |
 | `qold` | 0 | 1 selects the older queue cost model, for comparisons (limit capped at 6000). |
 
 ## Test bench (Tecra on the local network)

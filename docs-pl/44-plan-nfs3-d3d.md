@@ -2,7 +2,7 @@
 
 25.12.2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046
 
-**Stan: kroki 1 i 2 zrobione i zmierzone na Tecrze** (opcje `z16` i `maxq`, domyślnie wyłączone; wyniki w p. 2a). Kroki 3 i 4 czekają. Pomiary i podział czasu klatki są w [33, sekcja D9](33-plan-d3d.md). Tu jest
+**Stan: kroki 1, 2 i 3a zrobione i zmierzone na Tecrze** (opcje `z16`, `maxq` i `opaque`, domyślnie wyłączone; wyniki w p. 2a i 4a). Kroki 3b i 4 czekają. Pomiary i podział czasu klatki są w [33, sekcja D9](33-plan-d3d.md). Tu jest
 analiza kodu, który trzeba zmienić, i kroki z niej wynikające. Grę ogranicza układ, a nie procesor, więc plan
 zmniejsza pracę układu (kroki 1 i 3) i opóźnienie obrazu (krok 2).
 
@@ -118,21 +118,60 @@ kosztuje 0,2%, więc wartości 2 i 3 nie były mierzone.
 
 ## 4. Krok 3: bez zbędnego mieszania (`[new] opaque=1`)
 
-Nowy plik `hal/dp2.c` i wpis `DrawPrimitives2` w tablicy podmian. Strumień idzie do oryginału jako poprawiona kopia.
+**Krok 3a jest zrobiony.** Parser poleceń jest w `hal/dp2.c` (bez Windows), wywołanie
+w `hal/newhal.c` (`impl_dp2`). Oryginał dostaje poprawioną kopię poleceń gry.
 
-1. **Śledzić stan** w każdym kontekście: mieszanie i jego współczynniki, dithering, uchwyt tekstury, operacje alfa pierwszego stopnia.
-2. **Uznać grupę za nieprzezroczystą**, gdy mieszanie to `SRCALPHA`/`INVSRCALPHA`, wszystkie jej wierzchołki mają alfę 255, a:
-   - 3a: tekstury nie ma;
+1. **Stan na wejściu** HAL czyta z kontekstu oryginału przy każdym wywołaniu, zamiast śledzić go między wywołaniami. Dzięki temu bloki
+   stanów, błędy i przerwane wywołania nie mogą go rozjechać z tym, co naprawdę ma oryginał. W obrębie strumienia śledzi go parser.
+2. **Mieszanie jest zbędne**, gdy to `SRCALPHA`/`INVSRCALPHA`, polecenie rysuje trójkąty, wszystkie ich wierzchołki mają alfę 255,
+   wygładzanie krawędzi (`EDGEANTIALIAS`) jest wyłączone, a:
+   - 3a: stopień 0 nie ma tekstury albo ma `COLOROP=DISABLE`. Oryginał wyłącza wtedy całe teksturowanie (pewne, z kodu), więc alfa
+     piksela to alfa wierzchołków;
    - 3b: tekstura nie ma tekseli z alfą mniejszą od pełnej, a operacja alfa to wybór albo mnożenie.
-3. **Wstawić przed grupą** `ALPHABLENDENABLE=0` i `DITHERENABLE=0`, a po niej przywrócić wartości gry. Zawsze przywrócić je na końcu wywołania.
-4. **Oddać strumień bez zmian**, gdy jest w nim nieznane polecenie, blok stanów albo flaga `EXECUTEBUFFER`.
-5. **Po powrocie przywrócić** pola struktury wywołania (bufor, przesunięcie, długość) i przeliczyć `dwErrorOffset`.
+3. **Przed takimi trójkątami** parser wstawia `ALPHABLENDENABLE=0` i `DITHERENABLE=0`. Wartości gry przywraca przed pierwszym innym
+   rysowaniem, przed każdym poleceniem innym niż zmiana stanu i na końcu wywołania.
+4. **Strumień idzie bez zmian**, gdy jest w nim nieznane polecenie albo blok stanów, przy fladze `EXECUTEBUFFER`, przy wierzchołkach
+   w pamięci karty lub AGP (wolny odczyt) i gdy kopia nie mieści się w 64 KB.
+5. **Podmiana to samo przesunięcie** `dwCommandOffset` względem powierzchni poleceń. Po powrocie pola wracają, a `dwErrorOffset`
+   jest przeliczany na strumień gry.
+
+W zapisanych klatkach NFS3 niebo i ziemia to 31–32 trójkąty w dwóch grupach, 0,59–0,79 ekranu, bez tekstury i bez bufora Z. Przejście
+do grup z teksturą i tak zmienia rejestr 0x2C04, więc wstawki nie dokładają układowi pracy.
+
+`make -C hal test` porównuje 200 000 losowych strumieni z ich poprawionymi kopiami w prostym interpreterze: te same rysowania, ten sam
+stan na końcu, mieszanie wyłączone tylko tam, gdzie wolno. Liczniki (zmienione i pominięte wywołania) pokazuje `d3dprof.py`.
 
 Test alfa zostaje bez zmian. Bufor kopii musi leżeć w sekcji wspólnej, bo HAL działa w wielu procesach, a dostęp chroni Win16Mutex.
 
 **3b dodatkowo:** alfę tekstur sprawdzać po ich zmianie (`Blt`, `Lock`/`Unlock`, polecenie `TEXBLT`) i zapamiętywać wynik przy uchwycie
 z `CreateSurfaceEx`. Pamięć karty czyta się wolno, więc raz na teksturę, najlepiej ze źródła przy wgrywaniu. Zanim to powstanie,
 policzyć w działającej grze, ile tekstur 1555 i 8888 naprawdę jest nieprzezroczystych. Podany zysk zakłada, że wszystkie.
+
+## 4a. Wyniki kroku 3a (25.12.2026)
+
+NFS3 1024×768, `nfsrun.py`, ten sam HAL, `z16=1` i `maxq=1` w obu przypadkach:
+
+| Scena | `opaque=0` | `opaque=1` | Różnica | Plan |
+| --- | --- | --- | --- | --- |
+| 16 bpp, start | 29,6 ms (33,8 fps) | 27,9 ms (35,8 fps) | −1,7 ms | −1,8 ms |
+| 16 bpp, jazda | 28,6 ms (34,9 fps) | 26,9 ms (37,2 fps) | −1,7 ms | |
+| 32 bpp, start | 52,7 ms (19,0 fps) | 48,8 ms (20,5 fps) | −3,9 ms | −4,4 ms |
+| 32 bpp, jazda | 51,5 ms (19,4 fps) | 47,4 ms (21,1 fps) | −4,1 ms | |
+
+Zmieniane są ok. 2 ze 130–190 wywołań `DrawPrimitives2` na klatkę, żadne nie zostało pominięte ani uznane za nieznane. Sam callback
+trwa o 0,15–0,25 ms na klatkę dłużej, ale procesor i tak czeka na układ.
+
+**Obraz bez zmian (pewne, 16 bpp).** Trzy klatki zapisane z gry z `opaque=1` odtworzone w `FRAMEBENCH` tak, jak wysłał je HAL, i z przywróconym
+mieszaniem dają ten sam obraz i bufor Z co do bajtu (tekstury w teście są białe), a układ potrzebuje 28,0 zamiast 29,9 ms. Ten sam test z włączonym ditheringiem
+daje inny obraz, więc gaszenie `DITHERENABLE` jest konieczne. W zapisie list niebo i ziemia mają 0x2C04 = 0x028481C0 zamiast 0x028481C2, a linie wskaźników
+bez tekstury zostają przy mieszaniu.
+
+| Inne programy | Wynik |
+| --- | --- |
+| 3DMark 2000 (1024×768×16) | 1664 punkty z opcją i 1664 bez niej |
+| Carmageddon 2 Demo | 0 zmienionych wywołań: gra nie rysuje takich trójkątów; obraz poprawny, błąd przy wychodzeniu jak bez opcji |
+
+Przełączenie NFS3 z wyścigu na pulpit i z powrotem działa, a opcja działa po nim dalej.
 
 ## 5. Krok 4: powrót gry do 32 bpp
 

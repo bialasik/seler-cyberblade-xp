@@ -27,6 +27,7 @@
 #include <d3dhal.h>
 #include <stddef.h>
 #include "tridev.h"
+#include "dp2.h"
 #include "measure.h"
 #include "newhal.h"
 #include "tridicd.h"
@@ -664,6 +665,139 @@ static void ctx_forget(ULONG_PTR h)
             g_ctx[i].h = 0;
 }
 
+/* ---------- opaque: Direct3D bez zbędnego mieszania (dp2.h, docs/44, krok 3) ---------- */
+
+/* Kontekst oryginału 6.50.6046 (FUN_b00c41f0, FUN_b00c5a30, FUN_b00c0cc0): stan, który naprawdę
+ * obowiązuje. Czytamy go przy każdym wywołaniu, więc nie śledzimy bloków stanów ani błędów. */
+#define CTX_RS(n)    (0x48u + (n) * 4)      /* zapamiętane D3DRENDERSTATE */
+#define CTX_TSS0(n)  (0x2A8u + (n) * 4)     /* zapamiętane D3DTSS stopnia 0 */
+#define CTX_TEX0     0x434u                 /* tekstura stopnia 0 albo 0 */
+#define CTX_3DEN     0x4F4u                 /* przyszłe 0x2C04; bit 0 dithering, bit 1 mieszanie */
+#define CTX_RECORD   0x5ECu                 /* trwa nagrywanie bloku stanów */
+#define DP2_BUF      0x10000u
+
+static BYTE g_dp2_buf[DP2_BUF];             /* wspólny: DrawPrimitives2 trzyma Win16Mutex */
+static volatile LONG g_dp2_lock;            /* a gdyby ktoś nie trzymał, idzie bez zmian */
+/* Od pierwszego kontekstu: wywołania, zmienione, bez zmian z powodu stanu wejścia, nieznanego
+ * polecenia albo braku miejsca; polecenia i trójkąty bez mieszania, wstawki. */
+static DWORD g_dp2_n, g_dp2_changed, g_dp2_skipped, g_dp2_unknown, g_dp2_prims, g_dp2_tris, g_dp2_ins;
+
+static void opaque_params(void)
+{
+    g_groups &= ~NEW_OPAQUE;
+    if (GetPrivateProfileIntA("new", "opaque", 0, MODE_FILE))
+        g_groups |= NEW_OPAQUE;
+    g_dp2_lock = 0;
+    g_dp2_n = g_dp2_changed = g_dp2_skipped = g_dp2_unknown = 0;
+    g_dp2_prims = g_dp2_tris = g_dp2_ins = 0;
+}
+
+static void opaque_event(void)
+{
+    if ((g_groups & NEW_OPAQUE) && g_dp2_n)
+        measure_event(TRIDEV_T_OPAQUE, g_dp2_n, g_dp2_changed,
+                      (g_dp2_skipped > 0xFFFF ? 0xFFFF : g_dp2_skipped) << 16
+                      | (g_dp2_unknown > 0xFFFF ? 0xFFFF : g_dp2_unknown), g_dp2_tris);
+}
+
+static DWORD ctx_dw(ULONG_PTR ctx, DWORD off)
+{
+    return *(volatile DWORD *)(ctx + off);
+}
+
+/* 1: polecenia i stan nadają się do dp2_opaque. */
+static int opaque_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in, DP2STATE *s)
+{
+    ULONG_PTR c = d->dwhContext;
+    LPDDRAWI_DDRAWSURFACE_LCL cs = d->lpDDCommands, vs = d->lpDDVertex;
+    DWORD fvf = d->dwVertexType;
+    int i;
+
+    for (i = 0; i < NCTX && g_ctx[i].h != c; i++)
+        ;
+    if (!c || i == NCTX || !cs || !vs || !cs->lpGbl || !cs->lpGbl->fpVidMem
+        || (d->dwFlags & D3DHALDP2_EXECUTEBUFFER) || ctx_dw(c, CTX_RECORD))
+        return 0;
+    /* XYZRHW i DIFFUSE bez wag i normalnych; krok tak, jak liczy go oryginał (dwVertexSize to to
+     * samo pole co ddrval, więc przy ponowieniu wywołania nie zawiera już kroku). */
+    if ((fvf & (D3DFVF_POSITION_MASK | D3DFVF_RESERVED0 | D3DFVF_NORMAL | D3DFVF_RESERVED1
+                | D3DFVF_DIFFUSE)) != (D3DFVF_XYZRHW | D3DFVF_DIFFUSE))
+        return 0;
+    in->stride = 0x14 + (fvf & D3DFVF_SPECULAR ? 4 : 0)
+               + (fvf >> 8 & 15) * (fvf & 0x30000 ? 12 : 8);
+    if (d->dwFlags & D3DHALDP2_USERMEMVERTICES) {
+        in->vtx = (const BYTE *)d->lpVertices + d->dwVertexOffset;
+    } else {
+        /* Odczyt procesorem z pamięci karty albo AGP kosztowałby więcej niż mieszanie. */
+        if (!vs->lpGbl || !vs->lpGbl->fpVidMem
+            || (vs->ddsCaps.dwCaps & (DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM | DDSCAPS_NONLOCALVIDMEM)))
+            return 0;
+        in->vtx = (const BYTE *)vs->lpGbl->fpVidMem + d->dwVertexOffset;
+    }
+    in->nvtx = d->dwVertexLength;
+    in->cmd = (const BYTE *)cs->lpGbl->fpVidMem + d->dwCommandOffset;
+    in->len = d->dwCommandLength;
+    s->tex = ctx_dw(c, CTX_TEX0) != 0;
+    s->tss_tex = ctx_dw(c, CTX_TSS0(D3DTSS_TEXTUREMAP));
+    s->colorop = ctx_dw(c, CTX_TSS0(D3DTSS_COLOROP));
+    s->rs_tex = ctx_dw(c, CTX_RS(D3DRENDERSTATE_TEXTUREHANDLE));
+    s->mapblend = ctx_dw(c, CTX_RS(D3DRENDERSTATE_TEXTUREMAPBLEND));
+    s->blend = ctx_dw(c, CTX_RS(D3DRENDERSTATE_ALPHABLENDENABLE));
+    s->dither = ctx_dw(c, CTX_RS(D3DRENDERSTATE_DITHERENABLE));
+    s->src = ctx_dw(c, CTX_RS(D3DRENDERSTATE_SRCBLEND));
+    s->dst = ctx_dw(c, CTX_RS(D3DRENDERSTATE_DESTBLEND));
+    s->edge = ctx_dw(c, CTX_RS(D3DRENDERSTATE_EDGEANTIALIAS));
+    /* Zapamiętane stany muszą zgadzać się z tym, co oryginał wpisze do układu. */
+    return (ctx_dw(c, CTX_3DEN) & 3) == ((s->dither != 0) | (s->blend != 0) << 1);
+}
+
+/* Oryginał dostaje poprawioną kopię poleceń: samo przesunięcie względem ich powierzchni. Po
+ * powrocie pola są jak przed wywołaniem, a dwErrorOffset wskazuje polecenie w strumieniu gry. */
+static DWORD impl_dp2(void *data, CB1 orig)
+{
+    D3DHAL_DRAWPRIMITIVES2DATA *d = data;
+    static DP2OUT out;
+    DP2STATE s;
+    DP2IN in;
+    DWORD r, off, len, at;
+    int k;
+
+    new_before_orig();
+    if (!(g_groups & NEW_OPAQUE))
+        return orig(data);
+    if (InterlockedExchange((LONG *)&g_dp2_lock, 1))
+        return orig(data);
+    g_dp2_n++;
+    if (!opaque_input(d, &in, &s)) {
+        g_dp2_skipped++;
+        k = DP2_SAME;
+    } else {
+        k = dp2_opaque(&in, &s, g_dp2_buf, DP2_BUF, &out);
+        if (k < 0)
+            g_dp2_unknown++;
+    }
+    if (k != DP2_CHANGED) {
+        InterlockedExchange((LONG *)&g_dp2_lock, 0);
+        return orig(data);
+    }
+    g_dp2_changed++;
+    g_dp2_prims += out.prims;
+    g_dp2_tris += out.tris;
+    g_dp2_ins += out.nins;
+    off = d->dwCommandOffset;
+    len = d->dwCommandLength;
+    d->dwCommandOffset = (DWORD)out.cmd - (DWORD)d->lpDDCommands->lpGbl->fpVidMem;
+    d->dwCommandLength = out.len;
+    r = orig(data);
+    at = d->dwErrorOffset - d->dwCommandOffset;
+    if (d->ddrval != DD_OK && at < out.len)
+        d->dwErrorOffset = off + dp2_src_offset(&out, at);
+    d->dwCommandOffset = off;
+    d->dwCommandLength = len;
+    InterlockedExchange((LONG *)&g_dp2_lock, 0);
+    return r;
+}
+
 static DWORD impl_context_create(void *data, CB1 orig)
 {
     D3DHAL_CONTEXTCREATEDATA *d = data;
@@ -673,6 +807,7 @@ static DWORD impl_context_create(void *data, CB1 orig)
     if (!g_contexts) {
         g_win2d = GetPrivateProfileIntA("new", "win2d", 1, MODE_FILE) != 0;
         g_maxq = GetPrivateProfileIntA("new", "maxq", 0, MODE_FILE);
+        opaque_params();
         if (!g_pending)
             q_params();
     }
@@ -717,6 +852,7 @@ static DWORD impl_context_destroy(void *data, CB1 orig)
     DWORD r;
 
     orig_handoff();                         /* oryginał opróżnia w nim swoje listy */
+    opaque_event();
     g_window_flag = NULL;
     r = orig(data);
     if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK)
@@ -1955,6 +2091,11 @@ static DWORD impl_flip(void *data, CB1 orig)
         DWORD r = call_orig(orig, data);    /* nakładki, przeplot, stereo, inna ścieżka ekranu */
         if (g_contexts && tgt && !special(tgt) && r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK)
             trim_queue();
+        if (g_groups & NEW_OPAQUE) {
+            TRIDEV_RING *ring = measure_ring();
+            if (ring && ring->events)
+                opaque_event();
+        }
         return r;
     }
     g = g56();
@@ -2026,6 +2167,7 @@ static const struct {
     { TRIDEV_ID(TRIDEV_TAB_DD, FIELD(DDHAL_DDCALLBACKS, CreateSurface)), NEW_BLT, impl_create_surface },
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextCreate)), 0, impl_context_create },
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextDestroy)), 0, impl_context_destroy },
+    { TRIDEV_ID(TRIDEV_TAB_D3D3, FIELD(D3DHAL_CALLBACKS3, DrawPrimitives2)), 0, impl_dp2 },
     { TRIDEV_ID(TRIDEV_TAB_MISC2, FIELD(DDHAL_DDMISCELLANEOUS2CALLBACKS, DestroyDDLocal)), 0,
       impl_destroy_ddlocal },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Blt)), NEW_BLT, impl_blt },

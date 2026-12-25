@@ -2,7 +2,7 @@
 
 25 Dec 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · HAL `new` + original 6.50.6046 · [Polish version](../docs-pl/44-plan-nfs3-d3d.md)
 
-**Status: steps 1 and 2 are done and measured on the Tecra** (options `z16` and `maxq`, off by default; results in section 2a). Steps 3 and 4 are open. The measurements and the frame time breakdown are in [33, section D9](33-d3d-plan.md).
+**Status: steps 1, 2 and 3a are done and measured on the Tecra** (options `z16`, `maxq` and `opaque`, off by default; results in sections 2a and 4a). Steps 3b and 4 are open. The measurements and the frame time breakdown are in [33, section D9](33-d3d-plan.md).
 This document analyses the code that has to change and derives the steps from it. The chip limits the game, not the CPU, so the
 plan reduces the chip's work (steps 1 and 3) and the display latency (step 2).
 
@@ -118,21 +118,60 @@ in 3DMark 2000, so the values 2 and 3 were not measured.
 
 ## 4. Step 3: no needless blending (`[new] opaque=1`)
 
-A new file `hal/dp2.c` and a `DrawPrimitives2` entry in the replacement table. The original receives a corrected copy of the stream.
+**Step 3a is done.** The command parser is in `hal/dp2.c` (no Windows calls), the
+callback in `hal/newhal.c` (`impl_dp2`). The original receives a corrected copy of the game's commands.
 
-1. **Track state** per context: blending and its factors, dithering, the texture handle, and the alpha operations of the first stage.
-2. **Treat a group as opaque** when blending is `SRCALPHA`/`INVSRCALPHA`, all its vertices have alpha 255, and:
-   - 3a: there is no texture;
+1. **The state at entry** is read from the original's context at every call instead of being tracked between calls. State blocks, errors
+   and aborted calls therefore cannot make it differ from what the original really holds. Within the stream the parser tracks it.
+2. **Blending is needless** when it is `SRCALPHA`/`INVSRCALPHA`, the command draws triangles, all their vertices have alpha 255, edge
+   antialiasing (`EDGEANTIALIAS`) is off, and:
+   - 3a: stage 0 has no texture or has `COLOROP=DISABLE`. The original then turns off all texturing (certain, from the code), so the
+     pixel's alpha is the vertex alpha;
    - 3b: the texture has no texels below full alpha, and the alpha operation is a selection or a multiplication.
-3. **Insert before the group** `ALPHABLENDENABLE=0` and `DITHERENABLE=0`, then restore the game's values after it. Always restore them at the end of the call.
-4. **Pass the stream unchanged** when it contains an unknown command, a state block or the `EXECUTEBUFFER` flag.
-5. **After the call, restore** the fields of the call structure (buffer, offset, length) and recompute `dwErrorOffset`.
+3. **Before such triangles** the parser inserts `ALPHABLENDENABLE=0` and `DITHERENABLE=0`. It restores the game's values before the first
+   other drawing command, before any command that is not a state change, and at the end of the call.
+4. **The stream passes unchanged** when it contains an unknown command or a state block, with the `EXECUTEBUFFER` flag, with vertices in
+   card or AGP memory (slow to read), and when the copy does not fit in 64 KB.
+5. **The swap is only an offset**: `dwCommandOffset` relative to the command surface. After the call the fields are restored and
+   `dwErrorOffset` is translated back to the game's stream.
+
+In the captured NFS3 frames the sky and ground are 31–32 triangles in two groups, 0.59–0.79 of the screen, without texture or Z buffer.
+Switching to textured groups changes register 0x2C04 anyway, so the insertions add no work for the chip.
+
+`make -C hal test` compares 200,000 random streams with their corrected copies in a simple interpreter: the same drawing, the same final
+state, blending off only where allowed. `d3dprof.py` shows the counters (changed and skipped calls).
 
 The alpha test stays as it is. The copy buffer must be in a shared section because the HAL runs in many processes; Win16Mutex protects it.
 
 **Additionally for 3b:** check texture alpha after changes (`Blt`, `Lock`/`Unlock`, the `TEXBLT` command) and store the result with the handle
 from `CreateSurfaceEx`. Reading card memory is slow, so do it once per texture, preferably from the source during upload. Before building
 this, count in the running game how many 1555 and 8888 textures really are opaque. The stated gain assumes all of them.
+
+## 4a. Results of step 3a (25 Dec 2026)
+
+NFS3 1024×768, `nfsrun.py`, the same HAL, `z16=1` and `maxq=1` in both cases:
+
+| Scene | `opaque=0` | `opaque=1` | Difference | Plan |
+| --- | --- | --- | --- | --- |
+| 16 bpp, start | 29.6 ms (33.8 fps) | 27.9 ms (35.8 fps) | −1.7 ms | −1.8 ms |
+| 16 bpp, driving | 28.6 ms (34.9 fps) | 26.9 ms (37.2 fps) | −1.7 ms | |
+| 32 bpp, start | 52.7 ms (19.0 fps) | 48.8 ms (20.5 fps) | −3.9 ms | −4.4 ms |
+| 32 bpp, driving | 51.5 ms (19.4 fps) | 47.4 ms (21.1 fps) | −4.1 ms | |
+
+About 2 of the 130–190 `DrawPrimitives2` calls per frame are changed; none was skipped or found unknown. The callback itself takes
+0.15–0.25 ms per frame longer, but the CPU waits for the chip anyway.
+
+**The image is unchanged (certain, 16 bpp).** Three frames captured from the game with `opaque=1`, replayed in `FRAMEBENCH` as the HAL sent them and with
+blending restored, give the same image and Z buffer to the byte (the test uses white textures), and the chip needs 28.0 instead of 29.9 ms. The same test with dithering on gives
+a different image, so clearing `DITHERENABLE` is necessary. In the captured lists the sky and ground have 0x2C04 = 0x028481C0 instead of 0x028481C2, while
+the untextured lines of the gauges keep their blending.
+
+| Other programs | Result |
+| --- | --- |
+| 3DMark 2000 (1024×768×16) | 1664 points with the option and 1664 without |
+| Carmageddon 2 Demo | 0 changed calls: the game draws no such triangles; the image is correct, the error on exit is the same as without the option |
+
+Switching NFS3 from the race to the desktop and back works, and the option keeps working afterwards.
 
 ## 5. Step 4: the game returning to 32 bpp
 

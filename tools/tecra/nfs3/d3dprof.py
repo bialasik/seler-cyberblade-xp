@@ -79,11 +79,13 @@ def analyse(path):
     print("zdarzeń %d, zgubione %d" % (len(ev), lost))
     frames, cur, t0, last = [], {}, None, None
     calls, first = [], None                     # wywołania bieżącej klatki: (początek, koniec, id)
-    detail = []
+    detail, opaque = [], []
     for seq, typ, tsc, a, b, c, d in ev:
         if last is not None and seq != last + 1:
             t0, cur = None, {}                  # dziura w zapisie: ta klatka się nie liczy
         last = seq
+        if typ == 10:
+            opaque.append((a, b, c >> 16, c & 0xFFFF, d))
         if typ != 6:
             continue
         first = first or tsc
@@ -123,6 +125,10 @@ def analyse(path):
         ex = "  %d B komend, %d wierzchołków" % (n[2] // len(ms), n[3] // len(ms)) if cid == DP2 else ""
         print("  %-30s %9.1f %9.2f %6.1f%%%s" % (T.cb_name(cid), n[0] / len(ms), m / len(ms), 100 * m / tot, ex))
     print("  %-30s %9s %9.2f %6.1f%%" % ("poza HAL-em (gra, runtime)", "", (tot - hal) / len(ms), 100 * (tot - hal) / tot))
+    if len(opaque) > 1:                         # opcja opaque: liczniki narastające, zdarzenie po każdym Flipie
+        n = [(y - x) / (len(opaque) - 1) for x, y in zip(opaque[0], opaque[-1])]
+        print("  opaque na klatkę: DrawPrimitives2 %.1f, zmienione %.1f, bez zmian przez wejście %.1f, nieznane %.1f, "
+              "trójkąty bez mieszania %.1f" % tuple(n))
 
 
 def main():

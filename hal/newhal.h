@@ -64,6 +64,9 @@ DWORD new_groups(void);
 #define NEW_Z16    0x200u       /* z16= opis urządzenia D3D zgłasza tylko 16-bitowy Z (new_z16),
                                    domyślnie wyłączone; czytane przy każdym DriverInit */
 #define NEW_Z16_ON 0x400u       /* nie z HAL.INI: new_z16 zmieniło opis po ostatnim DriverInit */
+#define NEW_OPAQUE 0x800u       /* opaque= Direct3D bez mieszania tam, gdzie nic nie zmienia (dp2.h,
+                                   docs/44, krok 3), domyślnie wyłączone; czytane przy pierwszym
+                                   kontekście D3D jak maxq */
 /* [new] maxq=N: ile list naraz może mieć układ po Flipie przy D3D, razem z tą, którą rysuje
  * (docs/44, krok 2); 0 (domyślnie): jak oryginał. Czytane przy pierwszym kontekście D3D. */
 

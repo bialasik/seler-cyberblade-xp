@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """nfsrun.py: jeden pomiar NFS3 w 1024x768 od startu gry do jej zamknięcia (docs-pl/44).
 
-  python3 -I tools/tecra/nfs3/nfsrun.py NAZWA [-b 16|32] [-s SEK] [-d SEK] [-o z16=1 ...]
+  python3 -I tools/tecra/nfs3/nfsrun.py NAZWA [-b 16|32] [-s SEK] [-d SEK] [-c] [-o z16=1 ...]
 
 Wpisuje opcje -o do [new] w HAL.INI, uruchamia grę, w Options -> Graphics wybiera 1024x768x16 (przy -b 32 zostaje
 1024x768x32, z którym gra startuje), rusza wyścig i mierzy d3dprof.py: NAZWA-stoi (auto na starcie) i, z -d,
-NAZWA-jazda (gaz wciśnięty). Zrzut wyścigu: work/results/desk/NAZWA.png. Na koniec zamyka grę przez jej menu i
+NAZWA-jazda (gaz wciśnięty). Zrzut wyścigu: work/results/desk/NAZWA.png. Przy -c zapisuje
+też listy komend (work/results/nfs3/NAZWA.cap, kilka klatek co 1 s; dla capdec.py, drawseq.py i mkframe.py); taki zapis zostaje włączony
+do restartu Windows, więc robić go po pomiarach. Na koniec zamyka grę przez jej menu i
 przywraca HAL.INI. Innych ustawień gry nie zmienia. Kroki menu zakładają stan z 25.12.2026 (Single Race, Hometown).
 """
 import argparse
@@ -57,18 +59,35 @@ def with_opts(text, opts):
     return "\r\n".join(out + ([] if done or not opts else ["[new]"] + opts)) + "\r\n"
 
 
+def capture(name, secs=4):
+    """Listy komend z trwającego wyścigu: MARKTICK co sekundę zwalnia budżet zapisu na następne klatki."""
+    d = "C:\\TRIDTEST\\"
+    for cmd in ("CAPDUMP.EXE - r", "MARKTICK.EXE %sMT.TXT 1 %sGPUBUSY.EXE %sGPUBUSY.TXT %d" % (d, d, d, secs),
+                "CAPDUMP.EXE %sNFSCAP.BIN" % d):
+        agent("RUN", 40000, 0, "C:\\TRIDTEST", d + cmd, timeout=60)
+    data = agent("GET", d + "NFSCAP.BIN", timeout=120)
+    agent("DEL", d + "NFSCAP.BIN")
+    with open(os.path.join(os.path.dirname(os.path.dirname(TECRA)), "work", "results", "nfs3", name + ".cap"), "wb") as f:
+        f.write(data)
+    print("zapis list: %s.cap, %d B" % (name, len(data)))
+
+
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("name")
     a.add_argument("-b", "--bpp", type=int, choices=(16, 32), default=16)
     a.add_argument("-s", "--stand", type=int, default=6)
     a.add_argument("-d", "--drive", type=int, default=0)
+    a.add_argument("-c", "--capture", action="store_true")
     a.add_argument("-o", "--opt", action="append", default=[])
     a = a.parse_args()
     if "NFS3.EXE" in desk("ps"):
         sys.exit("NFS3 już działa: najpierw ją zamknij")
     old = agent("GET", INI, timeout=30)
-    agent("PUT", INI, data=with_opts(old.decode("latin-1"), a.opt).encode("latin-1"), timeout=30)
+    new = with_opts(old.decode("latin-1"), a.opt)
+    if a.capture:
+        new = new.replace("[hal]\r\n", "[hal]\r\ncapture=2048\r\n", 1)
+    agent("PUT", INI, data=new.encode("latin-1"), timeout=30)
     try:
         desk("start=%s|nfs3.exe -nomovies" % GAME, "pause=10000", *keys((ENTER, 3000), (ENTER, 3500), (RIGHT, 350)))
         nav = [(RIGHT, 350), (UP, 350), (UP, 350), (UP, 350), (ENTER, 2500)]                    # Options
@@ -95,6 +114,8 @@ def main():
             want = ("klatek", "Surf.Flip", "D3D3.Draw", "poza HAL", "próbek", "listy D3D", "ścinki")
             print(tag, *[x for x in dict.fromkeys(r.splitlines()) if any(w in x for w in want) and "wywołań" not in x],
                   sep="\n  ")
+        if a.capture:
+            capture(a.name)
         desk(*keys((ESC, 1800), (UP, 450), (DOWN, 450), (DOWN, 450), (DOWN, 450), (ENTER, 1500), (UP, 600),
                    (ENTER, 1500), (LEFT, 350), (ENTER, 4000)))
         if "NFS3.EXE" in desk("ps"):

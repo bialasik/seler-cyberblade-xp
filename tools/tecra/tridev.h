@@ -117,6 +117,12 @@ typedef struct TRIDEV_RING {
                                            b = [0x2120] & 0xFF | zapełnienie 0x2F00 (16 B) << 16,
                                            c = [0x2800], d = szacowana praca w kolejce (q_remaining) */
 
+#define TRIDEV_T_OPAQUE     10u         /* opcja opaque przy ContextDestroy, a przy zdarzeniach CALL także
+                                           po Flipie; liczby od pierwszego kontekstu D3D:
+                                           a = wywołania DrawPrimitives2, b = zmienione,
+                                           c = pominięte przez stan wejścia << 16 | nieznane polecenie
+                                           albo brak miejsca, d = trójkąty bez mieszania */
+
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total
  *   "TDEV" bootid n lost, potem n rekordów TRIDEV_REC */

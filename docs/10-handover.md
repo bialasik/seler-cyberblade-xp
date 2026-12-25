@@ -87,9 +87,9 @@ Descriptions in `docs/09`, failed-attempt code in `git stash`:
 
 ## Open topics
 
-**Direct3D (25 Dec 2026):** the HAL options `z16` and `maxq` are done, off by default, enabled on the Tecra: Need for Speed III at 1024×768×16
-36.3 → 29.8 ms per frame, frames waiting in the queue 3 → 0. Next: no needless blending ([44](44-nfs3-d3d-plan.md)). One-command
-measurement: `tools/tecra/nfs3/nfsrun.py`; 3DMark: `mark2000.py` in the same directory. Copy of the previous HAL: `work/tecra/TRID9910-przed-z16.DLL`.
+**Direct3D (25 Dec 2026):** the HAL options `z16`, `maxq` and `opaque` are done, off by default, enabled on the Tecra: Need for Speed III at 1024×768×16
+36.3 → 27.9 ms per frame, frames waiting in the queue 3 → 0. Next: opaque textures (step 3b, [44](44-nfs3-d3d-plan.md)). One-command
+measurement: `tools/tecra/nfs3/nfsrun.py`; 3DMark: `mark2000.py` in the same directory. Copies of the previous HALs: `work/tecra/TRID9910-przed-z16.DLL`, `TRID9910-przed-opaque.DLL`.
 
 1. **G6 robustness** (`docs/07`): switch to fullscreen DOS during OpenGL and windowed D3D (E1), mode changes, display-off (Blt returns `DDERR_SURFACEBUSY`, card-memory read returns ones), long stability loops, OpenGL conformance suite (glean). DOS test requires user at Tecra.
 2. **32 bpp:** done ([docs/42](42-opengl-32bpp.md)). The user still has to decide whether `zslice=8` should be the default (21 instead of 24 Z bits).
