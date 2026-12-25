@@ -1,0 +1,371 @@
+/* Dogrywanie tekstur bez zamykania listy, opis w texup.h i docs/45 p. 4. */
+#include "dp2.h"
+#include "texup.h"
+
+#define OP_RENDERSTATE       8
+#define OP_LINELIST_IMM      24
+#define OP_TRIANGLEFAN_IMM   23
+#define OP_TEXTURESTAGESTATE 25
+#define OP_SETPALETTE        30
+#define OP_TEXBLT            38
+#define OP_STATESET          39
+#define OP_SETRENDERTARGET   41
+#define OP_CLEAR             42
+
+#define RS_TEXTUREHANDLE 1u
+#define TSS_TEXTUREMAP   0u
+
+typedef uint32_t __attribute__((aligned(1), may_alias)) u32u;
+#define D(p, i) (((u32u *)(p))[i])
+
+static inline uint32_t w16(const uint8_t *p)
+{
+    return p[0] | (uint32_t)p[1] << 8;
+}
+
+void tu_reset(TEXUP *t, uint32_t mode)
+{
+    uint32_t i;
+
+    t->mode = mode;
+    t->list = 2;
+    t->running = 1;
+    t->floor = 2;                   /* nic nie wiadomo o tym, co było wcześniej */
+    t->active = t->drawn = t->bound = t->bgen = t->gen = t->npatch = t->bytes = t->target[0] = t->target[1] = t->head = t->done = 0;
+    for (i = 0; i < 16; i++)
+        t->mixed[i] = t->first[i] = 0;
+    for (i = 0; i < TU_SEEN; i++)
+        t->seen[i].id = 0;
+    for (i = 0; i < TU_PAGES; i++)
+        t->page[i] = 0;
+    for (i = 0; i < TU_NCOUNT; i++)
+        t->n[i] = 0;
+}
+
+/* Bieżąca lista może używać wszystkiego, więc dziennika do tego miejsca nie trzeba już rozliczać. */
+static void tu_any(TEXUP *t)
+{
+    t->floor = t->list;
+    t->done = t->head;
+}
+
+/* Do bieżącej listy trafia operacja 2D. */
+void tu_2d(TEXUP *t)
+{
+    if (t->drawn == t->list)
+        t->mixed[t->list & 15] = t->list;
+}
+
+/* Po tu_any uruchomiona lista jest dla kopii w trakcie rysowania zawsze za stara, więc mixed starszych list nie ma znaczenia. */
+void tu_lists(TEXUP *t, uint32_t list, int lost)
+{
+    uint32_t n = list - t->list, i;
+
+    for (i = 0; i < n && i < 16; i++)
+        t->first[(list - i) & 15] = t->head;
+    t->list = list;
+    if (lost)
+        tu_any(t);
+}
+
+/* Pamięć n poziomów jako najwyżej TU_RANGES zakresów; przerwy do TU_GAP i nadmiar idą do środka, czyli za dużo, nigdy za mało. */
+uint32_t tu_ranges(const TUSURF *s, uint32_t n, uintptr_t *lo, uintptr_t *hi)
+{
+    uint32_t l, i, nr = 0;
+
+    for (l = 0; l < n; l++) {
+        uintptr_t a = (uintptr_t)s->bits[l], b = a + s->pitch[l] * s->h[l];
+        if (a == b)
+            continue;
+        for (i = 0; i < nr && (a > hi[i] + TU_GAP || b + TU_GAP < lo[i]); i++)
+            ;
+        if (i == nr && nr < TU_RANGES) {
+            lo[nr] = a;
+            hi[nr++] = b;
+            continue;
+        }
+        if (i == nr)
+            i = nr - 1;
+        if (a < lo[i])
+            lo[i] = a;
+        if (b > hi[i])
+            hi[i] = b;
+    }
+    return nr;
+}
+
+/* Bieżąca lista używa tekstury (celu rysowania, kopii w karcie). */
+static inline void use(TEXUP *t, uint32_t handle)
+{
+    t->log[t->head++ & (TU_LOG - 1)] = handle;
+}
+
+/* Lista list używa tekstury z wpisu e. */
+static void mark(TEXUP *t, const TUOPS *ops, void *u, uintptr_t e, uint32_t list)
+{
+    TUREC *q = &t->seen[((uint32_t)(e >> 3) * 2654435761u) >> 16 & (TU_SEEN - 1)], c;
+    uint32_t i, p, n;
+    TUSURF s;
+
+    if (!e)
+        return;
+    if (q->id == e && q->gen == t->gen) {
+        q->list = list;
+        return;
+    }
+    if (!ops->describe(u, e, &s)) {
+        tu_any(t);
+        return;
+    }
+    c.nr = s.video ? tu_ranges(&s, s.levels, c.lo, c.hi) : 0;
+    n = q->id == e && q->nr == c.nr;
+    for (i = 0; n && i < c.nr; i++)
+        n = q->lo[i] == c.lo[i] && q->hi[i] == c.hi[i];
+    if (!n && q->id && q->list >= t->running)       /* starsze listy są skończone */
+        for (i = 0; i < q->nr; i++) {
+            p = (uint32_t)(q->lo[i] >> 10);
+            n = (uint32_t)((q->hi[i] - 1) >> 10) - p + 1;
+            for (n = n < TU_PAGES ? n : TU_PAGES; n; n--, p++)
+                if (t->page[p % TU_PAGES] < q->list)
+                    t->page[p % TU_PAGES] = q->list;
+        }
+    q->id = e;
+    q->gen = t->gen;
+    q->list = list;
+    q->nr = c.nr;
+    for (i = 0; i < c.nr; i++) {
+        q->lo[i] = c.lo[i];
+        q->hi[i] = c.hi[i];
+    }
+}
+
+void tu_settle(TEXUP *t, const TUOPS *ops, void *u)
+{
+    uint32_t list = t->running, head = t->head, i;
+
+    if (t->list - list > 15)
+        list = t->list - 15;
+    if ((int32_t)(t->first[list & 15] - t->done) > 0)
+        t->done = t->first[list & 15];              /* wcześniejsze listy są skończone */
+    if (head - t->done > TU_LOG)
+        tu_any(t);                                  /* najstarsze użycia już nadpisane */
+    for (i = t->done; i != head; i++) {
+        while (list != t->list && (int32_t)(t->first[(list + 1) & 15] - i) <= 0)
+            list++;
+        mark(t, ops, u, ops->entry(u, t->log[i & (TU_LOG - 1)]), list);
+    }
+    t->done = head;
+}
+
+/* Ostatnia lista, która używa pamięci n poziomów celu. */
+static uint32_t last_use(const TEXUP *t, const TUSURF *d, uint32_t n)
+{
+    uintptr_t lo[TU_RANGES], hi[TU_RANGES];
+    uint32_t nr = tu_ranges(d, n, lo, hi), used = t->floor, i, j, k, p;
+
+    for (i = 0; i < nr; i++) {
+        p = (uint32_t)(lo[i] >> 10);
+        k = (uint32_t)((hi[i] - 1) >> 10) - p + 1;
+        for (k = k < TU_PAGES ? k : TU_PAGES; k; k--, p++)
+            if (t->page[p % TU_PAGES] > used)
+                used = t->page[p % TU_PAGES];
+    }
+    for (k = 0; k < TU_SEEN; k++) {
+        const TUREC *q = &t->seen[k];
+        if (!q->id || q->list <= used)
+            continue;
+        for (i = 0; i < q->nr; i++)
+            for (j = 0; j < nr; j++)
+                if (q->lo[i] < hi[j] && lo[j] < q->hi[i])
+                    used = q->list;
+    }
+    return used;
+}
+
+typedef struct RECT4 { int32_t l, t, r, b; } RECT4;
+
+/* Jedna kopia. Zwraca TU_COPIED albo powód, dla którego zostaje oryginałowi. */
+static int upload(TEXUP *t, const TUOPS *ops, void *u, uintptr_t de, uintptr_t se, const uint8_t *c)
+{
+    RECT4 r = { (int32_t)D(c, 4), (int32_t)D(c, 5), (int32_t)D(c, 6), (int32_t)D(c, 7) }, q[TU_LEVELS];
+    int32_t x = (int32_t)D(c, 2), y = (int32_t)D(c, 3), px[TU_LEVELS], py[TU_LEVELS];
+    uint32_t skip = 0, n, l, used, at;
+    TUSURF d, s;
+
+    if (!ops->describe(u, de, &d) || !ops->describe(u, se, &s) || !d.plain || !s.plain || !d.video || s.video
+        || d.bpp != s.bpp || !d.levels || !s.levels || x < 0 || y < 0 || r.l < 0 || r.t < 0 || r.l >= r.r || r.t >= r.b)
+        return TU_FORMAT;
+    /* Cel mniejszy od źródła (gra zmniejszyła szczegółowość): pierwszy poziom źródła o tym rozmiarze. */
+    while (skip < s.levels && (s.w[skip] != d.w[0] || s.h[skip] != d.h[0])) {
+        skip++;
+        r.l >>= 1;
+        r.t >>= 1;
+        r.r >>= 1;
+        r.b >>= 1;
+    }
+    if (skip == s.levels)
+        return TU_FORMAT;
+    n = s.levels - skip < d.levels ? s.levels - skip : d.levels;
+    for (l = 0; l < n; l++) {
+        if (r.l >= r.r || r.t >= r.b || (uint32_t)r.r > s.w[l + skip] || (uint32_t)r.b > s.h[l + skip]
+            || (uint32_t)(x + r.r - r.l) > d.w[l] || (uint32_t)(y + r.b - r.t) > d.h[l]
+            || s.w[l + skip] * s.bpp / 8 > s.pitch[l + skip] || d.w[l] * d.bpp / 8 > d.pitch[l])
+            return TU_FORMAT;
+        q[l] = r;
+        px[l] = x;
+        py[l] = y;
+        r.l >>= 1;
+        r.t >>= 1;
+        r.r = ((r.r - 1) >> 1) + 1;
+        r.b = ((r.b - 1) >> 1) + 1;
+        x >>= 1;
+        y >>= 1;
+    }
+    tu_settle(t, ops, u);
+    used = last_use(t, &d, n);
+    if (used > t->running)          /* bieżąca albo czekająca lista */
+        return TU_BUSY;
+    if (!ops->idle(u)) {
+        /* Zapis procesora do pamięci karty w trakcie rysowania: tylko gdy uruchomiona lista celu nie używa i nie ma w niej
+         * operacji 2D za trójkątem, bo na takiej układ potrafi stanąć (docs/07, przyczyna B). */
+        if (t->mode >= 2 && used < t->running && t->mixed[t->running & 15] != t->running) {
+            t->n[TU_DIRECT]++;
+        } else {
+            if (!ops->wait(u))
+                return TU_TIMEOUT;
+            t->n[TU_WAITED]++;
+        }
+    }
+    for (l = 0, at = s.bpp / 8; l < n; l++) {
+        uint32_t bytes = (uint32_t)(q[l].r - q[l].l) * at, rows = (uint32_t)(q[l].b - q[l].t);
+        ops->copy(u, d.bits[l] + (uint32_t)py[l] * d.pitch[l] + (uint32_t)px[l] * at, d.pitch[l],
+                  s.bits[l + skip] + (uint32_t)q[l].t * s.pitch[l + skip] + (uint32_t)q[l].l * at, s.pitch[l + skip],
+                  bytes, rows);
+        t->bytes += bytes * rows;
+    }
+    ops->link(u, de, se);
+    return TU_COPIED;
+}
+
+static int palette_set(const uint32_t *pal, uint32_t n, uint32_t handle)
+{
+    if (n > 8)
+        return 1;
+    while (n--)
+        if (pal[n] == handle)
+            return 1;
+    return 0;
+}
+
+int tu_stream(TEXUP *t, const TUOPS *ops, void *u, uint8_t *cmd, uint32_t len, uint32_t stride, DP2WALK *w)
+{
+    uint32_t at = 0, i, j, n, pal[8], npal = 0;
+    int texblt = 0;
+
+    t->npatch = 0;
+    if (w->flags == ~0u) {
+        tu_any(t);
+        return -1;
+    }
+    /* Zostają ustawione także w następnych listach, a ustawiony uchwyt może dostać nową teksturę. */
+    if (t->active && (t->bound != t->list || t->bgen != t->gen)) {
+        for (i = 0; i < 3; i++)
+            use(t, ops->bound(u, i));
+        for (i = 0; i < 2; i++)
+            use(t, t->target[i]);
+        t->bound = t->list;
+        t->bgen = t->gen;
+    }
+    for (j = 0; ; j++) {
+        uint8_t *p;
+        if (j == DP2_MAXSTATE && w->nstate > j) {   /* rzadko: dalszy ciąg trzeba przejrzeć osobno */
+            at += (w->state[j - 1] & ~DP2_DREW) + dp2_op_size(p = cmd + at + (w->state[j - 1] & ~DP2_DREW), ~0u, stride);
+            t->drawn = t->list;
+            dp2_walk(cmd + at, len - at, stride, w);
+            j = 0;
+        }
+        if (j >= w->nstate)
+            break;
+        p = cmd + at + (w->state[j] & ~DP2_DREW);
+        n = w16(p + 2);
+        if (p[0] == OP_TEXTURESTAGESTATE) {         /* dwa najczęstsze bez skoku przez tablicę */
+            for (i = 0; t->active && i < n; i++)
+                if (w16(p + 6 + i * 8) == TSS_TEXTUREMAP)
+                    use(t, D(p + 4, i * 2 + 1));
+            continue;
+        }
+        if (p[0] == OP_RENDERSTATE) {
+            for (i = 0; t->active && i < n; i++)
+                if (D(p + 4, i * 2) == RS_TEXTUREHANDLE)
+                    use(t, D(p + 4, i * 2 + 1));
+            continue;
+        }
+        if (w->state[j] & DP2_DREW)
+            t->drawn = t->list;
+        if (p[0] == OP_TEXBLT && !t->active) {
+            t->active = 1;
+            t->bound = t->list;
+            tu_any(t);              /* kopie z tego strumienia zostają oryginałowi */
+        }
+        switch (p[0]) {
+        case OP_SETRENDERTARGET:
+            for (i = 0; i < n * 2; i++) {
+                if (D(p + 4, i))    /* 0: zostaje poprzedni */
+                    t->target[i & 1] = D(p + 4, i);
+                use(t, D(p + 4, i));
+            }
+            break;
+        case OP_STATESET:           /* zapamiętany blok stanów może ustawić dowolną teksturę */
+            tu_any(t);
+            break;
+        case OP_CLEAR:
+            tu_2d(t);
+            break;
+        case OP_TEXBLT:
+            for (i = 0; i < n; i++) {
+                uint8_t *c = p + 4 + i * 36;
+                uintptr_t de = ops->entry(u, D(c, 0)), se = ops->entry(u, D(c, 1));
+                int r;
+                texblt++;
+                if (!de || !se)
+                    continue;       /* oryginał też nic z tym nie robi */
+                if (t->npatch == TU_PATCH)
+                    r = TU_MANY;
+                else if (palette_set(pal, npal, D(c, 0)) || palette_set(pal, npal, D(c, 1)))
+                    r = TU_PALETTE;
+                else
+                    r = upload(t, ops, u, de, se, c);
+                t->n[r]++;
+                if (r == TU_COPIED) {
+                    t->patch[t->npatch].p = c + 4;
+                    t->patch[t->npatch++].src = D(c, 1);
+                    D(c, 1) = 0;
+                    continue;
+                }
+                /* Zostaje oryginałowi. Oznaczenia pilnują kolejności z następnymi kopiami do tych samych miejsc. */
+                tu_2d(t);           /* kopia w pamięci karty idzie do listy */
+                use(t, D(c, 0));
+                use(t, D(c, 1));
+            }
+            break;
+        case OP_SETPALETTE:         /* {paleta, flagi, powierzchnia}; oryginał wykona to dopiero po naszych kopiach */
+            for (i = 0; i < n; i++, npal++)
+                if (npal < 8)
+                    pal[npal] = D(p + 4, i * 3 + 2);
+            break;
+        }
+    }
+    if (w->flags & DP2_DRAW)
+        t->drawn = t->list;
+    return texblt;
+}
+
+void tu_done(TEXUP *t, uint32_t list)
+{
+    while (t->npatch) {
+        t->npatch--;
+        D(t->patch[t->npatch].p, 0) = t->patch[t->npatch].src;
+    }
+    if (list != t->list)            /* oryginał zmienił listę w środku: nie wiadomo, co jest w której */
+        tu_lists(t, list, 1);
+}

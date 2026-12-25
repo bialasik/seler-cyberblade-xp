@@ -24,6 +24,45 @@ typedef struct DP2IN {
     uint32_t nvtx, stride;
 } DP2IN;
 
+/* Polecenia: stała długość, bajty na element, rodzaj, wierzchołki na element. Tablica zamiast switch, bo każde polecenie przechodzi tędy kilka razy. */
+#define DP2_NOPS  44u
+#define DP2_DRAW  1u                /* rysuje */
+#define DP2_ODD   2u                /* długość liczy dp2_op_odd */
+#define DP2_STATE 4u                /* zmienia teksturę, cel albo listę: obchodzi texup.c */
+#define DP2_COPY  8u                /* TEXBLT i SETRENDERTARGET: obchodzą texup.c nawet, gdy tekstur nie śledzi */
+typedef struct DP2OP { uint8_t base, mul, flags, verts; } DP2OP;
+extern const DP2OP k_dp2op[DP2_NOPS];
+uint32_t dp2_op_odd(const uint8_t *p, uint32_t left, uint32_t stride);
+
+static inline uint32_t dp2_flags(uint8_t op)
+{
+    return op < DP2_NOPS ? k_dp2op[op].flags : 0;
+}
+
+/* Długość polecenia, tak jak przesuwa się po strumieniu oryginał; 0: nieznane. left (bajty do końca) >= 4. */
+static inline uint32_t dp2_op_size(const uint8_t *p, uint32_t left, uint32_t stride)
+{
+    const DP2OP *o = &k_dp2op[p[0] < DP2_NOPS ? p[0] : 0];
+
+    if (__builtin_expect(o->flags & DP2_ODD, 0))
+        return dp2_op_odd(p, left, stride);
+    return o->base + (p[2] | (uint32_t)p[3] << 8) * o->mul;
+}
+
+/* Jeden przegląd strumienia, wspólny dla dp2_guard i texup.c: ile tu wierzchołków i gdzie są polecenia DP2_STATE. */
+#ifndef DP2_MAXSTATE
+#define DP2_MAXSTATE 1024u
+#endif
+#define DP2_DREW 0x80000000u        /* przed tym poleceniem coś już było rysowane */
+typedef struct DP2WALK {
+    uint32_t flags;                 /* suma rodzajów (DP2_DRAW...), ~0 gdy nie da się przejść */
+    uint32_t refs;                  /* wierzchołki poleceń rysowania w przybliżeniu; 0 tylko, gdy nic nie rysują */
+    uint32_t nstate;                /* ile poleceń DP2_STATE, także ponad DP2_MAXSTATE */
+    uint32_t state[DP2_MAXSTATE + 1];   /* ich przesunięcia | DP2_DREW */
+} DP2WALK;
+/* 0, gdy polecenie jest nieznane albo wychodzi poza strumień. */
+int dp2_walk(const uint8_t *cmd, uint32_t len, uint32_t stride, DP2WALK *w);
+
 #define DP2_MAXINS 64u              /* najwięcej wstawek w jednym wywołaniu */
 #define DP2_INSLEN 20u              /* bajty wstawki: jedno RENDERSTATE z dwoma stanami */
 
@@ -33,6 +72,7 @@ typedef struct DP2OUT {
     uint32_t nins, ins[DP2_MAXINS]; /* wstawki: przesunięcia w nowym strumieniu */
     uint32_t prims;                 /* polecenia rysowania bez mieszania */
     uint32_t tris;                  /* ich trójkąty */
+    DP2WALK w;                      /* dp2_guard: przegląd strumienia wejściowego */
 } DP2OUT;
 
 #define DP2_SAME    0               /* nie ma czego zmieniać: wysłać oryginał */

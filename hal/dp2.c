@@ -50,42 +50,87 @@ static uint32_t up4(const uint8_t *p, uint32_t n)
     return n + (uint32_t)(-(uintptr_t)(p + n) & 3);
 }
 
-/* Długość polecenia, tak jak przesuwa się po strumieniu oryginał; 0: nieznane. left >= 4. */
-static uint32_t op_size(const uint8_t *p, uint32_t left, uint32_t stride)
+const DP2OP __attribute__((aligned(4))) k_dp2op[DP2_NOPS] = {
+    [OP_POINTS]               = { 4, 4, DP2_DRAW, 1 },
+    [OP_INDEXEDLINELIST]      = { 4, 4, DP2_DRAW, 2 },
+    [OP_INDEXEDTRIANGLELIST]  = { 4, 8, DP2_DRAW, 3 },
+    [OP_RENDERSTATE]          = { 4, 8, DP2_STATE, 0 },
+    [OP_LINELIST]             = { 6, 0, DP2_DRAW, 2 },
+    [OP_LINESTRIP]            = { 6, 0, DP2_DRAW, 1 },
+    [OP_INDEXEDLINESTRIP]     = { 8, 2, DP2_DRAW, 1 },
+    [OP_TRIANGLELIST]         = { 6, 0, DP2_DRAW, 3 },
+    [OP_TRIANGLESTRIP]        = { 6, 0, DP2_DRAW, 1 },
+    [OP_INDEXEDTRIANGLESTRIP] = { 10, 2, DP2_DRAW, 1 },
+    [OP_TRIANGLEFAN]          = { 6, 0, DP2_DRAW, 1 },
+    [OP_INDEXEDTRIANGLEFAN]   = { 10, 2, DP2_DRAW, 1 },
+    [OP_TRIANGLEFAN_IMM]      = { 0, 0, DP2_DRAW | DP2_ODD, 0 },
+    [OP_LINELIST_IMM]         = { 0, 0, DP2_DRAW | DP2_ODD, 0 },
+    [OP_TEXTURESTAGESTATE]    = { 4, 8, DP2_STATE, 0 },
+    [OP_INDEXEDTRIANGLELIST2] = { 6, 6, DP2_DRAW, 3 },
+    [OP_INDEXEDLINELIST2]     = { 6, 4, DP2_DRAW, 2 },
+    [OP_VIEWPORTINFO]         = { 20, 0, 0, 0 },
+    [OP_WINFO]                = { 12, 0, 0, 0 },
+    [OP_SETPALETTE]           = { 4, 12, DP2_STATE, 0 },
+    [OP_UPDATEPALETTE]        = { 0, 0, DP2_ODD, 0 },
+    [OP_ZRANGE]               = { 4, 8, 0, 0 },
+    [OP_TEXBLT]               = { 4, 36, DP2_STATE | DP2_COPY, 0 },
+    [OP_STATESET]             = { 4, 12, DP2_STATE, 0 },
+    [OP_SETPRIORITY]          = { 4, 8, 0, 0 },
+    [OP_SETRENDERTARGET]      = { 4, 8, DP2_STATE | DP2_COPY, 0 },
+    [OP_CLEAR]                = { 20, 16, DP2_STATE, 0 },
+    [OP_SETTEXLOD]            = { 4, 8, 0, 0 },
+};
+
+/* Długości, które nie są stałą i liczbą elementów. _IMM bez znanego formatu wierzchołka (stride 0): nieznane. */
+uint32_t dp2_op_odd(const uint8_t *p, uint32_t left, uint32_t stride)
 {
     uint32_t n = rd16(p + 2);
 
+    if (!stride && p[0] != OP_UPDATEPALETTE)
+        return 0;
     switch (p[0]) {
-    case OP_POINTS:
-    case OP_INDEXEDLINELIST:        return 4 + n * 4;
-    case OP_INDEXEDTRIANGLELIST:
-    case OP_RENDERSTATE:
-    case OP_TEXTURESTAGESTATE:
-    case OP_ZRANGE:
-    case OP_SETPRIORITY:
-    case OP_SETRENDERTARGET:
-    case OP_SETTEXLOD:              return 4 + n * 8;
-    case OP_LINELIST:
-    case OP_LINESTRIP:
-    case OP_TRIANGLELIST:
-    case OP_TRIANGLESTRIP:
-    case OP_TRIANGLEFAN:            return 6;
-    case OP_INDEXEDLINESTRIP:       return 8 + n * 2;
-    case OP_INDEXEDTRIANGLESTRIP:
-    case OP_INDEXEDTRIANGLEFAN:     return 10 + n * 2;
     case OP_TRIANGLEFAN_IMM:        return up4(p, up4(p, 8) + (n + 2) * stride);
     case OP_LINELIST_IMM:           return up4(p, up4(p, 4) + n * 2 * stride);
-    case OP_INDEXEDTRIANGLELIST2:   return 6 + n * 6;
-    case OP_INDEXEDLINELIST2:       return 6 + n * 4;
-    case OP_VIEWPORTINFO:           return 20;
-    case OP_WINFO:                  return 12;
-    case OP_SETPALETTE:
-    case OP_STATESET:               return 4 + n * 12;
     case OP_UPDATEPALETTE:          return left < 12 ? 0 : 12 + rd16(p + 10) * 4;
-    case OP_TEXBLT:                 return 4 + n * 36;
-    case OP_CLEAR:                  return 20 + n * 16;
     }
     return 0;
+}
+
+_Static_assert(DP2_DRAW == 1 && DP2_STATE == 4 && sizeof(DP2OP) == 4, "dp2_walk");
+
+typedef uint32_t __attribute__((may_alias)) u32a;   /* memcpy bez CRT to wywołanie funkcji */
+
+/* Najgorętsza pętla (kilka tysięcy poleceń na klatkę), więc wpis tablicy w jednym słowie i same działania 32-bitowe: na PIII
+ * odczyt całego rejestru po zapisie jego bajtu wstrzymuje potok. */
+int dp2_walk(const uint8_t *cmd, uint32_t len, uint32_t stride, DP2WALK *w)
+{
+    const uint8_t *p = cmd, *end = cmd + len, *last = len < 4 ? cmd : end - 3;
+    uint32_t e, n, size, f = 0, refs = 0, ns = 0;
+
+    w->flags = ~0u;
+    while (p < last) {
+        n = rd32(p);
+        if ((n & 0xFF) >= DP2_NOPS)
+            return 0;
+        e = *(const u32a *)&k_dp2op[n & 0xFF];      /* base | mul << 8 | flags << 16 | verts << 24 */
+        n >>= 16;
+        size = (e & 0xFF) + (e >> 8 & 0xFF) * n;
+        if (__builtin_expect(e & DP2_ODD << 16, 0))
+            size = dp2_op_odd(p, (uint32_t)(end - p), stride);
+        if (!size)
+            return 0;
+        w->state[ns < DP2_MAXSTATE ? ns : DP2_MAXSTATE] = (uint32_t)(p - cmd) | (f << 15 & DP2_DREW);
+        ns += e >> 18 & 1;
+        f |= e;
+        refs += (e >> 24) * n;
+        p += size;
+    }
+    if (p != end)                   /* także ostatnie polecenie dłuższe niż strumień */
+        return 0;
+    w->flags = f >> 16 & 0xFF;
+    w->refs = refs;
+    w->nstate = ns;
+    return 1;
 }
 
 static int alpha255(const DP2IN *in, uint32_t i)
@@ -139,13 +184,6 @@ static int prim_opaque(const DP2IN *in, const uint8_t *p, uint32_t *tris)
         return 1;
     }
     return 0;
-}
-
-static int is_draw(uint8_t op)
-{
-    return op == OP_POINTS || op == OP_INDEXEDLINELIST || op == OP_INDEXEDTRIANGLELIST
-        || (op >= OP_LINELIST && op <= OP_LINELIST_IMM)
-        || op == OP_INDEXEDTRIANGLELIST2 || op == OP_INDEXEDLINELIST2;
 }
 
 /* Zmiana stanu tak, jak przyjmie ją oryginał: wartość równą zapamiętanej pomija, a uchwyt
@@ -241,7 +279,7 @@ int dp2_opaque(const DP2IN *in, const DP2STATE *start, uint8_t *buf, uint32_t ca
         uint32_t left = (uint32_t)(end - p);
         int restore = 0, want = 0;
 
-        size = left < 4 ? 0 : op_size(p, left, in->stride);
+        size = left < 4 ? 0 : dp2_op_size(p, left, in->stride);
         if (!size || size > left || p[0] == OP_STATESET)    /* blok stanów zmienia stan poza strumieniem */
             return DP2_UNKNOWN;
         n = rd16(p + 2);
@@ -250,7 +288,7 @@ int dp2_opaque(const DP2IN *in, const DP2STATE *start, uint8_t *buf, uint32_t ca
                 uint32_t id = rd32(p + 4 + i * 8);
                 restore |= id == RS_ALPHABLENDENABLE || id == RS_DITHERENABLE;
             }
-        } else if (is_draw(p[0])) {
+        } else if (dp2_flags(p[0]) & DP2_DRAW) {
             if (n) {
                 want = blend_useless(&s) && prim_opaque(in, p, &tris);
                 restore = !want;
@@ -415,28 +453,22 @@ static int op_off(const DP2IN *in, const uint8_t *p)
 
 /* 1: w strumieniu jest coś do przycięcia. Zawsze sprawdza długości wszystkich poleceń, więc dalej można im ufać. Koszt najwyżej proporcjonalny do rysowanych wierzchołków: całą tablicę
  * przegląda tylko wtedy, gdy polecenia używają co najmniej tylu wierzchołków, ile ich w niej jest. */
-static int guard_need(const DP2IN *in)
+static int guard_need(const DP2IN *in, DP2WALK *w)
 {
     const uint8_t *p, *end = in->cmd + in->len;
-    uint32_t refs = 0, size;
-    int bad = 0;
 
-    for (p = in->cmd; p < end; p += size) {
-        size = end - p < 4 ? 0 : op_size(p, (uint32_t)(end - p), in->stride);
-        if (!size || size > (uint32_t)(end - p))
-            return DP2_UNKNOWN;
-        if (is_imm(p[0])) {
-            bad |= op_off(in, p);
-        } else {
-            refs += p[0] == OP_POINTS ? rd16(p + 2) : vcount(p);
-        }
-    }
-    if (bad || !refs)
-        return bad;
-    if (refs >= in->nvtx)
+    if (!dp2_walk(in->cmd, in->len, in->stride, w))
+        return DP2_UNKNOWN;
+    if (w->flags & DP2_ODD)
+        for (p = in->cmd; p < end; p += dp2_op_size(p, (uint32_t)(end - p), in->stride))
+            if (is_imm(p[0]) && op_off(in, p))
+                return 1;
+    if (!w->refs)
+        return 0;
+    if (w->refs >= in->nvtx)
         return any_off(in->vtx, in->nvtx, in->stride);
-    for (p = in->cmd; p < end; p += op_size(p, (uint32_t)(end - p), in->stride))
-        if (is_draw(p[0]) && !is_imm(p[0]) && op_off(in, p))
+    for (p = in->cmd; p < end; p += dp2_op_size(p, (uint32_t)(end - p), in->stride))
+        if ((dp2_flags(p[0]) & DP2_DRAW) && !is_imm(p[0]) && op_off(in, p))
             return 1;
     return 0;
 }
@@ -677,7 +709,7 @@ int dp2_guard(const DP2IN *in, uint32_t cols, int flat, uint8_t *buf, uint32_t c
     const uint8_t *p = in->cmd, *end = p + in->len;
     uint32_t size, i;
     GUARD g;
-    int r = guard_need(in);
+    int r = guard_need(in, &out->w);
 
     out->nins = out->prims = out->tris = out->len = 0;
     if (r <= 0)
@@ -696,12 +728,12 @@ int dp2_guard(const DP2IN *in, uint32_t cols, int flat, uint8_t *buf, uint32_t c
     g.w.end = buf + cap;
     g.w.out = out;
     for (; p < end; p += size) {
-        size = op_size(p, (uint32_t)(end - p), in->stride);
+        size = dp2_op_size(p, (uint32_t)(end - p), in->stride);
         if (p[0] == OP_RENDERSTATE)
             for (i = 0; i < rd16(p + 2); i++)
                 if (rd32(p + 4 + i * 8) == RS_SHADEMODE)
                     g.flat = rd32(p + 8 + i * 8) == 1;
-        if (!is_draw(p[0]))
+        if (!(dp2_flags(p[0]) & DP2_DRAW))
             continue;
         if (op_off(in, p)) {
             if (!guard_flush(&g, p) || !expand(&g, p))

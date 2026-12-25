@@ -28,6 +28,7 @@
 #include <stddef.h>
 #include "tridev.h"
 #include "dp2.h"
+#include "texup.h"
 #include "measure.h"
 #include "newhal.h"
 #include "tridicd.h"
@@ -121,6 +122,7 @@
 #define RVA_KICKBUF  0x5CA80u               /* opis następnego bufora do uruchomienia */
 #define RVA_BUFTAB   0x5CAA0u               /* opisy po 0x18 B: +0 AGP, +4 początek, +0x14 następny */
 #define RVA_P        0x5CB88u               /* P (dane DirectDraw sterownika), adres płaski */
+#define RVA_LISTS    0x5D0F4u               /* != 0: oryginał pisze do list, 0: przez MMIO */
 #define RVA_KICKNEXT 0x0E9A4u               /* funkcja bez argumentów: gdy bufor pod RVA_KICKBUF jest
                                                zamknięty (+0xC), czeka na bezczynność układu, uruchamia
                                                go i przechodzi do następnego */
@@ -684,14 +686,21 @@ static DWORD g_dp2_n, g_dp2_changed, g_dp2_skipped, g_dp2_unknown, g_dp2_prims, 
 /* guard: wywołania z czymś poza zakresem, przycięte trójkąty i odcinki, wywołania, których nie dało się poprawić. */
 static DWORD g_guard_calls, g_guard_tris, g_guard_failed, g_guard_seen;
 
+static void texup_params(void);
+
 static void opaque_params(void)
 {
+    TRIDEV_RING *ring = measure_ring();
+
+    texup_params();
     g_groups &= ~(NEW_OPAQUE | NEW_GUARD);
     if (GetPrivateProfileIntA("new", "opaque", 0, MODE_FILE))
         g_groups |= NEW_OPAQUE;
     if (GetPrivateProfileIntA("new", "guard", 1, MODE_FILE))
         g_groups |= NEW_GUARD;
     g_guard_calls = g_guard_tris = g_guard_failed = g_guard_seen = 0;
+    if (ring)
+        ring->new_groups = new_groups();
     g_dp2_lock = 0;
     g_dp2_n = g_dp2_changed = g_dp2_skipped = g_dp2_unknown = 0;
     g_dp2_prims = g_dp2_tris = g_dp2_ins = 0;
@@ -714,12 +723,240 @@ static DWORD ctx_dw(ULONG_PTR ctx, DWORD off)
     return *(volatile DWORD *)(ctx + off);
 }
 
+/* Krok wierzchołka XYZRHW bez wag i normalnych, tak jak liczy go oryginał (dwVertexSize to to samo pole co ddrval, więc
+ * przy ponowieniu wywołania nie zawiera już kroku); 0: inny format. */
+static DWORD vertex_stride(DWORD fvf)
+{
+    if ((fvf & (D3DFVF_POSITION_MASK | D3DFVF_RESERVED0 | D3DFVF_NORMAL | D3DFVF_RESERVED1)) != D3DFVF_XYZRHW)
+        return 0;
+    return 0x10 + (fvf & D3DFVF_DIFFUSE ? 4 : 0) + (fvf & D3DFVF_SPECULAR ? 4 : 0)
+           + (fvf >> 8 & 15) * (fvf & 0x30000 ? 12 : 8);
+}
+
+/* ---------- texup: tekstury z TEXBLT bez zamykania listy (texup.h, docs/45 p. 4) ---------- */
+
+/* Wpis powierzchni oryginału (FUN_b00be11e, FUN_b00c01f0), w dwordach: 2 dwCaps, 3 dwCaps2, 4 szerokość, 5 wysokość,
+ * 6 pitch, 8 flagi formatu, 15 bity na piksel, 16 adres, 17 opis tekstury albo 0. Opis: 3 liczba poziomów, od 0x1B
+ * pitch, od 0x27 szerokość, od 0x33 wysokość (bity 0-11, wyżej log2), 0x40 uchwyt palety, od 0x44 adresy poziomów. */
+#define CTX_HANDLES  0x5E8u                 /* -> tablica wpisów: [0] liczba, [uchwyt] wpis */
+#define CTX_TSS_SIZE 0x64u                  /* bajty stanów jednego stopnia */
+
+static TEXUP g_tu;
+static DWORD g_tu_cur;                      /* CURBUF przy ostatnim tu_ring */
+static ULONG_PTR g_tu_ctx;                  /* kontekst ostatniego strumienia */
+static DWORD g_tu_wait, g_tu_copy;          /* cykle czekania i kopiowania w tym wywołaniu */
+static int g_tu_ok;                         /* cel kontekstu to nie tekstura */
+static volatile int g_tu_lost;              /* do list trafiło coś poza texup_before */
+
+static uintptr_t tup_entry(void *u, uint32_t h)
+{
+    DWORD **pt = *(DWORD ***)((ULONG_PTR)u + CTX_HANDLES), *t = pt ? *pt : NULL;
+
+    return t && h && h < t[0] ? t[h] : 0;
+}
+
+/* Wskaźnik w kontekście może być po zniszczonej teksturze, więc liczy się tylko zgodny z tablicą. */
+static uint32_t tup_bound(void *u, uint32_t i)
+{
+    ULONG_PTR c = (ULONG_PTR)u;
+    DWORD e = ctx_dw(c, CTX_TEX0 + i * 4), h = ctx_dw(c, CTX_TSS0(D3DTSS_TEXTUREMAP) + i * CTX_TSS_SIZE);
+
+    return e && tup_entry(u, h) == e ? h : 0;
+}
+
+static int tup_describe(void *u, uintptr_t e, TUSURF *s)
+{
+    const DWORD *q = (const DWORD *)e, *t = (const DWORD *)q[17];
+    DWORD i, n = 1, cube = q[3] & DDSCAPS2_CUBEMAP, fourcc = q[8] & DDPF_FOURCC;
+
+    (void)u;
+    s->video = (q[2] & (DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM | DDSCAPS_NONLOCALVIDMEM)) != 0;
+    s->bpp = q[15];
+    s->plain = 0;
+    if (!t) {
+        s->w[0] = q[4];
+        s->h[0] = q[5];
+        s->pitch[0] = q[6];
+        s->bits[0] = (BYTE *)q[16];
+    } else {
+        n = t[3] ? t[3] : 1;
+        if (n > TU_LEVELS)
+            return 0;
+        s->plain = !cube && !(q[8] & (DDPF_FOURCC | DDPF_BUMPDUDV | DDPF_BUMPLUMINANCE | DDPF_ZBUFFER))
+                 && (s->bpp == 8 || s->bpp == 16 || s->bpp == 32);
+        for (i = 0; i < n; i++) {
+            s->w[i] = cube ? 1u << (t[0x27 + i] >> 12) : t[0x27 + i] & 0xFFF;
+            s->h[i] = cube ? 1u << (t[0x33 + i] >> 12) : t[0x33 + i] & 0xFFF;
+            s->pitch[i] = t[0x1B + i];
+            s->bits[i] = (BYTE *)t[0x44 + i];
+            if (fourcc && s->pitch[i] > s->w[i] * 4)
+                s->h[i] = 1;                /* DXT: rozmiar całego poziomu zamiast pitch */
+        }
+    }
+    s->levels = n;
+    for (i = 0; i < n; i++)
+        if (!s->bits[i] || s->pitch[i] > 1u << 24 || s->h[i] > 4096)
+            return 0;
+    return 1;
+}
+
+static int tup_idle(void *u)
+{
+    int i;
+
+    (void)u;
+    for (i = 0; i < 5; i++)                 /* jak oryginał: kilka odczytów pod rząd */
+        if ((rd(R_LIST) & LIST_BUSY) || (rd(R_ENGINE) & ENG_ALL_IDLE) != ENG_ALL_IDLE)
+            return 0;
+    return 1;
+}
+
+static int tup_wait(void *u)
+{
+    unsigned long long t0 = rdtsc(), limit = g_cyc_ms * 300;
+    int ok;
+
+    while (!(ok = tup_idle(u)) && rdtsc() - t0 < limit)
+        ;
+    g_tu_wait += (DWORD)(rdtsc() - t0);
+    return ok;
+}
+
+static void tup_copy(void *u, uint8_t *d, uint32_t dp, const uint8_t *s, uint32_t sp, uint32_t bytes, uint32_t rows)
+{
+    unsigned long long t0 = rdtsc();
+
+    (void)u;
+    if (bytes == dp && bytes == sp) {
+        bytes *= rows;
+        rows = 1;
+    }
+    for (; rows--; d += dp, s += sp) {
+        uint8_t *a = d;
+        const uint8_t *b = s;
+        DWORD n = bytes >> 2;
+        __asm__ __volatile__("cld; rep movsl" : "+D"(a), "+S"(b), "+c"(n) : : "memory");
+        n = bytes & 3;
+        __asm__ __volatile__("rep movsb" : "+D"(a), "+S"(b), "+c"(n) : : "memory");
+    }
+    g_tu_copy += (DWORD)(rdtsc() - t0);
+}
+
+static void tup_link(void *u, uintptr_t dst, uintptr_t src)
+{
+    DWORD *d = (DWORD *)((DWORD *)dst)[17];
+
+    (void)u;
+    d[0x40] = ((DWORD *)((DWORD *)src)[17])[0x40];
+}
+
+static const TUOPS k_tup = { tup_entry, tup_bound, tup_describe, tup_idle, tup_wait, tup_copy, tup_link };
+
+/* Numer listy, do której pisze oryginał, i ostatniej uruchomionej, z jego pierścienia. 0: pierścień inny niż oczekiwany. */
+static DWORD tup_ring(DWORD *running)
+{
+    DWORD cur = *(volatile DWORD *)(g_orig + RVA_CURBUF), kick = *(volatile DWORD *)(g_orig + RVA_KICKBUF), e, n, k;
+    DWORD nbuf = *(volatile DWORD *)(g_orig + RVA_NBUF);
+
+    if (!cur || !kick || nbuf < 2 || nbuf > TRIDICD_LISTS)
+        return 0;
+    for (n = 0, e = g_tu_cur ? g_tu_cur : cur; e != cur && e && n <= nbuf; n++)
+        e = *(volatile DWORD *)(e + 0x14);
+    for (k = 0; kick != cur && kick && k <= nbuf; k++)
+        kick = *(volatile DWORD *)(kick + 0x14);
+    if (e != cur || kick != cur)
+        return 0;
+    g_tu_cur = cur;
+    *running = g_tu.list + n - k - 1;
+    return g_tu.list + n;                   /* po pełnym obrocie bez nas wyjdzie mniej: tylko ostrożniej */
+}
+
+/* Numer listy i ostatniej uruchomionej do g_tu; 0: nie wiadomo, więc następny strumień zacznie od nowa. */
+static int texup_sync(void)
+{
+    DWORD running, list = tup_ring(&running);
+
+    if (!list) {
+        g_tu_lost = 1;
+        return 0;
+    }
+    tu_lists(&g_tu, list, g_tu_lost);
+    g_tu.running = running;
+    g_tu_lost = 0;
+    return 1;
+}
+
+/* Strumień cmd (od gry albo już po dp2_guard); walk: jego przegląd albo NULL. 1: przeszedł przez tu_stream i po oryginale
+ * trzeba zawołać texup_after. */
+static int texup_before(const D3DHAL_DRAWPRIMITIVES2DATA *d, BYTE *cmd, DWORD len, DP2WALK *walk)
+{
+    static DP2WALK own;
+    ULONG_PTR c = d->dwhContext;
+    TRIDEV_RING *ring = measure_ring();
+    DWORD n0[TU_NCOUNT], b0 = g_tu.bytes;
+    int i, n, events = ring && ring->events;
+
+    for (i = 0; i < NCTX && g_ctx[i].h != c; i++)
+        ;
+    if (!c || i == NCTX || g_contexts != 1 || !g_tu_ok
+        || (d->dwFlags & D3DHALDP2_EXECUTEBUFFER) || ctx_dw(c, CTX_RECORD) || !*(volatile DWORD *)(g_orig + RVA_LISTS)
+        || (g56() & (F56_BACKGROUND | F56_VGA_DOS | F56_NO_CMDLIST)) || !texup_sync()) {
+        g_tu_lost = 1;
+        return 0;
+    }
+    g_tu_ctx = c;
+    if (events)
+        for (i = 0; i < TU_NCOUNT; i++)
+            n0[i] = g_tu.n[i];
+    g_tu_wait = g_tu_copy = 0;
+    i = (int)vertex_stride(d->dwVertexType);
+    if (!walk)
+        dp2_walk(cmd, len, (DWORD)i, walk = &own);
+    n = tu_stream(&g_tu, &k_tup, (void *)c, cmd, len, (DWORD)i, walk);
+    if (n > 0 && events) {
+#define TUN(k) ((g_tu.n[k] - n0[k]) & 0xFF)
+        DWORD us = (DWORD)(g_cyc_ms / 1000), w = g_tu_wait / us, k = g_tu_copy / us;
+        measure_event(TRIDEV_T_TEXUP, (n > 255 ? 255 : (DWORD)n) | TUN(TU_COPIED) << 8 | TUN(TU_WAITED) << 16 | TUN(TU_DIRECT) << 24,
+                      g_tu.bytes - b0, (w > 0xFFFF ? 0xFFFF : w) << 16 | (k > 0xFFFF ? 0xFFFF : k),
+                      TUN(TU_BUSY) | TUN(TU_FORMAT) << 8 | ((TUN(TU_MANY) + TUN(TU_PALETTE)) & 0xFF) << 16 | TUN(TU_TIMEOUT) << 24);
+    }
+    return 1;
+}
+
+static void texup_after(void)
+{
+    DWORD running, list = tup_ring(&running);
+
+    if (!list)
+        g_tu_lost = 1;
+    tu_done(&g_tu, list ? list : g_tu.list);
+}
+
+/* Cel rysowania z ContextCreate albo SetRenderTarget: do tekstury, po której rysujemy, nie kopiujemy sami. */
+static void texup_target(const DDRAWI_DDRAWSURFACE_LCL *s)
+{
+    g_tu_ok = s && !(s->ddsCaps.dwCaps & DDSCAPS_TEXTURE);
+    g_tu_lost = 1;
+}
+
+static void texup_params(void)
+{
+    DWORD mode = GetPrivateProfileIntA("new", "texup", 0, MODE_FILE);
+
+    g_groups &= ~NEW_TEXUP;
+    if (mode)
+        g_groups |= NEW_TEXUP;
+    tu_reset(&g_tu, mode);
+    g_tu_cur = 0;
+    g_tu_ctx = 0;
+    g_tu_lost = 1;
+}
+
 /* 1: polecenia i wierzchołki przekształcone (XYZRHW), które wolno czytać. */
 static int dp2_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in)
 {
     ULONG_PTR c = d->dwhContext;
     LPDDRAWI_DDRAWSURFACE_LCL cs = d->lpDDCommands, vs = d->lpDDVertex;
-    DWORD fvf = d->dwVertexType;
     int i;
 
     for (i = 0; i < NCTX && g_ctx[i].h != c; i++)
@@ -727,12 +964,8 @@ static int dp2_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in)
     if (!c || i == NCTX || !cs || !vs || !cs->lpGbl || !cs->lpGbl->fpVidMem
         || (d->dwFlags & D3DHALDP2_EXECUTEBUFFER) || ctx_dw(c, CTX_RECORD))
         return 0;
-    /* XYZRHW bez wag i normalnych; krok tak, jak liczy go oryginał (dwVertexSize to to
-     * samo pole co ddrval, więc przy ponowieniu wywołania nie zawiera już kroku). */
-    if ((fvf & (D3DFVF_POSITION_MASK | D3DFVF_RESERVED0 | D3DFVF_NORMAL | D3DFVF_RESERVED1)) != D3DFVF_XYZRHW)
+    if (!(in->stride = vertex_stride(d->dwVertexType)))
         return 0;
-    in->stride = 0x10 + (fvf & D3DFVF_DIFFUSE ? 4 : 0) + (fvf & D3DFVF_SPECULAR ? 4 : 0)
-               + (fvf >> 8 & 15) * (fvf & 0x30000 ? 12 : 8);
     if (d->dwFlags & D3DHALDP2_USERMEMVERTICES) {
         in->vtx = (const BYTE *)d->lpVertices + d->dwVertexOffset;
     } else {
@@ -778,15 +1011,18 @@ static DWORD impl_dp2(void *data, CB1 orig)
     DP2STATE s;
     DP2IN in;
     DWORD r, off, len, at;
-    int k = DP2_SAME, input;
+    int k = DP2_SAME, input, up = 0;
 
     new_before_orig();
-    if (!(g_groups & (NEW_OPAQUE | NEW_GUARD)))
+    if (!(g_groups & (NEW_OPAQUE | NEW_GUARD | NEW_TEXUP)))
         return orig(data);
-    if (InterlockedExchange((LONG *)&g_dp2_lock, 1))
+    if (InterlockedExchange((LONG *)&g_dp2_lock, 1)) {
+        g_tu_lost = 1;
         return orig(data);
+    }
     g_dp2_n++;
-    input = dp2_input(d, &in);
+    input = (g_groups & (NEW_OPAQUE | NEW_GUARD)) && dp2_input(d, &in);
+    out.w.flags = ~0u;
     if (input && (g_groups & NEW_GUARD)) {
         DWORD fvf = d->dwVertexType;
         k = dp2_guard(&in, (fvf & D3DFVF_DIFFUSE ? 1 : 0) + (fvf & D3DFVF_SPECULAR ? 1 : 0),
@@ -798,6 +1034,17 @@ static DWORD impl_dp2(void *data, CB1 orig)
             g_guard_tris += out.tris;
         else if (k < 0)
             g_guard_failed++;
+    }
+    /* Dopóki gra nie dogrywa tekstur, wystarcza przegląd z dp2_guard. Bez niego (~0) trzeba zrobić własny. */
+    if ((g_groups & NEW_TEXUP) && (g_tu.active || (out.w.flags & DP2_COPY))) {
+        LPDDRAWI_DDRAWSURFACE_LCL cs = d->lpDDCommands;
+        if (k == DP2_CHANGED)
+            up = texup_before(d, out.cmd, out.len, NULL);
+        else if (cs && cs->lpGbl && cs->lpGbl->fpVidMem)
+            up = texup_before(d, (BYTE *)cs->lpGbl->fpVidMem + d->dwCommandOffset, d->dwCommandLength,
+                              out.w.flags == ~0u ? NULL : &out.w);
+        else
+            g_tu_lost = 1;
     }
     /* Przycięte wywołanie (rzadkie) zostaje przy mieszaniu z gry: jeden bufor, jedna poprawka naraz. */
     if (k == DP2_SAME && (g_groups & NEW_OPAQUE)) {
@@ -816,14 +1063,19 @@ static DWORD impl_dp2(void *data, CB1 orig)
         }
     }
     if (k != DP2_CHANGED) {
+        r = orig(data);
+        if (up)
+            texup_after();
         InterlockedExchange((LONG *)&g_dp2_lock, 0);
-        return orig(data);
+        return r;
     }
     off = d->dwCommandOffset;
     len = d->dwCommandLength;
     d->dwCommandOffset = (DWORD)out.cmd - (DWORD)d->lpDDCommands->lpGbl->fpVidMem;
     d->dwCommandLength = out.len;
     r = orig(data);
+    if (up)
+        texup_after();
     at = d->dwErrorOffset - d->dwCommandOffset;
     if (d->ddrval != DD_OK && at < out.len) {
         at = dp2_src_offset(&out, at);
@@ -832,6 +1084,53 @@ static DWORD impl_dp2(void *data, CB1 orig)
     d->dwCommandOffset = off;
     d->dwCommandLength = len;
     InterlockedExchange((LONG *)&g_dp2_lock, 0);
+    return r;
+}
+
+/* Clear, Clear2 poza strumieniem: silnik 2D w tej samej liście co rysowanie. */
+static DWORD impl_clear(void *data, CB1 orig)
+{
+    new_before_orig();
+    if ((g_groups & NEW_TEXUP) && g_tu.active && !g_tu_lost && texup_sync())
+        tu_2d(&g_tu);
+    return orig(data);
+}
+
+static DWORD impl_set_target(void *data, CB1 orig)
+{
+    D3DHAL_SETRENDERTARGETDATA *d = data;
+
+    new_before_orig();
+    texup_target(d->lpDDSLcl);
+    return orig(data);
+}
+
+/* Układ wg DDK; nagłówek Wine nie ma pełnej struktury. */
+typedef struct CSEXDATA {
+    DWORD dwFlags;
+    void *lpDDLcl;
+    LPDDRAWI_DDRAWSURFACE_LCL lpDDSLcl;
+    HRESULT ddRVal;
+} CSEXDATA;
+
+/* Jedyne miejsce, w którym oryginał tworzy, zmienia i usuwa wpisy tekstur (poza DestroyDDLocal). */
+static DWORD impl_create_surface_ex(void *data, CB1 orig)
+{
+    CSEXDATA *d = data;
+    DWORD r;
+    int i;
+
+    new_before_orig();
+    if ((g_groups & NEW_TEXUP) && g_tu.active && !g_tu_lost) {
+        for (i = 0; i < NCTX && g_ctx[i].h != g_tu_ctx; i++)
+            ;
+        if (i == NCTX || g_contexts != 1)
+            g_tu_lost = 1;
+        else if (d->lpDDLcl == g_ctx[i].lcl && texup_sync())    /* inny obiekt DirectDraw ma osobną tablicę */
+            tu_settle(&g_tu, &k_tup, (void *)g_tu_ctx);
+    }
+    r = orig(data);
+    g_tu.gen++;
     return r;
 }
 
@@ -858,6 +1157,7 @@ static DWORD impl_context_create(void *data, CB1 orig)
     if (r == DDHAL_DRIVER_HANDLED && d->ddrval == DD_OK) {
         __atomic_add_fetch(&g_contexts, 1, __ATOMIC_RELAXED);
         ctx_note(d->dwhContext, d->lpDDLcl);
+        texup_target(d->lpDDSLcl);
         if (g_icd) {
             g_icd->d3d_contexts = g_contexts;
             g_icd->list_free = 0;           /* pierścień należy teraz do oryginału */
@@ -1641,6 +1941,9 @@ static DWORD impl_blt(void *data, CB1 orig)
 {
     DDHAL_BLTDATA *b = data;
     TRIDEV_RING *ring = measure_ring();
+
+    if (g_contexts)
+        g_tu_lost = 1;                      /* kopia w liście D3D: nie wiadomo, na czym i z czego */
     if (!ring || !ring->events)
         return blt_body(b, orig);
     DWORD w = (DWORD)(b->rDest.right - b->rDest.left), h = (DWORD)(b->rDest.bottom - b->rDest.top);
@@ -2205,6 +2508,11 @@ static const struct {
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextCreate)), 0, impl_context_create },
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextDestroy)), 0, impl_context_destroy },
     { TRIDEV_ID(TRIDEV_TAB_D3D3, FIELD(D3DHAL_CALLBACKS3, DrawPrimitives2)), 0, impl_dp2 },
+    { TRIDEV_ID(TRIDEV_TAB_D3D3, FIELD(D3DHAL_CALLBACKS3, Clear2)), 0, impl_clear },
+    { TRIDEV_ID(TRIDEV_TAB_D3D2, FIELD(D3DHAL_CALLBACKS2, Clear)), 0, impl_clear },
+    { TRIDEV_ID(TRIDEV_TAB_D3D2, FIELD(D3DHAL_CALLBACKS2, SetRenderTarget)), 0, impl_set_target },
+    { TRIDEV_ID(TRIDEV_TAB_MISC2, FIELD(DDHAL_DDMISCELLANEOUS2CALLBACKS, CreateSurfaceEx)), 0,
+      impl_create_surface_ex },
     { TRIDEV_ID(TRIDEV_TAB_MISC2, FIELD(DDHAL_DDMISCELLANEOUS2CALLBACKS, DestroyDDLocal)), 0,
       impl_destroy_ddlocal },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Blt)), NEW_BLT, impl_blt },

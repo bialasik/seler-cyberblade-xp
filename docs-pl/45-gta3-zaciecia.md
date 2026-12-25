@@ -3,7 +3,7 @@
 25.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/45-gta3-stalls.md)
 
 **Stan:** zacięcia po 5 sekund usunięte i sprawdzone na Tecrze (`[new] guard`, domyślnie włączona): 0 postojów w intro zamiast 6. Krótsze szarpnięcia przy
-dogrywaniu tekstur mają inną przyczynę (p. 4) i nie są jeszcze poprawione.
+dogrywaniu tekstur usuwa `[new] texup=2` (p. 4, domyślnie wyłączona, na Tecrze włączona): 0 zamiast 19 w 8 s.
 
 ## 1. Objaw
 
@@ -63,20 +63,56 @@ prawdziwe: nieskończoną pętlę przy nieznanym poleceniu za przyciętym trójk
 `tecractl.py stats` pokazuje grupę `guard` z poprzedniego uruchomienia gry: lista grup jest publikowana przy `DriverInit`, a opcja czytana przy pierwszym
 kontekście D3D.
 
-## 4. Druga przyczyna: szarpnięcia przy dogrywaniu tekstur (niepoprawiona)
+## 4. Druga przyczyna: szarpnięcia przy dogrywaniu tekstur (opcja `texup`)
 
-W czasie biegu 23 takie klatki w 21 s, w jednej ze scen intro 16 w 8 s, po 58–82 ms zamiast 34. Gry DirectX 7 i 8 wgrywają tekstury poleceniem `TEXBLT` w
-strumieniu `DrawPrimitives2`. Oryginał zamyka wtedy listę, czeka na poprzednią klatkę, uruchamia narysowaną część bieżącej, czeka i na nią, a dopiero potem kopiuje
-procesorem. W pomiarze jedno wywołanie trwało do 47 ms; podział na czekanie i kopiowanie nie jest jeszcze zmierzony. NFS3 używa `Blt` i tego nie widać.
+W jednej ze scen intro 16–19 klatek w 8 s trwało po 58–83 ms zamiast 34. Gry DirectX 7 i 8 wgrywają tekstury poleceniem `TEXBLT` w strumieniu
+`DrawPrimitives2`. Oryginał zamyka wtedy listę, czeka na poprzednią klatkę, uruchamia narysowaną część bieżącej, czeka i na nią, a dopiero potem kopiuje
+procesorem. Jedno wywołanie trwało do 47 ms. NFS3 używa `Blt` i tego nie widać.
 
-Pomysł: HAL kopiuje teksturę sam, bez czekania, gdy pamięci celu nie używa żadna lista w toku. W innym razie zostaje droga oryginału.
+**Poprawka:** `hal/texup.c` kopiuje teksturę sam i wyjmuje polecenie ze strumienia (źródło 0, które oryginał pomija), gdy pamięci celu nie używa bieżąca ani
+czekająca lista. W innym razie, a także dla DXT, map sześciennych, kopii w pamięci karty i nietypowych formatów, zostaje droga oryginału.
+
+- `texup=1`: kopia dopiero, gdy układ skończy uruchomioną listę (bez zamykania bieżącej).
+- `texup=2`: także w trakcie rysowania, gdy uruchomiona lista celu nie używa.
+
+**Dlaczego to jest bezpieczne:**
 
 - **Kiedy lista jest skończona:** oryginał uruchamia każdą listę dopiero przy bezczynnym układzie (pewne, wszystkie trzy miejsca w kodzie). W toku jest więc
   najwyżej jedna uruchomiona lista i te, które czekają.
-- **Kto używa pamięci:** numer ostatniej listy dla każdej strony 4 KB, wpisywany przy ustawianiu tekstury. Obejmuje to też pamięć po zniszczonych teksturach.
-- **Ryzyko:** operacja 2D zaraz za trójkątem zatrzymuje układ, gdy procesor pisze do pamięci karty ([07](07-opengl.md), przyczyna B). Czyszczenie ekranu na
-  początku listy jest bezpieczne, bo układ jest wtedy bezczynny. Gdy w liście w toku jest czyszczenie albo kopia za trójkątem, zostaje droga oryginału.
-- **Tylko zwykłe formaty** (8, 16 i 32 bity) z pamięci systemowej; DXT, mapy sześcienne i kopie w pamięci karty robi oryginał.
+- **Kto używa pamięci:** każde ustawienie tekstury dopisuje jej uchwyt do dziennika. Przed kopią i przed każdym `CreateSurfaceEx` (jedyne miejsce, w którym
+  oryginał zmienia tablicę tekstur) dziennik rozlicza się na zakresy adresów z numerem ostatniej listy. Obejmuje to pamięć po zniszczonych teksturach.
+- **Zapis w trakcie rysowania:** operacja 2D zaraz za trójkątem potrafi zatrzymać układ, gdy procesor pisze do pamięci karty ([07](07-opengl.md), przyczyna B).
+  Gdy uruchomiona lista ma czyszczenie albo kopię za trójkątem, `texup=2` czeka jak `texup=1`.
+- **Pamięć podręczna tekstur:** sami nie piszemy do tekstury ustawionej w bieżącej liście, więc układ czyta ją od nowa tak samo jak po kopii oryginału.
+- **Gdy coś jest niewiadome** (drugi kontekst, rysowanie do tekstury, `Blt`, blok stanów, nieznane polecenie): wszystko do bieżącej listy uznajemy za używane.
+
+**Koszt** (różnica czasu `DrawPrimitives2` w tej samej scenie, `dp2cost.py`):
+
+| Gra | Na wywołanie | Na klatkę |
+|---|---|---|
+| NFS3 (nic nie dogrywa) | 0,3 µs | 0,06 ms |
+| GTA III | 15,8 µs (małe 1,3 µs, duże 24 µs) | 0,33 ms z 34 |
+
+Pierwsza wersja kosztowała 2–54 µs na wywołanie. Pomogły: dziennik zamiast wpisów w tablicach w trakcie rysowania (pamięć Tecry oddaje niewczytaną linię po
+ok. 0,3 µs), jeden przegląd strumienia wspólny z `guard` i tablica długości poleceń zamiast `switch`. Dopóki gra nie wyśle pierwszego `TEXBLT`, tekstury nie są
+śledzone. Uwaga na przyszłość: HAL nie ma CRT, więc `memcpy` czterech bajtów to wywołanie funkcji, a w pętli przeglądu podwajało to jej czas.
+
+`make -C hal test` symuluje 9 tysięcy gier: pierścień list, układ rysujący z opóźnieniem, niszczenie i tworzenie tekstur w tej samej pamięci. Każdy trójkąt sprawdza,
+czy widzi teksturę w kolejności gry. Test wykrywa 43 z 44 celowo wprowadzonych błędów, a ostatni tylko zmniejsza liczbę własnych kopii.
+
+**Wyniki na Tecrze** (25.12.2026, HAL `09577a48d68268d2`; GTA III 640×480×16, 8 s tej samej sceny intro; kolumna `texup=1` z pierwszej wersji, `9ad9286cbc0e4e62`):
+
+| | `texup=0` | `texup=1` | `texup=2` |
+|---|---|---|---|
+| Szarpnięcia (ponad 1,7 zwykłej klatki) | 19 | 1 | 0 |
+| Klatka średnio | 37,3 ms | 35,3 ms | 34,0 ms (gra ma limit 30 fps) |
+| Najdłuższa klatka | 83,6 ms | 71,2 ms | 46,0 ms |
+| `DrawPrimitives2` na klatkę | 10,7 ms | 8,5 ms | 6,5 ms |
+| Kopie własne / oryginału | – | 142 / 4 | 143 / 0 |
+| Czekanie na układ | – | 496 ms | 0 |
+| Postoje układu, 60 s intro | nie mierzone | 0 | 0 |
+
+NFS3 1024×768×16 z `texup=2`: start wyścigu 27,8 ms, jazda 25,6 ms (bez zmian w granicach szumu). 3DMark 2000: 1662 punkty (bez opcji też 1662).
 
 ## 5. Co ogranicza GTA III (640×480×16, `z16`, `maxq`, `opaque`)
 
@@ -94,4 +130,7 @@ Grę ogranicza procesor, inaczej niż NFS3. `opaque` nie znalazła tu nic do zmi
 ## 6. Narzędzia
 
 - `python3 -I tools/tecra/gta3/gtarun.py NAZWA [-s SEK] [-o opcja=wartość]`: gra od startu przez intro pod `D3DHANG.EXE`; wyniki w `work/results/gta3/`.
+- `python3 -I tools/tecra/gta3/gtarun.py NAZWA -s 8 -p 3 -o texup=2`: zamiast pilnowania postojów klatki w tej samej scenie intro; wyniki w
+  `work/results/nfs3/gta-NAZWA.udp`.
+- `python3 -I tools/tecra/nfs3/dp2cost.py BEZ Z`: koszt opcji na wywołanie `DrawPrimitives2` z dwóch takich zapisów.
 - `python3 -I tools/tecra/gta3/hanglist.py`: rozbiór list komend zapisanych w czasie postoju.

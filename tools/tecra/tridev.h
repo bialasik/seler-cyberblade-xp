@@ -126,6 +126,11 @@ typedef struct TRIDEV_RING {
                                            a = wywołania DrawPrimitives2, b = z czymś poza zakresem układu,
                                            c = przycięte trójkąty i odcinki, d = wywołania, których nie
                                            udało się poprawić (nieznane polecenie albo brak miejsca) */
+#define TRIDEV_T_TEXUP      12u         /* opcja texup, po DrawPrimitives2 z TEXBLT, liczby tego wywołania:
+                                           a = kopie | nasze << 8 | po czekaniu << 16 | w trakcie rysowania << 24,
+                                           b = skopiowane bajty, c = µs czekania << 16 | µs kopiowania,
+                                           d = oddane, bo cel w użyciu | rodzaj tekstury << 8
+                                           | za dużo albo paleta << 16 | koniec czasu << 24 */
 
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total

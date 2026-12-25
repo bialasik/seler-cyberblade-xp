@@ -62,7 +62,7 @@ TEST_DIR = "C:\\TRIDTEST"
 
 UDP_HB = 0x42484454                    # "TDHB"
 UDP_EV = 0x56454454                    # "TDEV"
-EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL", 7: "REGS", 8: "BLT", 9: "QSTAT", 10: "OPAQUE", 11: "GUARD"}
+EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL", 7: "REGS", 8: "BLT", 9: "QSTAT", 10: "OPAQUE", 11: "GUARD", 12: "TEXUP"}
 HAL_MODES = {0: "-", 1: "orig", 2: "measure", 3: "new"}
 
 # Tabele callbacków (tools/tecra/tridev.h, TRIDEV_TAB_*): nazwa i pola od numeru 0
@@ -461,7 +461,7 @@ def parse_stats(data):
 
 
 NEW_GROUPS = [(0x01, "blt"), (0x02, "lock"), (0x04, "flip"), (0x08, "status"),
-              (0x10, "queue"), (0x200, "z16"), (0x800, "opaque"), (0x1000, "guard")]   # newhal.h
+              (0x10, "queue"), (0x200, "z16"), (0x800, "opaque"), (0x1000, "guard"), (0x2000, "texup")]   # newhal.h
 
 
 def print_stats(st, mhz, show_all=False):
@@ -955,6 +955,11 @@ def cmd_trace(conf, args):
         elif typ == 11:
             say("%10.1f µs  GUARD DrawPrimitives2 %d, poza zakresem %d, przycięte trójkąty %d, niepoprawione %d" % (
                 t, a, b, c, d))
+        elif typ == 12:
+            say("%10.1f µs  TEXUP kopie %d, nasze %d (po czekaniu %d, w trakcie rysowania %d), %d B, czekanie %d µs, "
+                "kopiowanie %d µs; oddane: w użyciu %d, rodzaj %d, inne %d, koniec czasu %d" % (
+                    t, a & 0xFF, a >> 8 & 0xFF, a >> 16 & 0xFF, a >> 24, b, c >> 16, c & 0xFFFF,
+                    d & 0xFF, d >> 8 & 0xFF, d >> 16 & 0xFF, d >> 24))
         else:
             say("%10.1f µs  %s a=%08x b=%08x c=%08x d=%08x" % (t, EV_TYPES.get(typ, typ), a, b, c, d))
         shown += 1
