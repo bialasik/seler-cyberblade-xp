@@ -3,7 +3,7 @@
 25 Dec 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · HAL `new` + original 6.50.6046 · [Polish version](../docs-pl/45-gta3-zaciecia.md)
 
 **Status:** the 5-second stalls are fixed and verified on the Tecra (`[new] guard`, on by default): 0 stalls in the intro instead of 6. The shorter hitches during
-texture streaming are removed by `[new] texup=2` (section 4, off by default, enabled on the Tecra): 0 instead of 19 in 8 s.
+texture streaming are removed by `[new] texup=2` (section 4, on by default after v0.2.3): 0 instead of 19 in 8 s. Longer play in the city was not tested.
 
 ## 1. Symptom
 
@@ -112,6 +112,17 @@ it sees the texture in the game's order. The test catches 43 of 44 deliberately 
 | Chip stalls, 60 s of the intro | not measured | 0 | 0 |
 
 NFS3 1024×768×16 with `texup=2`: race start 27.8 ms, driving 25.6 ms (unchanged within noise). 3DMark 2000: 1662 points (also 1662 without the option).
+
+**Default value** (user decision, 25 Dec 2026): `texup=2`. Comparison of ten 3DMark 2000 runs:
+
+| | Without `texup` | `texup=2` |
+|---|---|---|
+| Score, `maxq=1` | 1662 (other options the same) | 1662, 1662 |
+| Score, `maxq=0` | 1668 (all options off) | 1668, 1668 |
+| Score, `maxq=2` | not measured | 1668 |
+| 32MB Texture, `maxq=1` | 65.0–65.2 fps (4 runs) | 64.6 and 64.8 fps |
+
+The other tests differ by at most 0.1 fps. It is not known whether 3DMark sends `TEXBLT` at all; if not, it measures only the cost in games that do not use the option.
 
 ## 5. What limits GTA III (640×480×16, `z16`, `maxq`, `opaque`)
 

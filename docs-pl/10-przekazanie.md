@@ -176,7 +176,7 @@ Opisy w `docs/09`, kod nieudanych prób w `git stash`:
 poleceniem: `tools/tecra/nfs3/nfsrun.py`, 3DMark: `mark2000.py` w tym samym katalogu. Kopie poprzednich HAL-i: `work/tecra/TRID9910-przed-z16.DLL`, `TRID9910-przed-opaque.DLL`, `TRID9910-przed-guard.DLL`, `TRID9910-przed-texup.DLL`, `TRID9910-przed-bramka.DLL`.
 
 **GTA III (25.12.2026):** zacięcia po 5 sekund usunięte opcją HAL-a `guard` (domyślnie włączona): układ stawał na trójkątach wychodzących poza jego zakres współrzędnych
-([45](45-gta3-zaciecia.md)). Krótkie szarpnięcia przy dogrywaniu tekstur usuwa `texup=2` (p. 4 tamże; domyślnie wyłączona, na Tecrze włączona). Do sprawdzenia dłuższą grą. Pomiar: `tools/tecra/gta3/gtarun.py`.
+([45](45-gta3-zaciecia.md)). Krótkie szarpnięcia przy dogrywaniu tekstur usuwa `texup=2` (p. 4 tamże; domyślnie włączona po v0.2.3). Do sprawdzenia dłuższą grą. Pomiar: `tools/tecra/gta3/gtarun.py`.
 
 1. **G6, solidność** (`docs/07`): przełączanie na pełnoekranowy DOS w trakcie OpenGL i D3D
    w oknie (E1), zmiany trybu, wygaszony ekran (Blt zwraca `DDERR_SURFACEBUSY`, odczyt pamięci

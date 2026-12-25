@@ -3,7 +3,7 @@
 25.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/45-gta3-stalls.md)
 
 **Stan:** zacięcia po 5 sekund usunięte i sprawdzone na Tecrze (`[new] guard`, domyślnie włączona): 0 postojów w intro zamiast 6. Krótsze szarpnięcia przy
-dogrywaniu tekstur usuwa `[new] texup=2` (p. 4, domyślnie wyłączona, na Tecrze włączona): 0 zamiast 19 w 8 s.
+dogrywaniu tekstur usuwa `[new] texup=2` (p. 4, domyślnie włączona po v0.2.3): 0 zamiast 19 w 8 s. Dłuższa jazda po mieście nie była sprawdzona.
 
 ## 1. Objaw
 
@@ -113,6 +113,17 @@ czy widzi teksturę w kolejności gry. Test wykrywa 43 z 44 celowo wprowadzonych
 | Postoje układu, 60 s intro | nie mierzone | 0 | 0 |
 
 NFS3 1024×768×16 z `texup=2`: start wyścigu 27,8 ms, jazda 25,6 ms (bez zmian w granicach szumu). 3DMark 2000: 1662 punkty (bez opcji też 1662).
+
+**Wartość domyślna** (decyzja użytkownika z 25.12.2026): `texup=2`. Porównanie dziesięciu przebiegów 3DMarka 2000:
+
+| | Bez `texup` | `texup=2` |
+|---|---|---|
+| Wynik, `maxq=1` | 1662 (te same pozostałe opcje) | 1662, 1662 |
+| Wynik, `maxq=0` | 1668 (wszystkie opcje wyłączone) | 1668, 1668 |
+| Wynik, `maxq=2` | nie mierzone | 1668 |
+| 32MB Texture, `maxq=1` | 65,0–65,2 fps (4 przebiegi) | 64,6 i 64,8 fps |
+
+Pozostałe testy różnią się o najwyżej 0,1 fps. Nie wiadomo, czy 3DMark w ogóle wysyła `TEXBLT`; jeśli nie, mierzy tylko koszt w grach, które z opcji nie korzystają.
 
 ## 5. Co ogranicza GTA III (640×480×16, `z16`, `maxq`, `opaque`)
 

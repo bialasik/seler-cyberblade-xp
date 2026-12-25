@@ -61,7 +61,7 @@ Measured on the same Tecra. "Without" means without the options named in the sec
 | [Need for Speed III](docs/44-nfs3-d3d-plan.md) | race start, 1024×768, 16 bpp, default settings (`opaque=1`, `maxq=2`) | 27.5 fps | **29.2 fps** |
 | [Need for Speed III](docs/44-nfs3-d3d-plan.md) | same place, **16-bit Z in older games** also on (`z16=1`) | 27.5 fps | **35.9 fps** |
 | [GTA III](docs/45-gta3-stalls.md) | one minute of the intro, triangle clipping (`guard=1`, on by default) | 6 chip hangs, 48 s in total | **none** |
-| [GTA III](docs/45-gta3-stalls.md) | 8 seconds of the intro, **Smooth texture loading** (`texup=2`, off by default) | 19 hitches | **none** |
+| [GTA III](docs/45-gta3-stalls.md) | 8 seconds of the intro, **Smooth texture loading** (`texup=2`, on by default) | 19 hitches | **none** |
 
 The default settings also cut the input lag in full-screen Direct3D games from about five frames to
 three (calculated from the number of waiting frames). Need for Speed III goes back to 32-bit colour at
@@ -297,7 +297,7 @@ the driver falls back to `mode=orig`. **PCI retry off** uses the Trident registr
 | Own status calls | On (`status=1`) | Uses Seler's checks for completion of copy and flip operations. |
 | Blt write queue | On (`queue=1`) | Queues the next copy or fill while the GPU works on the previous one. |
 | 3D engine stretch | Off (`scale3d=0`) | Draws DirectDraw stretches without a color key as one textured triangle on the 3D engine instead of many 2D copies. Requires **Own Blt**. Takes effect at the next game start. Tibia 7.6 in game: 30.8 → 47.9 FPS. The image matches the 2D stretch pixel for pixel in all tests. |
-| Smooth texture loading | Off (`texup=0`) | Loads Direct3D textures during the game (DirectX 7 and 8) without stopping the chip. GTA III: 19 → 0 hitches in 8 seconds of the intro. On writes `texup=2`, which copies even while the chip is drawing; `texup=1`, entered by hand, copies only once it has finished. |
+| Smooth texture loading | On (`texup=2`) | Loads Direct3D textures during the game (DirectX 7 and 8) without stopping the chip, even while it is drawing. GTA III: 19 → 0 hitches in 8 seconds of the intro. The 3DMark 2000 score stays the same. `texup=1`, entered by hand, copies only once the chip has finished. If a texture looks wrong or a game stops for a few seconds, turn this off. |
 | Lower input lag | On (`maxq=2`) | Limits how many full-screen Direct3D frames wait for the chip: from about five frames of input lag to three, with no loss of speed in the 3DMark 2000 score. `maxq=1`, entered by hand, cuts it to two frames but costs 2–5% in CPU-limited 3DMark tests. |
 | Skip needless blending | On (`opaque=1`) | Turns off Direct3D blending for fully opaque untextured triangles, where it changes nothing in the image. Need for Speed III at 1024×768 (with the options above and below): 33.8 → 35.8 fps in 16-bit colour, 19.0 → 20.5 fps in 32-bit. In games where this gains nothing the check turns itself off and tries again every 128 frames. |
 | 16-bit Z in older games | Off (`z16=0`) | Reports only a 16-bit Z buffer to DirectX 5 and older games, which otherwise pick the deepest one. Need for Speed III at 1024×768×16: 27.5 → 33.6 fps. Distant surfaces may flicker. DirectX 6 and newer games are not affected. |

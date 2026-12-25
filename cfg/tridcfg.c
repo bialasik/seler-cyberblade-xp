@@ -124,9 +124,9 @@ static const struct opt k_opt[] = {
       L"Stretched DirectDraw copies drawn by the 3D engine as one textured triangle instead "
       L"of hundreds of 2D copies (Tibia 7.6). Same image in tests. Experimental, needs \"Own "
       L"Blt\". Next game start. (scale3d)" },
-    { F_GAME, "new", "texup", 2, 0, 0, L"Smooth texture loading",
+    { F_GAME, "new", "texup", 2, 0, 2, L"Smooth texture loading",
       L"Textures that a Direct3D game loads while you play no longer stop the chip. GTA III: no "
-      L"more short hitches. New option, tested with few games. Next game start. (texup=2)" },
+      L"more short hitches. Turn off if a texture looks wrong. Next game start. (texup=2)" },
     { F_GAME, "new", "maxq", 2, 0, 2, L"Lower input lag",
       L"Full-screen Direct3D: fewer finished frames wait for the chip, so the game reacts sooner to "
       L"your controls. Speed unchanged. Next game start. (maxq=2)" },

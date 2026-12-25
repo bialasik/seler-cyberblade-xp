@@ -92,7 +92,7 @@ Descriptions in `docs/09`, failed-attempt code in `git stash`:
 measurement: `tools/tecra/nfs3/nfsrun.py`; 3DMark: `mark2000.py` in the same directory. Copies of the previous HALs: `work/tecra/TRID9910-przed-z16.DLL`, `TRID9910-przed-opaque.DLL`, `TRID9910-przed-guard.DLL`, `TRID9910-przed-texup.DLL`, `TRID9910-przed-bramka.DLL`.
 
 **GTA III (25 Dec 2026):** the 5-second stalls are gone with the HAL option `guard` (on by default): the chip stalled on triangles leaving its coordinate range
-([45](45-gta3-stalls.md)). Short hitches during texture streaming are removed by `texup=2` (section 4 there; off by default, enabled on the Tecra). Still to be checked in longer play. Measurement: `tools/tecra/gta3/gtarun.py`.
+([45](45-gta3-stalls.md)). Short hitches during texture streaming are removed by `texup=2` (section 4 there; on by default after v0.2.3). Still to be checked in longer play. Measurement: `tools/tecra/gta3/gtarun.py`.
 
 1. **G6 robustness** (`docs/07`): switch to fullscreen DOS during OpenGL and windowed D3D (E1), mode changes, display-off (Blt returns `DDERR_SURFACEBUSY`, card-memory read returns ones), long stability loops, OpenGL conformance suite (glean). DOS test requires user at Tecra.
 2. **32 bpp:** done ([docs/42](42-opengl-32bpp.md)). The user still has to decide whether `zslice=8` should be the default (21 instead of 24 Z bits).

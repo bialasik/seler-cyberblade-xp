@@ -946,7 +946,7 @@ static void texup_target(const DDRAWI_DDRAWSURFACE_LCL *s)
 
 static void texup_params(void)
 {
-    DWORD mode = GetPrivateProfileIntA("new", "texup", 0, MODE_FILE);
+    DWORD mode = GetPrivateProfileIntA("new", "texup", 2, MODE_FILE);
 
     g_groups &= ~NEW_TEXUP;
     if (mode)
