@@ -76,6 +76,15 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.2.2**: The freezes of about five seconds in the GTA III intro are gone. The chip hangs on
+  Direct3D triangles that reach far beyond the screen, and the original driver then waits and resets
+  it. The driver now clips such triangles first (`guard`, on by default, for every game): in one minute
+  of the intro the chip hung 6 times before and not once now. Longer play in the city is not tested yet
+  ([docs/45](docs/45-gta3-stalls.md)). There are also four new Direct3D options, off by default: `texup`
+  removes the short hitches when GTA III loads textures during play, and `z16`, `maxq` and `opaque`
+  make Need for Speed III faster and more responsive: 27.5 → 35.8 fps at the start of a race at
+  1024×768×16 with all three ([docs/44](docs/44-nfs3-d3d-plan.md)). See
+  [Other HAL.INI parameters](#other-halini-parameters).
 - **v0.2.1**: The driver no longer writes logs to the disk in normal use. The OpenGL log is now off by
   default; before, every OpenGL game added to `TRIDGL.LOG`. The DirectDraw/Direct3D HAL no longer adds
   a line to `C:\TRIDHAL.LOG` each time a program starts DirectDraw; it records only a start error. To
