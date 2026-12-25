@@ -122,6 +122,10 @@ typedef struct TRIDEV_RING {
                                            a = wywołania DrawPrimitives2, b = zmienione,
                                            c = pominięte przez stan wejścia << 16 | nieznane polecenie
                                            albo brak miejsca, d = trójkąty bez mieszania */
+#define TRIDEV_T_GUARD      11u         /* opcja guard, tak jak OPAQUE, ale tylko gdy coś przybyło:
+                                           a = wywołania DrawPrimitives2, b = z czymś poza zakresem układu,
+                                           c = przycięte trójkąty i odcinki, d = wywołania, których nie
+                                           udało się poprawić (nieznane polecenie albo brak miejsca) */
 
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total

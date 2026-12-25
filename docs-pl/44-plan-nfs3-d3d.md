@@ -2,7 +2,7 @@
 
 25.12.2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046
 
-**Stan: kroki 1, 2 i 3a zrobione i zmierzone na Tecrze** (opcje `z16`, `maxq` i `opaque`, domyślnie wyłączone; wyniki w p. 2a i 4a). Kroki 3b i 4 czekają. Pomiary i podział czasu klatki są w [33, sekcja D9](33-plan-d3d.md). Tu jest
+**Stan: kroki 1, 2 i 3a zrobione i zmierzone na Tecrze** (opcje `z16`, `maxq` i `opaque`, domyślnie wyłączone; wyniki w p. 2a i 4a). Tekstury do kroku 3b są policzone (p. 4b): zysk to 1,7–2,1 ms na klatkę. Kroki 3b i 4 czekają. Pomiary i podział czasu klatki są w [33, sekcja D9](33-plan-d3d.md). Tu jest
 analiza kodu, który trzeba zmienić, i kroki z niej wynikające. Grę ogranicza układ, a nie procesor, więc plan
 zmniejsza pracę układu (kroki 1 i 3) i opóźnienie obrazu (krok 2).
 
@@ -12,7 +12,7 @@ zmniejsza pracę układu (kroki 1 i 3) i opóźnienie obrazu (krok 2).
 | 1 | zgłaszać tylko 16-bitowy bufor Z | 28,8 / 35,6 / 52,0 ms | 0,03–0,05% innych pikseli | kilkanaście linii |
 | 2 | najwyżej jedna klatka w kolejce | bez zmian; opóźnienie o połowę mniejsze | bez zmian | kilkadziesiąt linii |
 | 3a | bez mieszania, gdy nie ma tekstury, a alfa = 255 | 27,0 / 33,8 / 47,6 ms | bez zmian | nowy plik, parser `DrawPrimitives2` |
-| 3b | to samo dla nieprzezroczystych tekstur | do 23,2 / 28,3 / 40,7 ms | praktycznie bez zmian | śledzenie tekstur |
+| 3b | to samo dla nieprzezroczystych tekstur | granica 23,2 / 28,3 / 40,7 ms; po policzeniu tekstur −1,7 do −2,1 ms w 16 bpp (p. 4b) | praktycznie bez zmian | śledzenie tekstur |
 | 4 | gra ma pamiętać 16 bpp | 32 → 16 bpp to dziś 1,7 raza krótsza klatka | | poza sterownikiem |
 
 Czasy zmierzone na odtworzonych klatkach (`FRAMEBENCH.EXE`), każdy krok razem z poprzednimi.
@@ -144,8 +144,8 @@ stan na końcu, mieszanie wyłączone tylko tam, gdzie wolno. Liczniki (zmienion
 Test alfa zostaje bez zmian. Bufor kopii musi leżeć w sekcji wspólnej, bo HAL działa w wielu procesach, a dostęp chroni Win16Mutex.
 
 **3b dodatkowo:** alfę tekstur sprawdzać po ich zmianie (`Blt`, `Lock`/`Unlock`, polecenie `TEXBLT`) i zapamiętywać wynik przy uchwycie
-z `CreateSurfaceEx`. Pamięć karty czyta się wolno, więc raz na teksturę, najlepiej ze źródła przy wgrywaniu. Zanim to powstanie,
-policzyć w działającej grze, ile tekstur 1555 i 8888 naprawdę jest nieprzezroczystych. Podany zysk zakłada, że wszystkie.
+z `CreateSurfaceEx`. Pamięć karty czyta się wolno, więc raz na teksturę, najlepiej ze źródła przy wgrywaniu. Zysk w tabeli na początku
+zakładał, że wszystkie tekstury 1555 i 8888 są nieprzezroczyste. Ile jest ich naprawdę, podaje p. 4b.
 
 ## 4a. Wyniki kroku 3a (25.12.2026)
 
@@ -173,6 +173,64 @@ bez tekstury zostają przy mieszaniu.
 
 Przełączenie NFS3 z wyścigu na pulpit i z powrotem działa, a opcja działa po nim dalej.
 
+## 4b. Ile tekstur jest naprawdę nieprzezroczystych (25.12.2026)
+
+`nfsrun.py -t` zapisuje w wyścigu listy klatek i całą pamięć karty (`FBDUMP.EXE`, tylko odczyt), a `texalpha.py` sprawdza alfę każdego
+teksela tekstur, z których rysowała gra. NFS3 1024×768×16, Hometown, `z16`, `maxq` i `opaque` włączone. Pole w ekranach na klatkę, tylko trójkąty
+z teksturą, mieszaniem `SRCALPHA`/`INVSRCALPHA` i alfą wierzchołków 255:
+
+| Tekstury | Start (48 klatek) | Jazda, miejsce 1 (33) | Jazda, miejsce 2 (51) |
+| --- | --- | --- | --- |
+| 1555, wszystkie teksele nieprzezroczyste | 0,55 (11 tekstur) | 0,53 (28) | 0,54 (4) |
+| 1555 z wycięciami (alfa tylko 0 albo 1) | 0,25 | 0,39 | 1,00 |
+| 8888 z alfą pośrednią | 0,03 | 0,19 | 0,61 |
+| 4444 z alfą pośrednią | 0,01 | 0,01 | 0,01 |
+
+- **Nieprzezroczyste są tylko tekstury 1555**, w każdym miejscu ok. 0,55 ekranu. Wszystkie użyte tekstury 8888 i 4444 mają alfę pośrednią.
+- **Wycięcia muszą zostać przy mieszaniu.** Test alfa (większe od 0) odrzuca puste teksele, ale filtr daje na brzegach alfę pośrednią. Bez mieszania
+  brzegi drzew i płotów zrobiłyby się twarde. Kawałki tych tekstur bez wycięć to 0,02–0,05 ekranu, więc śledzenie części tekstury się nie opłaca.
+- Żadna z tekstur użytych z takim mieszaniem nie zmieniła się między dwoma odczytami pamięci w ciągu kilku sekund.
+
+**Zysk** zmierzony w `FRAMEBENCH` na klatkach z tych zapisów, z mieszaniem wyłączonym dokładnie przy nieprzezroczystych teksturach:
+
+| Klatka 16 bpp | Dziś | Krok 3b | Różnica | Krok 3b i bez testu alfa |
+| --- | --- | --- | --- | --- |
+| start | 24,7 ms | 22,6 ms | −2,1 ms (−8,6%) | 22,6 ms |
+| jazda, miejsce 1 | 28,3 ms | 26,3 ms | −2,0 ms (−7,2%) | 26,3 ms |
+| jazda, miejsce 2 | 34,9 ms | 33,1 ms | −1,7 ms (−5,0%) | 33,1 ms |
+
+To ok. połowy górnej granicy. Wyłączenie testu alfa nic nie dodaje, więc zostaje. Dodatkowych zmian stanu jest 4–83 na klatkę i są już wliczone. W 32 bpp
+nie mierzone; w kroku 3a zysk był tam 2,3 raza większy.
+
+**Droga tekstur na kartę:** przy ładowaniu wyścigu gra tworzy 261 powierzchni i robi 518 wywołań `Blt` (średnio 229 µs), a `Lock` ani razu.
+Czas pasuje do kopiowania procesorem z pamięci systemowej (prawdopodobne; pamięć źródła nie była odczytana). Alfę można więc sprawdzać w źródle, w `impl_blt`, bez wolnego czytania karty (16 MB
+trwa 2,6 s). Zapis przez `Lock` albo `TEXBLT` ma teksturę po prostu cofać do „nie wiadomo”, czyli rysowania z mieszaniem.
+
+**Zalecenie:** robić 3b, ale z warunkami z p. 4c. Zysk w NFS3 jest podobny do 3a (1,7 ms), reguła jest ogólna, a przy braku pewności obraz zostaje jak dziś.
+
+## 4c. Koszt w innych grach: warunki dla opcji `opaque`
+
+Rozwiązanie ma być szybkie w każdej grze, nie tylko w NFS3. Dotychczasowe dane:
+
+- **Koszt kroku 3a:** 1,1–1,2 µs na wywołanie `DrawPrimitives2` (NFS3: 0,14 ms przy 131 wywołaniach, 0,22 ms przy 185). Gra z tysiącem wywołań na klatkę
+  zapłaciłaby ok. 1,2 ms procesora (wyliczone). Gdy ogranicza ją procesor, to czysta strata, bo krótsza praca układu nic tam nie daje.
+- **Gry DirectX 7 i 8 wgrywają tekstury także poleceniem `TEXBLT`** w strumieniu `DrawPrimitives2` (kod wysyłający je jest w `D3DIM700.DLL` i `D3D8.DLL`, pewne; które
+  gry i jak często, nie zmierzone). Samo sprawdzanie w `impl_blt` dałoby im zero zysku.
+- **Gry dogrywające tekstury w trakcie jazdy** (np. GTA III) płacą za sprawdzanie w czasie gry, a nie przy ładowaniu.
+
+Warunki dla 3b:
+
+1. **Samoczynne wyłączanie:** gdy przez kilkadziesiąt klatek nic nie dało się zmienić, HAL przestaje sprawdzać i próbuje ponownie co kilka sekund. Wolno to zrobić w każdej
+   chwili, bo stan jest czytany z kontekstu oryginału przy każdym wywołaniu.
+2. **Najpierw format:** tekstury bez alfy (565, X888) są nieprzezroczyste z definicji, bez czytania tekseli.
+3. **Limit na klatkę:** po przekroczeniu ustalonej liczby KB kolejne tekstury dostają „nie wiadomo”. Tekstura zmieniana wielokrotnie nie jest już sprawdzana.
+4. **Obie drogi wgrywania:** `Blt` i `TEXBLT`, zawsze ze źródła w pamięci systemowej, nigdy z karty.
+5. **Kryterium:** w grze ograniczanej przez procesor klatka z `opaque=1` nie dłuższa niż bez niej (w granicach rozrzutu), największa klatka też. Sprawdzić na GTA III
+   (DirectX 8, zainstalowana na Tecrze), 3DMark 2000 i Carmageddon 2 Demo.
+
+GTA III zmierzona ([45](45-gta3-zaciecia.md) p. 5): ogranicza ją procesor, a `opaque` nie znalazła w niej ani jednego trójkąta do zmiany. Krok 3b nie dałby jej nic, więc jego
+koszt musi być bliski zera.
+
 ## 5. Krok 4: powrót gry do 32 bpp
 
 Wybór 16 bpp zapisuje się przy wyjściu w `config.dat` (0x16AC = 16), ale po następnym starcie jest tam znów 32. Miejsce w `nfs3.exe`,
@@ -182,7 +240,7 @@ wybierać 1024×768×16 w menu przy każdym uruchomieniu.
 ## 6. Kolejność i sprawdzanie
 
 1. Kroki 1 i 2 razem w jednym wydaniu HAL-a, jako osobne opcje. Jeden restart Windows.
-2. Krok 3a, potem policzenie tekstur, potem 3b.
+2. Krok 3a, potem policzenie tekstur (zrobione), potem 3b.
 
 Po każdym kroku, z opcją włączoną i wyłączoną:
 

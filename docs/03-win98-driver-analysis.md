@@ -78,6 +78,7 @@ This is a classic DirectX 7 HAL without hardware T&L: the CPU computes all geome
 | Multitexture | `wMaxTextureBlendStages` = 3, `wMaxSimultaneousTextures` = 3 | same |
 | Anisotropy | `dwMaxAnisotropy` = 2 | same |
 | Guard band | −2048…+2047 (disabled for the SDK “Example” window class) | same |
+| Vertices outside the guard band | the chip stalls at x of about 2056 or more (2049 still draws); the original lets them through when a game passes XYZRHW | [45](45-gta3-stalls.md) |
 | Stencil, Z, W | 8-bit stencil, W buffer, W fog, Z bias, LOD bias, order-independent antialiasing | `dwRasterCaps` = 0x1673BF |
 | Filtering | point, linear, trilinear mipmaps, anisotropic | `dwTextureFilterCaps` = 0x1F03073F |
 | Render and Z depth | 16 and 32 bit | `dwDeviceRenderBitDepth` = `dwDeviceZBufferBitDepth` = 0x500 |

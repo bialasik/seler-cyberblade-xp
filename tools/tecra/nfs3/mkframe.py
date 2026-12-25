@@ -150,7 +150,39 @@ def build(R0, fmt0, pk, patch=None, drop=frozenset(), scissor=False, noclear=Fal
     return w, rel
 
 
-def variants(R0, fmt0, pk):
+def opaque_textures(R0, fmt0, pk, base):
+    """Pakiety klatki z mieszaniem wyłączonym przy trójkątach z naprawdę nieprzezroczystą teksturą (krok 3b).
+
+    Alfa tekseli z pamięci karty zapisanej razem z listami (BASE-1.fb, BASE-2.fb). Zwraca funkcję: gasnące bity
+    0x2C04 → pakiety z dodanymi zapisami tego rejestru; dodaje je też tam, gdzie gra stanu nie zmieniała."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import texalpha
+    fb, tex, idx = [memoryview(open("%s-%d.fb" % (base, i), "rb").read()) for i in (1, 2)], {}, {}
+    for key, t, uv in texalpha.triangles(R0, fmt0, pk):
+        if key and t["alfa"] and t["a255"]:
+            x = tex.setdefault(key, None) or texalpha.Tex(fb, key)
+            tex[key] = x
+            idx[t["i"]] = x.kind() == "nieprzezroczysta"
+
+    def make(clear):
+        want = cur = R0.get(0x2C04, 0)
+        out, n = [], 0
+        for i, (k, h, d) in enumerate(pk):
+            for a, v, m in capdec.writes(k, h, d):
+                if a == 0x2C04:
+                    want = cur = v
+            if k in ("tri3", "tri1"):
+                v = want & ~clear if idx.get(i) else want
+                if v != cur:
+                    out.append(("reg", reg(0x2C04), (v,)))
+                    cur, n = v, n + 1
+            out.append((k, h, d))
+        print("  krok 3b: trójkątów bez mieszania %d, dodatkowych zmian stanu %d" % (sum(idx.values()), n))
+        return out
+    return make
+
+
+def variants(R0, fmt0, pk, base=None):
     T = annotate(R0, fmt0, pk)
     byen, bytex = {}, {}        # grupy trójkątów według ostatniego zapisu 0x2C04 i rozmiaru tekstury
     for t in T:
@@ -216,12 +248,16 @@ def variants(R0, fmt0, pk):
     # Zapis z opcją opaque: mieszanie wyłączone przez HAL z powrotem włączone; obraz ma być ten sam. Oraz sam dithering.
     hal = lambda bit: lambda i, r, v: v | bit if r == 0x2C04 and not v & 0x402 else v
     out += [("mieszanie, ktore wylaczyl HAL, z powrotem", dict(patch=hal(2))), ("bez mieszania, ale z ditheringiem", dict(patch=hal(1)))]
-    if os.environ.get("MKFRAME"):       # tylko wybrane warianty, np. MKFRAME=0,14,15; -2,-1 to próby opcji opaque
+    if base and os.path.exists(base + "-2.fb"):
+        make = opaque_textures(R0, fmt0, pk, base)
+        out += [("krok 3b: tekstury nieprzezroczyste", dict(pk=make(2))),
+                ("krok 3b i bez testu alfa", dict(pk=make(0x8002)))]
+    if os.environ.get("MKFRAME"):       # tylko wybrane warianty, np. MKFRAME=0,14,15; 18,19 to próby opcji opaque, 20,21 krok 3b
         out = [out[int(x)] for x in os.environ["MKFRAME"].split(",")]
     opa = sum(t["area"] for t in T if t["eni"] in blend_ok)
     print("  trójkąty %d, pole %.2f ekranu, z tego do rysowania bez mieszania %.2f; grup stanu %d" % (
         len(T), sum(t["area"] for t in T) / 786432, opa / 786432, len(byen)))
-    return [(n, build(R0, fmt0, pk, **kw)) for n, kw in out]
+    return [(n, build(R0, fmt0, **{"pk": pk, **kw})) for n, kw in out]
 
 
 def main():
@@ -235,7 +271,7 @@ def main():
             i = ok[len(ok) // 2]
         print("%s: klatki bez dziur %s, biorę %d" % (p[0], ok, i))
         lab = p[2] if len(p) > 2 else "k%d" % i
-        for n, (w, rel) in variants(*fr[i]):
+        for n, (w, rel) in variants(*fr[i], base=p[0][:-4]):
             lists.append(("%s: %s" % (lab, n), w, rel))
     with open(sys.argv[1], "wb") as f:
         f.write(b"FRM1" + struct.pack("<I", len(lists)))
@@ -247,4 +283,5 @@ def main():
     print("%s: list %d, %d KB" % (sys.argv[1], len(lists), os.path.getsize(sys.argv[1]) >> 10))
 
 
-main()
+if __name__ == "__main__":
+    main()

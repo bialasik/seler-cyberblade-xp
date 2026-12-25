@@ -67,6 +67,8 @@ DWORD new_groups(void);
 #define NEW_OPAQUE 0x800u       /* opaque= Direct3D bez mieszania tam, gdzie nic nie zmienia (dp2.h,
                                    docs/44, krok 3), domyślnie wyłączone; czytane przy pierwszym
                                    kontekście D3D jak maxq */
+#define NEW_GUARD  0x1000u      /* guard= przycina trójkąty XYZRHW wychodzące poza zakres układu, na których
+                                   układ staje na 5 s (dp2.h, docs/45); domyślnie włączone, czytane jak opaque */
 /* [new] maxq=N: ile list naraz może mieć układ po Flipie przy D3D, razem z tą, którą rysuje
  * (docs/44, krok 2); 0 (domyślnie): jak oryginał. Czytane przy pierwszym kontekście D3D. */
 

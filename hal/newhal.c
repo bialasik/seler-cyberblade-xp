@@ -681,12 +681,17 @@ static volatile LONG g_dp2_lock;            /* a gdyby ktoś nie trzymał, idzie
 /* Od pierwszego kontekstu: wywołania, zmienione, bez zmian z powodu stanu wejścia, nieznanego
  * polecenia albo braku miejsca; polecenia i trójkąty bez mieszania, wstawki. */
 static DWORD g_dp2_n, g_dp2_changed, g_dp2_skipped, g_dp2_unknown, g_dp2_prims, g_dp2_tris, g_dp2_ins;
+/* guard: wywołania z czymś poza zakresem, przycięte trójkąty i odcinki, wywołania, których nie dało się poprawić. */
+static DWORD g_guard_calls, g_guard_tris, g_guard_failed, g_guard_seen;
 
 static void opaque_params(void)
 {
-    g_groups &= ~NEW_OPAQUE;
+    g_groups &= ~(NEW_OPAQUE | NEW_GUARD);
     if (GetPrivateProfileIntA("new", "opaque", 0, MODE_FILE))
         g_groups |= NEW_OPAQUE;
+    if (GetPrivateProfileIntA("new", "guard", 1, MODE_FILE))
+        g_groups |= NEW_GUARD;
+    g_guard_calls = g_guard_tris = g_guard_failed = g_guard_seen = 0;
     g_dp2_lock = 0;
     g_dp2_n = g_dp2_changed = g_dp2_skipped = g_dp2_unknown = 0;
     g_dp2_prims = g_dp2_tris = g_dp2_ins = 0;
@@ -694,6 +699,10 @@ static void opaque_params(void)
 
 static void opaque_event(void)
 {
+    if (g_guard_calls != g_guard_seen) {
+        g_guard_seen = g_guard_calls;
+        measure_event(TRIDEV_T_GUARD, g_dp2_n, g_guard_calls, g_guard_tris, g_guard_failed);
+    }
     if ((g_groups & NEW_OPAQUE) && g_dp2_n)
         measure_event(TRIDEV_T_OPAQUE, g_dp2_n, g_dp2_changed,
                       (g_dp2_skipped > 0xFFFF ? 0xFFFF : g_dp2_skipped) << 16
@@ -705,8 +714,8 @@ static DWORD ctx_dw(ULONG_PTR ctx, DWORD off)
     return *(volatile DWORD *)(ctx + off);
 }
 
-/* 1: polecenia i stan nadają się do dp2_opaque. */
-static int opaque_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in, DP2STATE *s)
+/* 1: polecenia i wierzchołki przekształcone (XYZRHW), które wolno czytać. */
+static int dp2_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in)
 {
     ULONG_PTR c = d->dwhContext;
     LPDDRAWI_DDRAWSURFACE_LCL cs = d->lpDDCommands, vs = d->lpDDVertex;
@@ -718,12 +727,11 @@ static int opaque_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in, DP2STATE
     if (!c || i == NCTX || !cs || !vs || !cs->lpGbl || !cs->lpGbl->fpVidMem
         || (d->dwFlags & D3DHALDP2_EXECUTEBUFFER) || ctx_dw(c, CTX_RECORD))
         return 0;
-    /* XYZRHW i DIFFUSE bez wag i normalnych; krok tak, jak liczy go oryginał (dwVertexSize to to
+    /* XYZRHW bez wag i normalnych; krok tak, jak liczy go oryginał (dwVertexSize to to
      * samo pole co ddrval, więc przy ponowieniu wywołania nie zawiera już kroku). */
-    if ((fvf & (D3DFVF_POSITION_MASK | D3DFVF_RESERVED0 | D3DFVF_NORMAL | D3DFVF_RESERVED1
-                | D3DFVF_DIFFUSE)) != (D3DFVF_XYZRHW | D3DFVF_DIFFUSE))
+    if ((fvf & (D3DFVF_POSITION_MASK | D3DFVF_RESERVED0 | D3DFVF_NORMAL | D3DFVF_RESERVED1)) != D3DFVF_XYZRHW)
         return 0;
-    in->stride = 0x14 + (fvf & D3DFVF_SPECULAR ? 4 : 0)
+    in->stride = 0x10 + (fvf & D3DFVF_DIFFUSE ? 4 : 0) + (fvf & D3DFVF_SPECULAR ? 4 : 0)
                + (fvf >> 8 & 15) * (fvf & 0x30000 ? 12 : 8);
     if (d->dwFlags & D3DHALDP2_USERMEMVERTICES) {
         in->vtx = (const BYTE *)d->lpVertices + d->dwVertexOffset;
@@ -737,6 +745,16 @@ static int opaque_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in, DP2STATE
     in->nvtx = d->dwVertexLength;
     in->cmd = (const BYTE *)cs->lpGbl->fpVidMem + d->dwCommandOffset;
     in->len = d->dwCommandLength;
+    return 1;
+}
+
+/* 1: stan nadaje się do dp2_opaque. */
+static int opaque_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2STATE *s)
+{
+    ULONG_PTR c = d->dwhContext;
+
+    if (!(d->dwVertexType & D3DFVF_DIFFUSE))
+        return 0;
     s->tex = ctx_dw(c, CTX_TEX0) != 0;
     s->tss_tex = ctx_dw(c, CTX_TSS0(D3DTSS_TEXTUREMAP));
     s->colorop = ctx_dw(c, CTX_TSS0(D3DTSS_COLOROP));
@@ -760,38 +778,57 @@ static DWORD impl_dp2(void *data, CB1 orig)
     DP2STATE s;
     DP2IN in;
     DWORD r, off, len, at;
-    int k;
+    int k = DP2_SAME, input;
 
     new_before_orig();
-    if (!(g_groups & NEW_OPAQUE))
+    if (!(g_groups & (NEW_OPAQUE | NEW_GUARD)))
         return orig(data);
     if (InterlockedExchange((LONG *)&g_dp2_lock, 1))
         return orig(data);
     g_dp2_n++;
-    if (!opaque_input(d, &in, &s)) {
-        g_dp2_skipped++;
-        k = DP2_SAME;
-    } else {
-        k = dp2_opaque(&in, &s, g_dp2_buf, DP2_BUF, &out);
-        if (k < 0)
-            g_dp2_unknown++;
+    input = dp2_input(d, &in);
+    if (input && (g_groups & NEW_GUARD)) {
+        DWORD fvf = d->dwVertexType;
+        k = dp2_guard(&in, (fvf & D3DFVF_DIFFUSE ? 1 : 0) + (fvf & D3DFVF_SPECULAR ? 1 : 0),
+                      ctx_dw(d->dwhContext, CTX_RS(D3DRENDERSTATE_SHADEMODE)) == D3DSHADE_FLAT,
+                      g_dp2_buf, DP2_BUF, &out);
+        if (k != DP2_SAME)
+            g_guard_calls++;
+        if (k == DP2_CHANGED)
+            g_guard_tris += out.tris;
+        else if (k < 0)
+            g_guard_failed++;
+    }
+    /* Przycięte wywołanie (rzadkie) zostaje przy mieszaniu z gry: jeden bufor, jedna poprawka naraz. */
+    if (k == DP2_SAME && (g_groups & NEW_OPAQUE)) {
+        if (!input || !opaque_input(d, &s)) {
+            g_dp2_skipped++;
+        } else {
+            k = dp2_opaque(&in, &s, g_dp2_buf, DP2_BUF, &out);
+            if (k < 0)
+                g_dp2_unknown++;
+            if (k == DP2_CHANGED) {
+                g_dp2_changed++;
+                g_dp2_prims += out.prims;
+                g_dp2_tris += out.tris;
+                g_dp2_ins += out.nins;
+            }
+        }
     }
     if (k != DP2_CHANGED) {
         InterlockedExchange((LONG *)&g_dp2_lock, 0);
         return orig(data);
     }
-    g_dp2_changed++;
-    g_dp2_prims += out.prims;
-    g_dp2_tris += out.tris;
-    g_dp2_ins += out.nins;
     off = d->dwCommandOffset;
     len = d->dwCommandLength;
     d->dwCommandOffset = (DWORD)out.cmd - (DWORD)d->lpDDCommands->lpGbl->fpVidMem;
     d->dwCommandLength = out.len;
     r = orig(data);
     at = d->dwErrorOffset - d->dwCommandOffset;
-    if (d->ddrval != DD_OK && at < out.len)
-        d->dwErrorOffset = off + dp2_src_offset(&out, at);
+    if (d->ddrval != DD_OK && at < out.len) {
+        at = dp2_src_offset(&out, at);
+        d->dwErrorOffset = off + (at < len ? at : len);     /* po guard strumień bywa dłuższy niż u gry */
+    }
     d->dwCommandOffset = off;
     d->dwCommandLength = len;
     InterlockedExchange((LONG *)&g_dp2_lock, 0);
@@ -2091,7 +2128,7 @@ static DWORD impl_flip(void *data, CB1 orig)
         DWORD r = call_orig(orig, data);    /* nakładki, przeplot, stereo, inna ścieżka ekranu */
         if (g_contexts && tgt && !special(tgt) && r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK)
             trim_queue();
-        if (g_groups & NEW_OPAQUE) {
+        if (g_groups & (NEW_OPAQUE | NEW_GUARD)) {
             TRIDEV_RING *ring = measure_ring();
             if (ring && ring->events)
                 opaque_event();

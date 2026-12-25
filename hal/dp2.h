@@ -1,5 +1,6 @@
-/* Strumień poleceń DrawPrimitives2 bez zbędnego mieszania (opcja opaque, docs/44, krok 3).
- * Sam parser, bez Windows i bez dostępu do układu: hal/tests/dp2test.c sprawdza go na Macu. */
+/* Poprawki strumienia poleceń DrawPrimitives2: bez zbędnego mieszania (opcja opaque, docs/44, krok 3) i bez trójkątów,
+ * na których staje układ (opcja guard, docs/45).
+ * Sam parser, bez Windows i bez dostępu do układu: hal/tests/ sprawdza go na Macu. */
 #ifndef DP2_H
 #define DP2_H
 
@@ -19,7 +20,7 @@ typedef struct DP2STATE {
 typedef struct DP2IN {
     const uint8_t *cmd;             /* polecenia */
     uint32_t len;                   /* ich długość w bajtach */
-    const uint8_t *vtx;             /* wierzchołki przekształcone (XYZRHW, DIFFUSE pod +0x10) */
+    const uint8_t *vtx;             /* wierzchołki przekształcone (XYZRHW); dla dp2_opaque DIFFUSE pod +0x10 */
     uint32_t nvtx, stride;
 } DP2IN;
 
@@ -42,6 +43,11 @@ typedef struct DP2OUT {
 /* Kopiuje strumień do buf, a wokół trójkątów, w których mieszanie nic nie zmienia, wyłącza je
  * razem z ditheringiem. Na końcu stan jest zawsze taki, jak ustawiła gra. */
 int dp2_opaque(const DP2IN *in, const DP2STATE *start, uint8_t *buf, uint32_t cap, DP2OUT *out);
+
+/* Przycina do zakresu -2048..2047 trójkąty i odcinki, które z niego wychodzą; reszta strumienia bez zmian. Zwraca DP2_SAME,
+ * gdy nie ma czego przycinać (typowo cały koszt to kilka instrukcji na wierzchołek). Wierzchołek: x, y, z, rhw, cols słów
+ * koloru, współrzędne tekstur. flat: cieniowanie płaskie na wejściu. out->tris: ile trójkątów i odcinków przycięto. */
+int dp2_guard(const DP2IN *in, uint32_t cols, int flat, uint8_t *buf, uint32_t cap, DP2OUT *out);
 
 /* Przesunięcie w nowym strumieniu -> w oryginalnym (dla dwErrorOffset). */
 uint32_t dp2_src_offset(const DP2OUT *out, uint32_t off);

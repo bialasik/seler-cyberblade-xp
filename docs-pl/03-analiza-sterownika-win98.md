@@ -78,6 +78,7 @@ Sterownik to klasyczny HAL DirectX 7 bez sprzętowego T&L: całą geometrię lic
 | Multitekstura | `wMaxTextureBlendStages` = 3, `wMaxSimultaneousTextures` = 3 | jw. |
 | Anizotropia | `dwMaxAnisotropy` = 2 | jw. |
 | Guard band | −2048…+2047 (wyłączony dla klasy okna „Example” z SDK) | jw. |
+| Wierzchołki poza guard band | układ staje przy x od ok. 2056 (2049 jeszcze rysuje); oryginał przepuszcza je, gdy gra podaje XYZRHW | [45](45-gta3-zaciecia.md) |
 | Stencil, Z, W | stencil 8-bit, bufor W, mgła W, Z bias, LOD bias, antyaliasing niezależny od kolejności | `dwRasterCaps` = 0x1673BF |
 | Filtrowanie | punkt, liniowe, mipmapy trójliniowe, anizotropowe | `dwTextureFilterCaps` = 0x1F03073F |
 | Głębia renderowania i Z | 16 i 32 bit | `dwDeviceRenderBitDepth` = `dwDeviceZBufferBitDepth` = 0x500 |

@@ -172,8 +172,11 @@ Opisy w `docs/09`, kod nieudanych prób w `git stash`:
 ## Otwarte tematy
 
 **Direct3D (25.12.2026):** opcje HAL-a `z16`, `maxq` i `opaque` zrobione, domyślnie wyłączone, na Tecrze włączone: Need for Speed III 1024×768×16
-36,3 → 27,9 ms na klatkę, kolejka 3 → 0 czekających klatek. Dalej: nieprzezroczyste tekstury (krok 3b, [44](44-plan-nfs3-d3d.md)). Pomiar jednym
-poleceniem: `tools/tecra/nfs3/nfsrun.py`, 3DMark: `mark2000.py` w tym samym katalogu. Kopie poprzednich HAL-i: `work/tecra/TRID9910-przed-z16.DLL`, `TRID9910-przed-opaque.DLL`.
+36,3 → 27,9 ms na klatkę, kolejka 3 → 0 czekających klatek. Dalej: nieprzezroczyste tekstury (krok 3b, [44](44-plan-nfs3-d3d.md) p. 4b: policzone, zysk 1,7–2,1 ms na klatkę). Pomiar jednym
+poleceniem: `tools/tecra/nfs3/nfsrun.py`, 3DMark: `mark2000.py` w tym samym katalogu. Kopie poprzednich HAL-i: `work/tecra/TRID9910-przed-z16.DLL`, `TRID9910-przed-opaque.DLL`, `TRID9910-przed-guard.DLL`.
+
+**GTA III (25.12.2026):** zacięcia po 5 sekund usunięte opcją HAL-a `guard` (domyślnie włączona): układ stawał na trójkątach wychodzących poza jego zakres współrzędnych
+([45](45-gta3-zaciecia.md)). Zostały krótkie szarpnięcia przy dogrywaniu tekstur (p. 4 tamże, projekt gotowy, kodu nie ma). Pomiar: `tools/tecra/gta3/gtarun.py`.
 
 1. **G6, solidność** (`docs/07`): przełączanie na pełnoekranowy DOS w trakcie OpenGL i D3D
    w oknie (E1), zmiany trybu, wygaszony ekran (Blt zwraca `DDERR_SURFACEBUSY`, odczyt pamięci
