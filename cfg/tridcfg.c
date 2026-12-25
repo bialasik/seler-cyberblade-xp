@@ -127,10 +127,10 @@ static const struct opt k_opt[] = {
     { F_GAME, "new", "texup", 2, 0, 0, L"Smooth texture loading",
       L"Textures that a Direct3D game loads while you play no longer stop the chip. GTA III: no "
       L"more short hitches. New option, tested with few games. Next game start. (texup=2)" },
-    { F_GAME, "new", "maxq", 1, 0, 0, L"Lower input lag",
-      L"Full-screen Direct3D: at most one frame queued for the chip instead of four, so the "
-      L"game reacts sooner to your controls. Next game start. (maxq=1)" },
-    { F_GAME, "new", "opaque", 1, 0, 0, L"Skip needless blending",
+    { F_GAME, "new", "maxq", 2, 0, 2, L"Lower input lag",
+      L"Full-screen Direct3D: fewer finished frames wait for the chip, so the game reacts sooner to "
+      L"your controls. Speed unchanged. Next game start. (maxq=2)" },
+    { F_GAME, "new", "opaque", 1, 0, 1, L"Skip needless blending",
       L"Direct3D triangles without a texture are drawn without blending where it changes "
       L"nothing. Need for Speed III 33.8 -> 35.8 fps, image unchanged. Next game start. (opaque)" },
     { F_GAME, "new", "z16", 1, 0, 0, L"16-bit Z in older games",
@@ -219,7 +219,7 @@ int opt_read(const struct opt *o)
         return lstrcmpiA(m, "new") == 0;
     }
     v = (int)GetPrivateProfileIntA(o->sec, o->key, o->def, ini_of(o));
-    return o->file == F_GAME ? v != o->off : v == o->on;    /* texup=1 i maxq=2 też są włączone */
+    return o->file == F_GAME ? v != o->off : v == o->on;    /* texup=1 i maxq=1 też są włączone */
 }
 
 int ini_write(const char *file, const char *sec, const char *key, int v, int def)
@@ -237,7 +237,7 @@ int opt_write(const struct opt *o, int checked)
     if (o->file == F_REG)
         return reg_write(o->key, checked);
     if (o->file == F_GAME && opt_read(o) == checked)
-        return 0;                       /* wpisana ręcznie inna wartość (texup=1, maxq=2) zostaje */
+        return 0;                       /* wpisana ręcznie inna wartość (texup=1, maxq=1) zostaje */
     if (o->file == F_HAL && o->sec[0] == 'h') {
         int old = opt_read(o);
         WritePrivateProfileStringA("hal", "mode", checked ? "new" : "orig", HAL_INI);

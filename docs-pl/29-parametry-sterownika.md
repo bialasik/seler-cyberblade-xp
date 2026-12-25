@@ -95,8 +95,8 @@ Ustawienia są wspólne dla wszystkich programów, bez wyjątków dla poszczegó
 | `[new] bus128` | 0 | Diagnoza (docs/33): po każdym `DriverInit` i przy `Flip` ustawia flagę 128-bit w G+0x5E, 0x2126 bit 1 i resetuje jednostkę AGP (CR3A bit 2). Czytane przy każdym `DriverInit`, działa bez restartu Windows. Bez zysku w D3DBENCH (20.12.2026) | bez zmian |
 | `[new] agpwc` | 0 | Eksperyment (docs/33, D7): przy każdym `DriverInit` HAL ładuje `TRIDMSR.VXD` z `C:\WINDOWS\SYSTEM` i zmienia typ MTRR1 (F0000000–F1FFFFFF, sterta tekstur AGP DirectDraw) z UC na WC, tylko przy dokładnie takim układzie rejestru jak na Tecrze. Wyłączenie: `agpwc=0` i restart Windows (BIOS ustawia UC). Wczytywanie tekstur do AGP 65 → 543 MB/s, D3DBENCH `upload` 24,1 → 10,0 ms; FPS w stałej scenie bez zmian. Stan w `C:\TRIDHAL.LOG` (`agpwc N`, przy `[hal] log=1`). Sprawdzone na Tecrze 20.12.2026 (`agpwc 1`, `upload` 24,1 → 9,7 ms). Niesprawdzone: dłuższa praca i to, czy coś używa F0000000–F0BFFFFF | bez zmian w próbie |
 | `[new] z16` | 0 | Opis urządzenia D3D zgłasza tylko 16-bitowy bufor Z ([44](44-plan-nfs3-d3d.md)). Działa na gry DirectX 5 i starsze, które biorą głębokość z tego opisu; nowsze mają osobną listę formatów i nic się w nich nie zmienia. Czytane przy każdym `DriverInit`, działa od następnego uruchomienia gry. Need for Speed III 1024×768×16: klatka 36,3 → 29,8 ms (25.12.2026) | mniejsza dokładność Z: dalekie powierzchnie mogą migotać |
-| `[new] maxq=N` | 0 | Najwyżej N list komend D3D naraz w układzie po Flipie, razem z rysowaną; pozostałe czekają na procesorze ([44](44-plan-nfs3-d3d.md)). 0: jak oryginał (4 listy, 3 czekają). 1 skraca opóźnienie obrazu z ok. 5 do ok. 2 klatek. Dotyczy Flipa w pełnym ekranie. Czytane przy pierwszym kontekście D3D, działa od następnego uruchomienia gry | bez zmian |
-| `[new] opaque` | 0 | Direct3D bez mieszania tam, gdzie nic nie zmienia: trójkąty bez tekstury, z alfą 255 i mieszaniem `SRCALPHA`/`INVSRCALPHA` ([44](44-plan-nfs3-d3d.md), krok 3a). Oryginał dostaje poprawioną kopię poleceń `DrawPrimitives2`. Czytane przy pierwszym kontekście D3D, działa od następnego uruchomienia gry. Need for Speed III 1024×768: 16 bpp 29,6 → 27,9 ms, 32 bpp 52,7 → 48,8 ms na klatkę (25.12.2026) | bez zmian |
+| `[new] maxq=N` | 2 (0 w v0.2.2) | Najwyżej N list komend D3D naraz w układzie po Flipie, razem z rysowaną; pozostałe czekają na procesorze ([44](44-plan-nfs3-d3d.md)). 0: jak oryginał (4 listy, 3 czekają). Opóźnienie obrazu: ok. 5 klatek w oryginale, 3 przy 2, 2 przy 1. Wartość 1 zabiera 2–5% fps w testach 3DMarka 2000 ograniczanych przez procesor. Dotyczy Flipa w pełnym ekranie. Czytane przy pierwszym kontekście D3D, działa od następnego uruchomienia gry | bez zmian |
+| `[new] opaque` | 1 (0 w v0.2.2) | Direct3D bez mieszania tam, gdzie nic nie zmienia: trójkąty bez tekstury, z alfą 255 i mieszaniem `SRCALPHA`/`INVSRCALPHA` ([44](44-plan-nfs3-d3d.md), krok 3a). Oryginał dostaje poprawioną kopię poleceń `DrawPrimitives2`. W grze, w której to się nie opłaca, sprawdzanie samo śpi i co 128 klatek próbuje znowu (p. 4d tamże). Czytane przy pierwszym kontekście D3D, działa od następnego uruchomienia gry. Need for Speed III 1024×768: 16 bpp 29,6 → 27,9 ms, 32 bpp 52,7 → 48,8 ms na klatkę (25.12.2026) | bez zmian |
 | `[new] guard` | 1 | Przycina do zakresu układu (−2048…+2047) trójkąty i odcinki, które gra podaje od razu we współrzędnych ekranu; bez tego układ staje na nich na ok. 5 s (GTA III, [45](45-gta3-zaciecia.md)). Czytane przy pierwszym kontekście D3D, działa od następnego uruchomienia gry | bez zmian; 0 przywraca zachowanie oryginału |
 | `[new] texup` | 0 | Dogrywanie tekstur w trakcie gry (`TEXBLT`, DirectX 7 i 8) bez zatrzymywania układu ([45](45-gta3-zaciecia.md) p. 4). 1: kopia, gdy układ skończy to, co rysuje. 2: także w trakcie rysowania. Czytane przy pierwszym kontekście D3D, działa od następnego uruchomienia gry. GTA III: 19 → 0 szarpnięć w 8 s intro (25.12.2026) | bez zmian |
 | `[new] e1` | 0 | D3D w oknie bez opróżniania potoku (eksperyment E1) | bez zmian w testach; niesprawdzone przełączanie na DOS |
@@ -126,7 +126,7 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
   `flipbufs`, `sgis`, `log`) i 14 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
   `status`, `queue`, `e1`, `agpwc`, `scale3d`, a od 25.12.2026 także `texup`, `maxq`, `opaque` i `z16`). Pole
   „Description” pokazuje opis zaznaczonej opcji.
-- „Smooth texture loading” zapisuje `texup=2`, „Lower input lag” `maxq=1`. Wpisane ręcznie `texup=1` albo `maxq=2`
+- „Smooth texture loading” zapisuje `texup=2`, „Lower input lag” `maxq=2`. Wpisane ręcznie `texup=1` albo `maxq=1`
   też są widoczne jako zaznaczone i zostają, dopóki nie zmieni się tego pola.
 - Pole „PCI retry off” (20.12.2026) w grupie DirectDraw/Direct3D: wartość tekstowa
   `PCIRetryOff` = „1” w podkluczu `tConfig` klucza sterownika (`Display\NNNN`, w którym
@@ -143,7 +143,7 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
   właściwości ekranu trzyma bibliotekę, więc przed podmianą trzeba je zamknąć.
 - Sprawdzone na Tecrze 19.12.2026: zakładka widoczna, napisy mieszczą się w polach. 25.12.2026, po dodaniu czterech pól
   Direct3D (opis przeniesiony na dół strony): pola i opisy się mieszczą, „Zastosuj” wpisuje i usuwa nowe opcje, a „Defaults”
-  je wyłącza (`cfg/tests/uidrive.c`).
+  przywraca wartości domyślne (`cfg/tests/uidrive.c`).
 
 **Zakładka „Glide”** (`cfg/glidepg.c`, 23.12.2026) zapisuje `C:\TRIDTEST\GLIDE.INI`, które biblioteki
 `GLIDE2X.DLL`, `GLIDE3X.DLL` i `GLIDE.DLL` czytają przy starcie gry. Zasady wyboru są w

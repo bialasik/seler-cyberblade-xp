@@ -2,7 +2,7 @@
 
 25 Dec 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · HAL `new` + original 6.50.6046 · [Polish version](../docs-pl/44-plan-nfs3-d3d.md)
 
-**Status: steps 1, 2 and 3a are done and measured on the Tecra** (options `z16`, `maxq` and `opaque`, off by default; results in sections 2a and 4a). The textures for step 3b are counted (section 4b): the gain is 1.7–2.1 ms per frame. Steps 3b and 4 are open. The measurements and the frame time breakdown are in [33, section D9](33-d3d-plan.md).
+**Status: steps 1, 2 and 3a are done and measured on the Tecra** (options `z16`, `maxq` and `opaque`; results in sections 2a, 3a and 4a). `maxq=2` and `opaque=1` are the defaults; `z16` is off (it changes the image). The textures for step 3b are counted (section 4b): the gain is 1.7–2.1 ms per frame. Steps 3b and 4 are open. The measurements and the frame time breakdown are in [33, section D9](33-d3d-plan.md).
 This document analyses the code that has to change and derives the steps from it. The chip limits the game, not the CPU, so the
 plan reduces the chip's work (steps 1 and 3) and the display latency (step 2).
 
@@ -99,7 +99,7 @@ differences below 1 ms mean nothing. The screenshots show no image errors.
 - In `impl_flip`, after the original Flip returns with a live D3D context and lists enabled: count the buffers that are closed but not
   started yet (from `RVA_KICKBUF` to `RVA_CURBUF`) and start them with the original's function (RVA 0xE9A4) until at most `N − 1` are
   left. That function waits for the chip to become idle by itself.
-- `N` = 1: the chip draws the current frame and nothing waits. `N` = 4: as today. Option missing: as today.
+- `N` = 1: the chip draws the current frame and nothing waits. `N` = 4 or 0: as in the original. Option missing: 2 (section 3a).
 - The addresses are known only for HAL 6.50.6046, so the same version check applies as for the rest of `new` mode.
 
 Before the measurement the simulation assumed 4 frames from input to display. There are really 5, so the gain is larger than in the first version of
@@ -113,8 +113,8 @@ the plan. Latency is counted from the return of Flip to the end of drawing the n
 
 In none of the 1052 frames did the CPU work longer than the chip, which is why the shorter queue costs nothing here.
 
-**Risk:** in games where the CPU sometimes takes longer than the chip, `maxq=1` removes the reserve and can lower the frame rate. It costs 0.2%
-in 3DMark 2000, so the values 2 and 3 were not measured.
+**Risk:** in games where the CPU sometimes takes longer than the chip, `maxq=1` removes the reserve and can lower the frame rate. `z16=1` and
+`maxq=1` together cost 0.2% in 3DMark 2000.
 
 **GTA III, a game limited by the CPU** (25 Dec 2026, the same 30 s of the intro, `gtarun.py -s 30 -p 3`, two runs each in the order
 without, with, with, without; `z16`, `opaque` and `texup=2` on):
@@ -127,7 +127,29 @@ without, with, with, without; `z16`, `opaque` and `texup=2` on):
 | Samples with more than one list waiting for the chip | 14–18% | 0% |
 
 Almost all of the cost falls in one three-second scene that the chip limits anyway (38.5 → 39.2 ms). The game has a 30 fps limit and stays at
-it for about 20 of the 30 s, so this does not show what `maxq` costs in a CPU-limited game without such a limit.
+it for about 20 of the 30 s, so this does not show what `maxq` costs in a CPU-limited game without such a limit. 3DMark 2000 did.
+
+## 3a. Why `maxq=2` is the default (25 Dec 2026)
+
+3DMark 2000, 1024×768×16, no vsync and no frame limit. The total score hardly changes, but single tests do:
+
+| Test | `maxq=0` (2 runs) | `maxq=1` (5 runs) | `maxq=2` (1 run) |
+| --- | --- | --- | --- |
+| 3DMark result | 1668, 1668 | 1662–1664 | 1668 |
+| Helicopter, High Detail | 9.7 fps | 9.4–9.5 fps | 9.7 fps |
+| Adventure, High Detail | 23.2–23.3 fps | 23.0–23.1 fps | 23.3 fps |
+| 32MB Texture | 68.3 fps | 64.6–65.2 fps | 67.5 fps |
+
+So `maxq=1` takes 2–5% where the CPU sometimes works longer than the chip. One spare frame (`maxq=2`) removes almost all of that (1% remains in the
+texture test). "CPU Speed" is not in the table, because it also depends on `guard` and varies between runs.
+
+| NFS3 1024×768×16, `z16` and `opaque` | Frame at the start | Driving | Frames until display | Latency at the start |
+| --- | --- | --- | --- | --- |
+| `maxq=0`, calculated for the same frame time | | | 5 | about 140 ms |
+| `maxq=2` | 27.8 ms | 25.6 ms | 3 | about 84 ms |
+| `maxq=1` | 28.2 ms | 26.0 ms | 2 | about 56 ms |
+
+GTA III, 20 s of the intro: 34.68 ms with `maxq=2`, 34.68–34.73 ms with `maxq=1`. For the lowest latency put `maxq=1` in `HAL.INI`; the settings page keeps that value.
 
 ## 4. Step 3: no needless blending (`[new] opaque=1`)
 
@@ -243,6 +265,26 @@ Conditions for 3b:
 
 GTA III has been measured ([45](45-gta3-stalls.md) section 5): the CPU limits it, and `opaque` found not a single triangle to change in it. Step 3b would give it nothing, so its cost
 must be close to zero.
+
+## 4d. `opaque` switches itself off and is on by default (25 Dec 2026)
+
+`dp2_gate_*` in `hal/dp2.c`. Over a window of 8 Flips the HAL counts `DrawPrimitives2` calls and the area of the triangles in which it turned blending off. Below 512 pixels per
+call the chip's gain (about 3 ns per pixel) is smaller than the cost of checking (about 1.2 µs), so checking sleeps for 128 Flips and then tries again for one window. A window
+without calls decides nothing. Without Flips (a game in a window) the window is 16,384 calls and the pause is 16 times longer. The image is the same in both states.
+
+| | `opaque=0` | `opaque=1` | Checking asleep |
+| --- | --- | --- | --- |
+| NFS3 1024×768×16, start | 29.6 ms | 28.2 ms | 0% of frames |
+| NFS3 1024×768×16, driving | 27.2 ms | 26.0 ms | 0% of frames |
+| GTA III, 20 s of the intro, two runs each | 34.73 and 34.68 ms | 34.71 and 34.71 ms | 93–95% of frames |
+| 3DMark 2000 (`maxq` 0 and 2) | 1668 | 1668 | not measured |
+
+In NFS3 checking costs 0.7 µs per call; in GTA III the cost is lost in the spread between runs.
+
+**The image does not change in 32 bpp either (certain).** The untextured triangles alone from six NFS3 frames, replayed in `FRAMEBENCH` with and without blending, give the same
+image byte for byte, and the chip needs 2.8–4.5 ms less. Whole frames cannot be compared this way: the same list replayed twice differs from itself by 20–59 pixels.
+
+The conditions of section 4c are therefore met for step 3a. Step 3b can use the same gate.
 
 ## 5. Step 4: the game returning to 32 bpp
 

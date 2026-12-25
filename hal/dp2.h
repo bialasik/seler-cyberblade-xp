@@ -72,6 +72,7 @@ typedef struct DP2OUT {
     uint32_t nins, ins[DP2_MAXINS]; /* wstawki: przesunięcia w nowym strumieniu */
     uint32_t prims;                 /* polecenia rysowania bez mieszania */
     uint32_t tris;                  /* ich trójkąty */
+    uint32_t px;                    /* dp2_opaque: ich pole na ekranie w pikselach, w przybliżeniu */
     DP2WALK w;                      /* dp2_guard: przegląd strumienia wejściowego */
 } DP2OUT;
 
@@ -83,6 +84,23 @@ typedef struct DP2OUT {
 /* Kopiuje strumień do buf, a wokół trójkątów, w których mieszanie nic nie zmienia, wyłącza je
  * razem z ditheringiem. Na końcu stan jest zawsze taki, jak ustawiła gra. */
 int dp2_opaque(const DP2IN *in, const DP2STATE *start, uint8_t *buf, uint32_t cap, DP2OUT *out);
+
+/* Samoczynne wyłączanie opcji opaque. Sprawdzanie kosztuje procesor przy każdym wywołaniu, a zysk ma tylko układ i tylko na
+ * pikselach bez mieszania. Bramka porównuje jedno z drugim w oknie kilku klatek. Gdy się nie opłaca, usypia sprawdzanie i po
+ * kilku sekundach próbuje przez jedno okno znowu. Okno liczy Flipy; w grze bez Flipów (praca w oknie) kończy je liczba wywołań,
+ * na tyle duża, że obejmuje całe klatki. Obraz jest w obu stanach ten sam, więc przełączenia nie widać. */
+#define DP2_GATE_PX    512u         /* tyle pikseli musi wypaść na wywołanie: ok. 1,2 µs procesora i ok. 3 ns układu na piksel */
+#define DP2_GATE_ON    8u           /* okno: Flipy */
+#define DP2_GATE_OFF   128u         /* przerwa: Flipy */
+#define DP2_GATE_CALLS 16384u       /* okno: wywołania, gdy Flipów nie ma; przerwa 16 razy dłuższa, jak przy Flipach */
+typedef struct DP2GATE {
+    uint32_t calls, flips, px;      /* w tym oknie albo przerwie */
+    uint32_t asleep;
+    uint32_t naps;                  /* ile było przerw (do pomiarów) */
+} DP2GATE;
+int dp2_gate_call(DP2GATE *g);      /* przed wywołaniem: 1, gdy sprawdzać */
+void dp2_gate_px(DP2GATE *g, uint32_t px);  /* tyle pikseli poszło bez mieszania */
+void dp2_gate_flip(DP2GATE *g);
 
 /* Przycina do zakresu -2048..2047 trójkąty i odcinki, które z niego wychodzą; reszta strumienia bez zmian. Zwraca DP2_SAME,
  * gdy nie ma czego przycinać (typowo cały koszt to kilka instrukcji na wierzchołek). Wierzchołek: x, y, z, rhw, cols słów

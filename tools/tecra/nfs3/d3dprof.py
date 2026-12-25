@@ -79,13 +79,15 @@ def analyse(path):
     print("zdarzeń %d, zgubione %d" % (len(ev), lost))
     frames, cur, t0, last = [], {}, None, None
     calls, first = [], None                     # wywołania bieżącej klatki: (początek, koniec, id)
-    detail, opaque, texup = [], [], []
+    detail, opaque, texup, gate = [], [], [], []
     for seq, typ, tsc, a, b, c, d in ev:
         if last is not None and seq != last + 1:
             t0, cur = None, {}                  # dziura w zapisie: ta klatka się nie liczy
         last = seq
         if typ == 10:
             opaque.append((a, b, c >> 16, c & 0xFFFF, d))
+        if typ == 13:
+            gate.append((a, b))
         if typ == 12:                           # opcja texup: zdarzenie po każdym wywołaniu z TEXBLT
             texup.append([a >> s & 0xFF for s in (0, 8, 16, 24)] + [b, c >> 16, c & 0xFFFF]
                          + [d >> s & 0xFF for s in (0, 8, 16, 24)])
@@ -132,6 +134,8 @@ def analyse(path):
         n = [(y - x) / (len(opaque) - 1) for x, y in zip(opaque[0], opaque[-1])]
         print("  opaque na klatkę: DrawPrimitives2 %.1f, zmienione %.1f, bez zmian przez wejście %.1f, nieznane %.1f, "
               "trójkąty bez mieszania %.1f" % tuple(n))
+    if len(gate) > 1:
+        print("  opaque śpi przez %.0f%% Flipów, przerwy %d" % (100 * sum(x[0] for x in gate) / len(gate), gate[-1][1] - gate[0][1]))
     if texup:
         n = [sum(x) for x in zip(*texup)]
         print("  texup: %d wywołań z TEXBLT, kopii %d, nasze %d (po czekaniu %d, w trakcie rysowania %d), %.0f KB, "

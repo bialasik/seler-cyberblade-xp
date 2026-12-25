@@ -150,7 +150,7 @@ static volatile int g_nbusy, g_busy_all;    /* g_busy_all: zbiór przepełniony,
 static volatile DWORD g_q_cost;             /* praca zlecona od ostatniej bezczynności (Q_MAX_COST) */
 static volatile int g_q_d3d;                /* kolejkę włączyliśmy przy kontekście D3D (win2d) */
 static int g_win2d = 1;                     /* [new] win2d=, czytane przy pierwszym kontekście D3D */
-static DWORD g_maxq;                        /* [new] maxq=, czytane przy pierwszym kontekście D3D */
+static DWORD g_maxq;                        /* [new] maxq=, domyślnie 2 (docs/44 p. 3a), czytane przy pierwszym kontekście D3D */
 static int g_crtc_mmio;                     /* CRTC przez lustro portów VGA w MMIO */
 static volatile int g_flip_pending;         /* nasz Flip mógł jeszcze nie wejść na ekran */
 static volatile DWORD g_flip_old;           /* fpVidMem schodzącego z ekranu (nowy tylny bufor) */
@@ -682,6 +682,7 @@ static BYTE g_dp2_buf[DP2_BUF];             /* wspólny: DrawPrimitives2 trzyma 
 static volatile LONG g_dp2_lock;            /* a gdyby ktoś nie trzymał, idzie bez zmian */
 /* Od pierwszego kontekstu: wywołania, zmienione, bez zmian z powodu stanu wejścia, nieznanego
  * polecenia albo braku miejsca; polecenia i trójkąty bez mieszania, wstawki. */
+static DP2GATE g_dp2_gate;                  /* opaque sam się wyłącza w grach, w których się nie opłaca */
 static DWORD g_dp2_n, g_dp2_changed, g_dp2_skipped, g_dp2_unknown, g_dp2_prims, g_dp2_tris, g_dp2_ins;
 /* guard: wywołania z czymś poza zakresem, przycięte trójkąty i odcinki, wywołania, których nie dało się poprawić. */
 static DWORD g_guard_calls, g_guard_tris, g_guard_failed, g_guard_seen;
@@ -694,8 +695,9 @@ static void opaque_params(void)
 
     texup_params();
     g_groups &= ~(NEW_OPAQUE | NEW_GUARD);
-    if (GetPrivateProfileIntA("new", "opaque", 0, MODE_FILE))
+    if (GetPrivateProfileIntA("new", "opaque", 1, MODE_FILE))
         g_groups |= NEW_OPAQUE;
+    g_dp2_gate.calls = g_dp2_gate.flips = g_dp2_gate.px = g_dp2_gate.asleep = g_dp2_gate.naps = 0;
     if (GetPrivateProfileIntA("new", "guard", 1, MODE_FILE))
         g_groups |= NEW_GUARD;
     g_guard_calls = g_guard_tris = g_guard_failed = g_guard_seen = 0;
@@ -713,9 +715,12 @@ static void opaque_event(void)
         measure_event(TRIDEV_T_GUARD, g_dp2_n, g_guard_calls, g_guard_tris, g_guard_failed);
     }
     if ((g_groups & NEW_OPAQUE) && g_dp2_n)
+    {
         measure_event(TRIDEV_T_OPAQUE, g_dp2_n, g_dp2_changed,
                       (g_dp2_skipped > 0xFFFF ? 0xFFFF : g_dp2_skipped) << 16
                       | (g_dp2_unknown > 0xFFFF ? 0xFFFF : g_dp2_unknown), g_dp2_tris);
+        measure_event(TRIDEV_T_GATE, g_dp2_gate.asleep, g_dp2_gate.naps, g_dp2_gate.calls, g_dp2_gate.px);
+    }
 }
 
 static DWORD ctx_dw(ULONG_PTR ctx, DWORD off)
@@ -1011,7 +1016,7 @@ static DWORD impl_dp2(void *data, CB1 orig)
     DP2STATE s;
     DP2IN in;
     DWORD r, off, len, at;
-    int k = DP2_SAME, input, up = 0;
+    int k = DP2_SAME, input, opaque, up = 0;
 
     new_before_orig();
     if (!(g_groups & (NEW_OPAQUE | NEW_GUARD | NEW_TEXUP)))
@@ -1021,7 +1026,8 @@ static DWORD impl_dp2(void *data, CB1 orig)
         return orig(data);
     }
     g_dp2_n++;
-    input = (g_groups & (NEW_OPAQUE | NEW_GUARD)) && dp2_input(d, &in);
+    opaque = (g_groups & NEW_OPAQUE) && dp2_gate_call(&g_dp2_gate);
+    input = (opaque || (g_groups & NEW_GUARD)) && dp2_input(d, &in);
     out.w.flags = ~0u;
     if (input && (g_groups & NEW_GUARD)) {
         DWORD fvf = d->dwVertexType;
@@ -1047,7 +1053,7 @@ static DWORD impl_dp2(void *data, CB1 orig)
             g_tu_lost = 1;
     }
     /* Przycięte wywołanie (rzadkie) zostaje przy mieszaniu z gry: jeden bufor, jedna poprawka naraz. */
-    if (k == DP2_SAME && (g_groups & NEW_OPAQUE)) {
+    if (k == DP2_SAME && opaque) {
         if (!input || !opaque_input(d, &s)) {
             g_dp2_skipped++;
         } else {
@@ -1059,6 +1065,7 @@ static DWORD impl_dp2(void *data, CB1 orig)
                 g_dp2_prims += out.prims;
                 g_dp2_tris += out.tris;
                 g_dp2_ins += out.nins;
+                dp2_gate_px(&g_dp2_gate, out.px);
             }
         }
     }
@@ -1142,7 +1149,7 @@ static DWORD impl_context_create(void *data, CB1 orig)
     orig_handoff();
     if (!g_contexts) {
         g_win2d = GetPrivateProfileIntA("new", "win2d", 1, MODE_FILE) != 0;
-        g_maxq = GetPrivateProfileIntA("new", "maxq", 0, MODE_FILE);
+        g_maxq = GetPrivateProfileIntA("new", "maxq", 2, MODE_FILE);
         opaque_params();
         if (!g_pending)
             q_params();
@@ -2431,6 +2438,8 @@ static DWORD impl_flip(void *data, CB1 orig)
         DWORD r = call_orig(orig, data);    /* nakładki, przeplot, stereo, inna ścieżka ekranu */
         if (g_contexts && tgt && !special(tgt) && r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK)
             trim_queue();
+        if ((g_groups & NEW_OPAQUE) && g_contexts && r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK)
+            dp2_gate_flip(&g_dp2_gate);
         if (g_groups & (NEW_OPAQUE | NEW_GUARD)) {
             TRIDEV_RING *ring = measure_ring();
             if (ring && ring->events)

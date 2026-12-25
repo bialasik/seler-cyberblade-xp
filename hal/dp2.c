@@ -186,6 +186,95 @@ static int prim_opaque(const DP2IN *in, const uint8_t *p, uint32_t *tris)
     return 0;
 }
 
+/* Współrzędna ekranu jako liczba 0-2047, bez FPU (gra mogła zostawić go w dowolnym stanie). */
+static int32_t coord(const uint8_t *p)
+{
+    uint32_t u = rd32(p), e = u >> 23;
+
+    if (e < 127)
+        return 0;                   /* poniżej 1 */
+    if (e > 137)
+        return u >> 31 ? 0 : 2047;
+    return (int32_t)(((u & 0x7FFFFFu) | 0x800000u) >> (150 - e));
+}
+
+static uint32_t vindex(const uint8_t *p, uint32_t i);
+
+/* Pole trójkątów polecenia, dla którego prim_opaque dało 1 (numery wierzchołków są więc w tablicy). Współrzędne są ucięte do
+ * 0-2047, więc części poza ekranem prawie się nie liczą. */
+static uint32_t prim_px(const DP2IN *in, const uint8_t *p, uint32_t tris)
+{
+    int list = p[0] == OP_TRIANGLELIST || p[0] == OP_INDEXEDTRIANGLELIST || p[0] == OP_INDEXEDTRIANGLELIST2;
+    int strip = p[0] == OP_TRIANGLESTRIP || p[0] == OP_INDEXEDTRIANGLESTRIP;
+    const uint8_t *imm = p[0] == OP_TRIANGLEFAN_IMM ? p + up4(p, 8) : NULL;
+    uint32_t t, k, sum = 0;
+
+    for (t = 0; t < tris; t++) {
+        int32_t x[3], y[3], a;
+        for (k = 0; k < 3; k++) {
+            uint32_t i = list ? t * 3 + k : strip || k ? t + k : 0;     /* wachlarz: wierzchołek 0 wspólny */
+            const uint8_t *v = imm ? imm + i * in->stride : in->vtx + vindex(p, i) * in->stride;
+            x[k] = coord(v);
+            y[k] = coord(v + 4);
+        }
+        a = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+        sum += (uint32_t)(a < 0 ? -a : a) / 2;
+        if (sum > 1u << 24)
+            return 1u << 24;
+    }
+    return sum;
+}
+
+static uint32_t add_px(uint32_t a, uint32_t b)
+{
+    return a + b < a ? ~0u : a + b;
+}
+
+static void gate_next(DP2GATE *g, uint32_t asleep)
+{
+    g->calls = g->flips = g->px = 0;
+    g->naps += asleep;
+    g->asleep = asleep;
+}
+
+/* Koniec okna: okno bez wywołań (menu, film) o niczym nie mówi. */
+static void gate_judge(DP2GATE *g)
+{
+    gate_next(g, g->calls && g->px / DP2_GATE_PX < g->calls);
+}
+
+int dp2_gate_call(DP2GATE *g)
+{
+    if (g->asleep) {
+        if (g->calls++ < DP2_GATE_CALLS * (DP2_GATE_OFF / DP2_GATE_ON))
+            return 0;
+        gate_next(g, 0);
+    } else if (g->calls >= DP2_GATE_CALLS) {
+        gate_judge(g);
+        if (g->asleep) {
+            g->calls++;
+            return 0;
+        }
+    }
+    g->calls++;
+    return 1;
+}
+
+void dp2_gate_px(DP2GATE *g, uint32_t px)
+{
+    g->px = add_px(g->px, px);
+}
+
+void dp2_gate_flip(DP2GATE *g)
+{
+    if (++g->flips < (g->asleep ? DP2_GATE_OFF : DP2_GATE_ON))
+        return;
+    if (g->asleep)
+        gate_next(g, 0);
+    else
+        gate_judge(g);
+}
+
 /* Zmiana stanu tak, jak przyjmie ją oryginał: wartość równą zapamiętanej pomija, a uchwyt
  * tekstury ma dwie takie pamięci (RENDERSTATE i TEXTURESTAGESTATE). Przy wątpliwości stan
  * wychodzi „z teksturą”, czyli bez zmian w strumieniu. */
@@ -266,7 +355,7 @@ int dp2_opaque(const DP2IN *in, const DP2STATE *start, uint8_t *buf, uint32_t ca
     WALK w;
     int off = 0;                    /* oryginał ma teraz wyłączone mieszanie, a gra włączone */
 
-    out->nins = out->prims = out->tris = out->len = 0;
+    out->nins = out->prims = out->tris = out->px = out->len = 0;
     if (cap < 4)
         return DP2_FULL;
     /* Wstawki mają długość podzielną przez 4, więc wyrównanie poleceń _IMM zostaje. */
@@ -295,6 +384,7 @@ int dp2_opaque(const DP2IN *in, const DP2STATE *start, uint8_t *buf, uint32_t ca
                 if (want) {
                     out->prims++;
                     out->tris += tris;
+                    out->px = add_px(out->px, prim_px(in, p, tris));
                 }
             }
         } else if (p[0] != OP_TEXTURESTAGESTATE) {

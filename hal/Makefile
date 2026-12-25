@@ -52,7 +52,7 @@ build:
 	mkdir -p build
 
 test: | build
-	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. -o build/dp2test tests/dp2test.c dp2.c
+	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. -o build/dp2test tests/dp2test.c dp2.c -lm
 	build/dp2test
 	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. -o build/guardtest tests/guardtest.c dp2.c -lm
 	build/guardtest 1 50000 & a=$$!; build/guardtest 50001 50000 & b=$$!; build/guardtest 100001 50000 && wait $$a && wait $$b

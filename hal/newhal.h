@@ -65,8 +65,8 @@ DWORD new_groups(void);
                                    domyślnie wyłączone; czytane przy każdym DriverInit */
 #define NEW_Z16_ON 0x400u       /* nie z HAL.INI: new_z16 zmieniło opis po ostatnim DriverInit */
 #define NEW_OPAQUE 0x800u       /* opaque= Direct3D bez mieszania tam, gdzie nic nie zmienia (dp2.h,
-                                   docs/44, krok 3), domyślnie wyłączone; czytane przy pierwszym
-                                   kontekście D3D jak maxq */
+                                   docs/44, krok 3), domyślnie włączone, a gdy się nie opłaca, samo
+                                   usypia (dp2_gate_call); czytane przy pierwszym kontekście D3D jak maxq */
 #define NEW_GUARD  0x1000u      /* guard= przycina trójkąty XYZRHW wychodzące poza zakres układu, na których
                                    układ staje na 5 s (dp2.h, docs/45); domyślnie włączone, czytane jak opaque */
 #define NEW_TEXUP  0x2000u      /* texup= tekstury dogrywane przez TEXBLT bez zamykania listy (texup.h, docs/45 p. 4):

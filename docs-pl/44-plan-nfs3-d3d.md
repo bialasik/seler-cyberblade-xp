@@ -2,7 +2,7 @@
 
 25.12.2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046
 
-**Stan: kroki 1, 2 i 3a zrobione i zmierzone na Tecrze** (opcje `z16`, `maxq` i `opaque`, domyślnie wyłączone; wyniki w p. 2a i 4a). Tekstury do kroku 3b są policzone (p. 4b): zysk to 1,7–2,1 ms na klatkę. Kroki 3b i 4 czekają. Pomiary i podział czasu klatki są w [33, sekcja D9](33-plan-d3d.md). Tu jest
+**Stan: kroki 1, 2 i 3a zrobione i zmierzone na Tecrze** (opcje `z16`, `maxq` i `opaque`; wyniki w p. 2a, 3a i 4a). Domyślnie działają `maxq=2` i `opaque=1`, a `z16` jest wyłączone (zmienia obraz). Tekstury do kroku 3b są policzone (p. 4b): zysk to 1,7–2,1 ms na klatkę. Kroki 3b i 4 czekają. Pomiary i podział czasu klatki są w [33, sekcja D9](33-plan-d3d.md). Tu jest
 analiza kodu, który trzeba zmienić, i kroki z niej wynikające. Grę ogranicza układ, a nie procesor, więc plan
 zmniejsza pracę układu (kroki 1 i 3) i opóźnienie obrazu (krok 2).
 
@@ -99,7 +99,7 @@ różnice poniżej 1 ms nic nie znaczą. Na zrzutach nie widać błędów obrazu
 - W `impl_flip`, po powrocie Flipa oryginału przy żywym kontekście D3D i włączonych listach: policzyć bufory zamknięte, a
   jeszcze nieuruchomione (od `RVA_KICKBUF` do `RVA_CURBUF`), i uruchamiać kolejne funkcją oryginału (RVA 0xE9A4), aż zostanie
   ich najwyżej `N − 1`. Ta funkcja sama czeka na bezczynność układu.
-- `N` = 1: układ rysuje bieżącą klatkę, nic nie czeka. `N` = 4: jak dziś. Brak opcji: jak dziś.
+- `N` = 1: układ rysuje bieżącą klatkę, nic nie czeka. `N` = 4 albo 0: jak w oryginale. Brak opcji: 2 (p. 3a).
 - Adresy są znane tylko dla HAL-a 6.50.6046, więc obowiązuje ta sama kontrola wersji co dla reszty trybu `new`.
 
 Przed pomiarem symulacja zakładała 4 klatki od wejścia do obrazu. Naprawdę jest ich 5, więc zysk jest większy niż w pierwszej wersji planu.
@@ -114,7 +114,7 @@ Opóźnienie liczone od powrotu z Flipa do końca rysowania następnej klatki, z
 W żadnej z 1052 klatek procesor nie pracował dłużej niż układ, dlatego krótsza kolejka nic tu nie kosztuje.
 
 **Ryzyko:** w grach, w których procesor co jakiś czas pracuje dłużej niż układ, `maxq=1` odbiera zapas i może obniżyć fps. W 3DMark 2000
-kosztuje 0,2%, więc wartości 2 i 3 nie były mierzone.
+`z16=1` i `maxq=1` razem kosztują 0,2%.
 
 **GTA III, czyli gra ograniczana przez procesor** (25.12.2026, te same 30 s intro, `gtarun.py -s 30 -p 3`, po dwa przebiegi w kolejności
 bez, z, z, bez; `z16`, `opaque` i `texup=2` włączone):
@@ -127,7 +127,29 @@ bez, z, z, bez; `z16`, `opaque` i `texup=2` włączone):
 | Próbki z więcej niż jedną listą czekającą na układ | 14–18% | 0% |
 
 Prawie cały koszt przypada na jedną trzysekundową scenę, w której i tak ogranicza układ (38,5 → 39,2 ms). Gra ma limit 30 fps i przez ok. 20
-z 30 s trzyma się tej granicy, więc pomiar nie mówi, ile `maxq` kosztuje w grze ograniczanej przez procesor, która limitu nie ma.
+z 30 s trzyma się tej granicy, więc pomiar nie mówi, ile `maxq` kosztuje w grze ograniczanej przez procesor, która limitu nie ma. To pokazał 3DMark 2000.
+
+## 3a. Dlaczego domyślnie `maxq=2` (25.12.2026)
+
+3DMark 2000, 1024×768×16, bez vsync i bez limitu klatek. Suma punktów prawie się nie zmienia, ale pojedyncze testy tak:
+
+| Test | `maxq=0` (2 przebiegi) | `maxq=1` (5 przebiegów) | `maxq=2` (1 przebieg) |
+| --- | --- | --- | --- |
+| Wynik ogólny | 1668, 1668 | 1662–1664 | 1668 |
+| Helicopter, High Detail | 9,7 fps | 9,4–9,5 fps | 9,7 fps |
+| Adventure, High Detail | 23,2–23,3 fps | 23,0–23,1 fps | 23,3 fps |
+| 32MB Texture | 68,3 fps | 64,6–65,2 fps | 67,5 fps |
+
+`maxq=1` zabiera więc 2–5% tam, gdzie procesor co jakiś czas pracuje dłużej niż układ. Jedna klatka zapasu (`maxq=2`) prawie całkiem to usuwa
+(zostaje 1% w teście tekstur). „CPU Speed” nie jest w tabeli, bo zależy też od `guard` i waha się między przebiegami.
+
+| NFS3 1024×768×16, `z16` i `opaque` | Klatka na starcie | Jazda | Klatek do obrazu | Opóźnienie na starcie |
+| --- | --- | --- | --- | --- |
+| `maxq=0`, wyliczone dla tej samej klatki | | | 5 | ok. 140 ms |
+| `maxq=2` | 27,8 ms | 25,6 ms | 3 | ok. 84 ms |
+| `maxq=1` | 28,2 ms | 26,0 ms | 2 | ok. 56 ms |
+
+GTA III, 20 s intro: 34,68 ms z `maxq=2`, 34,68–34,73 ms z `maxq=1`. Kto woli najmniejsze opóźnienie, wpisuje `maxq=1` w `HAL.INI`; zakładka tę wartość zachowuje.
 
 ## 4. Krok 3: bez zbędnego mieszania (`[new] opaque=1`)
 
@@ -243,6 +265,26 @@ Warunki dla 3b:
 
 GTA III zmierzona ([45](45-gta3-zaciecia.md) p. 5): ogranicza ją procesor, a `opaque` nie znalazła w niej ani jednego trójkąta do zmiany. Krok 3b nie dałby jej nic, więc jego
 koszt musi być bliski zera.
+
+## 4d. `opaque` sama się wyłącza i jest domyślnie włączona (25.12.2026)
+
+`dp2_gate_*` w `hal/dp2.c`. HAL liczy w oknie 8 Flipów wywołania `DrawPrimitives2` i pole trójkątów, w których wyłączył mieszanie. Gdy na wywołanie wypada mniej niż
+512 pikseli, zysk układu (ok. 3 ns na piksel) jest mniejszy niż koszt sprawdzania (ok. 1,2 µs), więc sprawdzanie śpi przez 128 Flipów, a potem próbuje przez jedno okno.
+Okno bez wywołań o niczym nie rozstrzyga. Bez Flipów (gra w oknie) okno ma 16 384 wywołania, a przerwa jest 16 razy dłuższa. Obraz jest w obu stanach ten sam.
+
+| | `opaque=0` | `opaque=1` | Sprawdzanie śpi |
+| --- | --- | --- | --- |
+| NFS3 1024×768×16, start | 29,6 ms | 28,2 ms | 0% klatek |
+| NFS3 1024×768×16, jazda | 27,2 ms | 26,0 ms | 0% klatek |
+| GTA III, 20 s intro, po dwa przebiegi | 34,73 i 34,68 ms | 34,71 i 34,71 ms | 93–95% klatek |
+| 3DMark 2000 (`maxq` 0 i 2) | 1668 | 1668 | nie mierzone |
+
+W NFS3 sprawdzanie kosztuje 0,7 µs na wywołanie, w GTA III koszt ginie w rozrzucie między przebiegami.
+
+**Obraz w 32 bpp też bez zmian (pewne).** Same trójkąty bez tekstury z sześciu klatek NFS3, odtworzone w `FRAMEBENCH` z mieszaniem i bez niego, dają ten sam obraz co do
+bajtu, a układ potrzebuje o 2,8–4,5 ms mniej. Pełnych klatek nie da się tak porównać: ta sama lista odtworzona dwa razy różni się sama od siebie o 20–59 pikseli.
+
+Warunki z p. 4c dla kroku 3a są więc spełnione. Krok 3b może używać tej samej bramki.
 
 ## 5. Krok 4: powrót gry do 32 bpp
 

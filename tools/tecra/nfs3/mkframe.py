@@ -248,11 +248,15 @@ def variants(R0, fmt0, pk, base=None):
     # Zapis z opcją opaque: mieszanie wyłączone przez HAL z powrotem włączone; obraz ma być ten sam. Oraz sam dithering.
     hal = lambda bit: lambda i, r, v: v | bit if r == 0x2C04 and not v & 0x402 else v
     out += [("mieszanie, ktore wylaczyl HAL, z powrotem", dict(patch=hal(2))), ("bez mieszania, ale z ditheringiem", dict(patch=hal(1)))]
+    # Same trójkąty bez tekstury: pełna klatka odtworzona dwa razy różni się sama z siebie o kilkadziesiąt pikseli.
+    tex = drop(lambda t: t["tex"])
+    out += [("tylko bez tekstury", dict(drop=tex)),
+            ("tylko bez tekstury, mieszanie wyl.", dict(drop=tex, patch=en(2, part(lambda t: not t["tex"]))))]
     if base and os.path.exists(base + "-2.fb"):
         make = opaque_textures(R0, fmt0, pk, base)
         out += [("krok 3b: tekstury nieprzezroczyste", dict(pk=make(2))),
                 ("krok 3b i bez testu alfa", dict(pk=make(0x8002)))]
-    if os.environ.get("MKFRAME"):       # tylko wybrane warianty, np. MKFRAME=0,14,15; 18,19 to próby opcji opaque, 20,21 krok 3b
+    if os.environ.get("MKFRAME"):       # tylko wybrane warianty, np. MKFRAME=0,14,15; 18-21 to próby opcji opaque, 22,23 krok 3b
         out = [out[int(x)] for x in os.environ["MKFRAME"].split(",")]
     opa = sum(t["area"] for t in T if t["eni"] in blend_ok)
     print("  trójkąty %d, pole %.2f ekranu, z tego do rysowania bez mieszania %.2f; grup stanu %d" % (

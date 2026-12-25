@@ -6,7 +6,8 @@
  *
  * Własna powierzchnia 1920x1920x16 poza ekranem (kolor, Z, tekstury), pożyczony bufor AGP, blokada ekranu na czas
  * testu i limit 200 ms na listę (agplist.h). Każda lista idzie trzy razy, liczy się najkrótszy czas. Uruchamiać pod
- * strażnikiem GPUWD.EXE. Kod wyjścia jak w agplist.h; 20 = zły plik list.
+ * strażnikiem GPUWD.EXE. Obraz każdej listy jest porównany z obrazem poprzedniej: liczba innych pikseli, największa
+ * różnica każdego bajtu (A R G B, sens ma w 32 bpp) i prostokąt, w którym leżą. Kod wyjścia jak w agplist.h; 20 = zły plik list.
  */
 #define PROBE_SIDE 1920
 #include "agplist.h"
@@ -19,6 +20,33 @@ typedef struct { char name[48]; DWORD nw, nr; } HEAD;
 static BYTE *g_file;
 static DWORD g_size, g_n, g_done, g_t[MAXL][3], g_check[MAXL];
 static HEAD *g_h[MAXL];
+static DWORD g_img[2][1024 * 768];
+static struct { DWORD n, max[4], x0, y0, x1, y1, at, was, is; } g_d[MAXL];
+
+static void compare(DWORD i, const DWORD *was, const DWORD *is)
+{
+    DWORD j, k;
+
+    g_d[i].x0 = g_d[i].y0 = ~0u;
+    for (j = 0; j < 1024 * 768; j++) {
+        DWORD x = j % 1024, y = j / 1024;
+        if (was[j] == is[j])
+            continue;
+        if (!g_d[i].n++)
+            g_d[i].at = j, g_d[i].was = was[j], g_d[i].is = is[j];
+        for (k = 0; k < 4; k++) {
+            int d = (int)(was[j] >> k * 8 & 0xFF) - (int)(is[j] >> k * 8 & 0xFF);
+            if (d < 0)
+                d = -d;
+            if ((DWORD)d > g_d[i].max[k])
+                g_d[i].max[k] = d;
+        }
+        if (x < g_d[i].x0) g_d[i].x0 = x;
+        if (x > g_d[i].x1) g_d[i].x1 = x;
+        if (y < g_d[i].y0) g_d[i].y0 = y;
+        if (y > g_d[i].y1) g_d[i].y1 = y;
+    }
+}
 
 static int load(const char *path)
 {
@@ -79,7 +107,9 @@ static void execute(const char *tests)
             g_t[i][k] = (DWORD)(c / g_cyc_us);
         }
         for (j = 0; j < 1024 * 768; j++)    /* cały obraz w 32 bpp, w 16 bpp także bufor Z za nim */
-            g_check[i] = (g_check[i] ^ s[j]) * 0x01000193u;
+            g_check[i] = (g_check[i] ^ (g_img[i & 1][j] = s[j])) * 0x01000193u;
+        if (i)
+            compare(i, g_img[~i & 1], g_img[i & 1]);
         g_done = i + 1;
     }
 }
@@ -95,6 +125,10 @@ static void report(void)
                 b = g_t[i][k];
         out("%6lu us  (%lu %lu %lu)  slow %lu  suma %08lx  %s\r\n", b, g_t[i][0], g_t[i][1], g_t[i][2], g_h[i]->nw,
             g_check[i], g_h[i]->name);
+        if (g_d[i].n)
+            out("           inne niz w poprzedniej: %lu pikseli, najwyzej A %lu R %lu G %lu B %lu, x %lu-%lu y %lu-%lu, np. %lu,%lu: %08lx -> %08lx\r\n",
+                g_d[i].n, g_d[i].max[3], g_d[i].max[2], g_d[i].max[1], g_d[i].max[0], g_d[i].x0, g_d[i].x1, g_d[i].y0,
+                g_d[i].y1, g_d[i].at % 1024, g_d[i].at / 1024, g_d[i].was, g_d[i].is);
     }
     if (g_done < g_n)
         out("przerwane na liscie %lu: %s\r\n", g_done, g_h[g_done]->name);

@@ -2,7 +2,9 @@
  * interpreter, osobno oryginał i kopię z dp2_opaque. Kolejne rysowania muszą mieć te same polecenia,
  * wierzchołki i stan; różnić może się tylko mieszanie z ditheringiem, wyłączone tam, gdzie wszystkie
  * wierzchołki mają alfę 255, a tekstury nie ma. Stan na końcu i dla poleceń innych niż rysowanie musi
- * być stanem gry. AddressSanitizer pilnuje odczytu poza strumieniem, także w uszkodzonych. */
+ * być stanem gry. AddressSanitizer pilnuje odczytu poza strumieniem, także w uszkodzonych. Pole bez mieszania musi
+ * zgadzać się z policzonym tutaj, a bramka (dp2_gate_*) zasypiać tylko tam, gdzie sprawdzanie się nie opłaca. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +22,7 @@ static uint32_t rnd(uint32_t n)
 }
 
 typedef struct { uint32_t rs[64], tss[3][32]; int tex; } CTX;       /* pamięci stanów jak w oryginale */
-typedef struct { uint8_t op; uint32_t at, len, blend, dither, tex, src, dst, edge, nv, amin; uint8_t body[600]; } EV;
+typedef struct { uint8_t op; uint32_t at, len, blend, dither, tex, src, dst, edge, nv, amin, px; uint8_t body[600]; } EV;
 
 #define NV 200
 static uint8_t *g_vtx;
@@ -53,6 +55,21 @@ static void set_tss(CTX *c, uint32_t st, uint32_t id, uint32_t v)
 }
 
 static uint32_t up(uintptr_t base, uint32_t off) { return (uint32_t)(((base + off + 3) & ~(uintptr_t)3) - base); }
+
+/* Pole trójkąta z wierzchołków przyciętych do 0-2047, tak jak ma je liczyć prim_px. */
+static int64_t lim(const uint8_t *p)
+{
+    float f;
+    memcpy(&f, p, 4);
+    if (isnan(f)) return signbit(f) ? 0 : 2047;
+    return f < 0 ? 0 : f > 2047 ? 2047 : (int64_t)f;
+}
+
+static uint32_t area(const uint8_t *a, const uint8_t *b, const uint8_t *c)
+{
+    int64_t d = (lim(b) - lim(a)) * (lim(c + 4) - lim(a + 4)) - (lim(c) - lim(a)) * (lim(b + 4) - lim(a + 4));
+    return (uint32_t)((d < 0 ? -d : d) / 2);
+}
 
 /* Wykonuje strumień; zwraca liczbę zdarzeń (rysowania i polecenia, które widzą stan). */
 static int run(CTX *c, const uint8_t *s, uint32_t len, EV *ev, int max)
@@ -107,6 +124,15 @@ static int run(CTX *c, const uint8_t *s, uint32_t len, EV *ev, int max)
             e->op = p[0]; e->at = o; e->len = sz; e->amin = a; e->nv = n;
             e->blend = c->rs[27] != 0; e->dither = c->rs[26] != 0; e->src = c->rs[19]; e->dst = c->rs[20];
             e->edge = c->rs[40]; e->tex = c->tex && c->tss[0][1] != 1;
+            e->px = 0;
+            if (a == 255 && n && (p[0] == 3 || (p[0] >= 18 && p[0] <= 23) || p[0] == 26))
+                for (i = 0; i < n; i++) {
+                    int fan = p[0] == 21 || p[0] == 22 || p[0] == 23, l = p[0] == 3 || p[0] == 18 || p[0] == 26;
+                    uint32_t j[3] = { l ? 3 * i : fan ? 0 : i, l ? 3 * i + 1 : i + 1, l ? 3 * i + 2 : i + 2 };
+                    const uint8_t *q[3];
+                    for (k = 0; k < 3; k++) q[k] = p[0] == 23 ? s + imm + j[k] * g_stride : g_vtx + idx[j[k]] * g_stride;
+                    e->px += area(q[0], q[1], q[2]);
+                }
             memset(e->body, 0, sizeof e->body);
             memcpy(e->body, p, sz < sizeof e->body ? sz : sizeof e->body);
             if (p[0] == 23)                 /* bez bajtów dopełnienia */
@@ -124,10 +150,18 @@ static void p16(uint32_t v) { p8(v); p8(v >> 8); }
 static void p32(uint32_t v) { p16(v); p16(v >> 16); }
 static void al(void) { while ((uintptr_t)g_p & 3) p8(0xEE); }
 
+/* x i y: zwykle w okolicy ekranu, czasem dowolne bajty (także NaN i nieskończoność). */
+static void place(uint8_t *v)
+{
+    float f[2] = { (float)(int)rnd(3000) - 400 + rnd(16) / 16.0f, (float)(int)rnd(2600) - 300 + rnd(16) / 16.0f };
+    if (rnd(6)) memcpy(v, f, 8);
+}
+
 static void vertex(uint32_t alpha)
 {
     uint32_t i;
     for (i = 0; i < g_stride; i++) p8(i == 0x13 ? alpha : rnd(256));
+    place(g_p - g_stride);
 }
 
 static void rs(void)
@@ -187,11 +221,64 @@ static void to_state(const CTX *c, DP2STATE *s)
     s->src = c->rs[19]; s->dst = c->rs[20]; s->edge = c->rs[40];
 }
 
+/* Gra: calls wywołań na klatkę, px pikseli do zysku na klatkę od klatki from; flips: czy robi Flip. Zwraca promile wywołań
+ * sprawdzonych, a w *late najdłuższą zwłokę (w klatkach) od początku zysku do pierwszego sprawdzenia. */
+static unsigned play(unsigned frames, unsigned calls, unsigned px, unsigned from, int flips, unsigned *late, unsigned *naps)
+{
+    DP2GATE g;
+    unsigned f, c;
+    unsigned long long on = 0;
+
+    memset(&g, 0, sizeof g);
+    *late = ~0u;
+    for (f = 0; f < frames; f++) {
+        for (c = 0; c < calls; c++)
+            if (dp2_gate_call(&g)) {
+                on++;
+                if (f >= from && c == calls / 2) {      /* zysk w jednym wywołaniu na klatkę */
+                    dp2_gate_px(&g, px);
+                    if (*late == ~0u) *late = f - from;
+                }
+            }
+        if (flips) dp2_gate_flip(&g);
+    }
+    *naps = g.naps;
+    return calls ? (unsigned)(on * 1000 / ((unsigned long long)frames * calls)) : 0;
+}
+
+static void gate(void)
+{
+    unsigned late, naps, r;
+    DP2GATE g;
+
+#define GATE(ok, what) do { if (!(ok)) { printf("BŁĄD bramki: %s: sprawdzone %u promili, zwłoka %u, przerwy %u\n", what, r, late, naps); exit(1); } } while (0)
+    r = play(4000, 160, 500000, 0, 1, &late, &naps); GATE(r == 1000 && !naps, "NFS3 ma działać cały czas");
+    r = play(4000, 20, 0, 0, 1, &late, &naps);       GATE(r < 70 && naps > 20, "GTA III ma spać");
+    r = play(4000, 1000, 20000, 0, 1, &late, &naps); GATE(r < 70 && naps > 20, "pasek na 1000 wywołań ma spać");
+    r = play(4000, 1000, 600000, 0, 1, &late, &naps); GATE(r == 1000 && !naps, "1000 wywołań z całym ekranem ma działać");
+    r = play(4000, 20, 500000, 1000, 1, &late, &naps); GATE(r > 740 && late <= DP2_GATE_OFF, "zysk od klatki 1000");
+    r = play(60000, 100, 0, 0, 0, &late, &naps);     GATE(r < 70 && naps > 5, "okno bez Flipów, bez zysku");
+    r = play(20000, 100, 500000, 9000, 0, &late, &naps); GATE(r > 350 && late <= DP2_GATE_CALLS * 16 / 100 + 1, "okno bez Flipów, zysk od klatki 9000");
+    r = play(500, 3000, 2000000, 0, 0, &late, &naps); GATE(r == 1000 && !naps, "okno bez Flipów, 3000 wywołań");
+    r = play(4000, 0, 0, 0, 1, &late, &naps);        GATE(!naps, "menu bez trójkątów nie usypia");
+    r = play(4000, 1, 0x80000000u, 0, 1, &late, &naps); GATE(r == 1000 && !naps, "suma pikseli bez przepełnienia");
+    memset(&g, 0, sizeof g);                    /* próg co do wywołania: 8 klatek po 10 wywołań */
+    for (r = 0; r < 80; r++) { dp2_gate_call(&g); if (r % 10 == 9 && r < 79) dp2_gate_flip(&g); }
+    dp2_gate_px(&g, 80 * DP2_GATE_PX); dp2_gate_flip(&g); late = naps = 0;
+    GATE(!g.asleep && !g.calls && !g.px, "równo na progu zostaje");
+    for (r = 0; r < 80; r++) { dp2_gate_call(&g); if (r % 10 == 9 && r < 79) dp2_gate_flip(&g); }
+    dp2_gate_px(&g, 80 * DP2_GATE_PX - 1); dp2_gate_flip(&g);
+    GATE(g.asleep && !dp2_gate_call(&g), "tuż pod progiem zasypia");
+    puts("bramka: OK");
+}
+
 int main(int argc, char **argv)
 {
     static EV e0[64], e1[64];
     unsigned rounds = argc > 1 ? (unsigned)atoi(argv[1]) : 200000, i, k;
-    unsigned long long draws = 0, off = 0, could = 0, changed = 0, broken = 0, full = 0;
+    unsigned long long draws = 0, off = 0, could = 0, changed = 0, broken = 0, full = 0, px, pixels = 0;
+
+    gate();
 
     for (g_seed = 1; g_seed <= rounds; g_seed++) {
         CTX c, a, b;
@@ -205,6 +292,7 @@ int main(int argc, char **argv)
         g_stride = 0x14 + 4 * rnd(2) + 8 * rnd(3);
         g_vtx = malloc(NV * g_stride);
         for (i = 0; i < NV * g_stride; i++) g_vtx[i] = (uint8_t)rnd(256);
+        for (i = 0; i < NV; i++) place(g_vtx + i * g_stride);
         for (i = 0; i < NV; i++) g_vtx[i * g_stride + 0x13] = (opaque ? i < 100 : rnd(8) != 0) ? 255 : (uint8_t)rnd(256);
         memset(&c, 0, sizeof c);
         c.tss[0][1] = 1 + rnd(4);
@@ -238,7 +326,7 @@ int main(int argc, char **argv)
             memcpy(e1, e0, sizeof e0);
             n1 = n0;
         }
-        for (i = 0; i < (unsigned)n0; i++) {
+        for (px = i = 0; i < (unsigned)n0; i++) {
             EV *x = &e0[i], *y = &e1[i];
             int free_ = x->nv && x->amin == 255 && !x->tex && x->blend && x->src == 5 && x->dst == 6 && !x->edge
                 && (x->op == 3 || (x->op >= 18 && x->op <= 23) || x->op == 26);
@@ -251,8 +339,11 @@ int main(int argc, char **argv)
                 if (isoff && (!free_ || y->dither)) DIE("mieszanie wyłączone źle przy %u (op %u)", i, x->op);
                 if (!isoff && (x->blend != y->blend || x->dither != y->dither)) DIE("stan gry zmieniony przy %u", i);
             }
+            if (isoff && x->nv) px += x->px;
             draws++; off += isoff && x->nv; could += free_ && r >= 0;
         }
+        if (r == DP2_CHANGED && out.px != px) DIE("pole %u zamiast %llu", out.px, px);
+        pixels += px;
         /* Uszkodzony strumień: obcięty albo z losowym bajtem; ma tylko nie czytać poza końcem. */
         if (len) {
             uint32_t cut = rnd(len + 1);
@@ -269,6 +360,7 @@ int main(int argc, char **argv)
     }
     printf("%u strumieni, zmienionych %llu, bez miejsca %llu, uszkodzonych odrzuconych %llu\n", rounds, changed, full, broken);
     printf("%llu poleceń ze stanem, mieszanie wyłączone w %llu z %llu możliwych\n", draws, off, could);
+    printf("średnie pole w zmienionym strumieniu %llu pikseli\n", changed ? pixels / changed : 0);
     if (off * 100 < could * 95 || !off) DIE("za mało wyłączonych");
     puts("OK");
     return 0;

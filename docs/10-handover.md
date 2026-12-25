@@ -87,9 +87,9 @@ Descriptions in `docs/09`, failed-attempt code in `git stash`:
 
 ## Open topics
 
-**Direct3D (25 Dec 2026):** the HAL options `z16`, `maxq` and `opaque` are done, off by default, enabled on the Tecra: Need for Speed III at 1024×768×16
+**Direct3D (25 Dec 2026):** the HAL options `maxq=2` and `opaque=1` (it sleeps when it does not pay off) are on by default, `z16` is off by default; all are enabled on the Tecra, with `maxq=1`: Need for Speed III at 1024×768×16
 36.3 → 27.9 ms per frame, frames waiting in the queue 3 → 0. Next: opaque textures (step 3b, [44](44-nfs3-d3d-plan.md) section 4b: counted, gain 1.7–2.1 ms per frame). One-command
-measurement: `tools/tecra/nfs3/nfsrun.py`; 3DMark: `mark2000.py` in the same directory. Copies of the previous HALs: `work/tecra/TRID9910-przed-z16.DLL`, `TRID9910-przed-opaque.DLL`, `TRID9910-przed-guard.DLL`, `TRID9910-przed-texup.DLL`.
+measurement: `tools/tecra/nfs3/nfsrun.py`; 3DMark: `mark2000.py` in the same directory. Copies of the previous HALs: `work/tecra/TRID9910-przed-z16.DLL`, `TRID9910-przed-opaque.DLL`, `TRID9910-przed-guard.DLL`, `TRID9910-przed-texup.DLL`, `TRID9910-przed-bramka.DLL`.
 
 **GTA III (25 Dec 2026):** the 5-second stalls are gone with the HAL option `guard` (on by default): the chip stalled on triangles leaving its coordinate range
 ([45](45-gta3-stalls.md)). Short hitches during texture streaming are removed by `texup=2` (section 4 there; off by default, enabled on the Tecra). Still to be checked in longer play. Measurement: `tools/tecra/gta3/gtarun.py`.

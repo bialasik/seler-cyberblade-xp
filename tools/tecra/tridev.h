@@ -132,6 +132,11 @@ typedef struct TRIDEV_RING {
                                            d = oddane, bo cel w użyciu | rodzaj tekstury << 8
                                            | za dużo albo paleta << 16 | koniec czasu << 24 */
 
+#define TRIDEV_T_GATE       13u         /* bramka opcji opaque, razem z OPAQUE: a = 1, gdy sprawdzanie śpi,
+                                           b = przerwy od pierwszego kontekstu D3D,
+                                           c = wywołania w tym oknie albo przerwie, d = piksele bez
+                                           mieszania w tym oknie */
+
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total
  *   "TDEV" bootid n lost, potem n rekordów TRIDEV_REC */
