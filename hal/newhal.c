@@ -28,7 +28,7 @@
 #include <stddef.h>
 #include "tridev.h"
 #include "dp2.h"
-#include "texup.h"
+#include "texblt.h"
 #include "kick.h"
 #include "measure.h"
 #include "newhal.h"
@@ -407,11 +407,13 @@ static int q_on(void)
  * .drv wycina z wolnej pamięci karty przy każdym ustawieniu trybu (przesuwa G+0x38 o 256 KB),
  * a gdy miejsca brak, zapala PCICmdListOff; 0x2F04 i 0x2F08 dostają wtedy wartości startowe,
  * więc ustawiamy je sami, jak .drv przy włączaniu. */
+static int pool_taken(void);                /* w obszarze kolejki mieszkają teraz tekstury (texblt) */
+
 static void q_enable(LPDDRAWI_DIRECTDRAW_GBL dd, int win2d)
 {
     DWORD area;
 
-    if (!(g_groups & NEW_QUEUE) || (g_contexts && !win2d) || (g56() & F56_PCI_LIST_OFF) || !dd)
+    if (!(g_groups & NEW_QUEUE) || (g_contexts && !win2d) || (g56() & F56_PCI_LIST_OFF) || !dd || pool_taken())
         return;
     area = *(volatile DWORD *)(g_G - DGROUP_G + DGROUP_QAREA);
     if (!area || (area & 15) || area + Q_SIZE > FB_SIZE
@@ -846,6 +848,9 @@ static DWORD g_tu_cur;                      /* CURBUF przy ostatnim tu_ring */
 static ULONG_PTR g_tu_ctx;                  /* kontekst ostatniego strumienia */
 static DWORD g_tu_wait, g_tu_copy;          /* cykle czekania i kopiowania w tym wywołaniu */
 static int g_tu_ok;                         /* cel kontekstu to nie tekstura */
+static int g_tu_keep;                       /* w tym kontekście był TEXBLT */
+static DWORD g_tb_stamp;                    /* lista przy ostatnim wgraniu przez Blt */
+#define TB_QUIET 512u
 static volatile int g_tu_lost;              /* do list trafiło coś poza texup_before */
 
 static uintptr_t tup_entry(void *u, uint32_t h)
@@ -950,7 +955,15 @@ static void tup_link(void *u, uintptr_t dst, uintptr_t src)
     d[0x40] = ((DWORD *)((DWORD *)src)[17])[0x40];
 }
 
-static const TUOPS k_tup = { tup_entry, tup_bound, tup_describe, tup_idle, tup_wait, tup_copy, tup_link };
+static TEXBLT g_tb;                         /* tekstury z Blt, które mieszkają w puli (niżej) */
+
+static void tup_touch(void *u, uintptr_t dst)
+{
+    (void)u;
+    tb_touch(&g_tb, dst);
+}
+
+static const TUOPS k_tup = { tup_entry, tup_bound, tup_describe, tup_idle, tup_wait, tup_copy, tup_link, tup_touch };
 
 /* Numer listy, do której pisze oryginał, i ostatniej uruchomionej, z jego pierścienia. 0: pierścień inny niż oczekiwany. */
 static DWORD tup_ring(DWORD *running)
@@ -1013,6 +1026,10 @@ static int texup_before(const D3DHAL_DRAWPRIMITIVES2DATA *d, BYTE *cmd, DWORD le
     if (!walk)
         dp2_walk(cmd, len, (DWORD)i, walk = &own);
     n = tu_stream(&g_tu, &k_tup, (void *)c, cmd, len, (DWORD)i, walk);
+    if (n > 0)
+        g_tu_keep = 1;
+    else if (!g_tu_keep && g_tu.list - g_tb_stamp > TB_QUIET)
+        g_tu.active = 0;                    /* gra dawno nic nie wgrała przez Blt: nie śledzić tekstur do następnego razu */
     if (n > 0 && events) {
 #define TUN(k) ((g_tu.n[k] - n0[k]) & 0xFF)
         DWORD us = (DWORD)(g_cyc_ms / 1000), w = g_tu_wait / us, k = g_tu_copy / us;
@@ -1039,6 +1056,8 @@ static void texup_target(const DDRAWI_DDRAWSURFACE_LCL *s)
     g_tu_lost = 1;
 }
 
+static void texblt_params(DWORD texup);
+
 static void texup_params(void)
 {
     DWORD mode = GetPrivateProfileIntA("new", "texup", 2, MODE_FILE);
@@ -1050,6 +1069,144 @@ static void texup_params(void)
     g_tu_cur = 0;
     g_tu_ctx = 0;
     g_tu_lost = 1;
+    g_tu_keep = 0;
+    g_tb_stamp = 0;
+    texblt_params(mode);
+}
+
+/* ---------- texblt: tekstury wgrywane przez Blt bez zatrzymywania układu (texblt.h, docs/46 etap 2) ---------- */
+
+/* Pula to obszar kolejki .drv (256 KB): przy kontekście D3D kolejka jest wyłączona, a DirectDraw o tym obszarze nie wie.
+ * Wyjątkiem jest win2d, które włącza kolejkę przy kontekście w oknie, więc nigdy nie działają naraz (q_enable, tb_area). */
+#define CTX_CHANGED   0x268u                /* != 0: przed następnym prymitywem oryginał wysyła zmieniony stan */
+#define CTX_CHANGED_T 0x44u                 /* co się zmieniło w teksturach: bity 0-2 stopień, 3 zestaw */
+
+static BYTE g_tb_ram[TB_PAGES * TB_PAGE] __attribute__((aligned(16)));
+static DWORD g_tb_area;                     /* początek puli w pamięci karty albo 0 */
+static void *g_tb_last;                     /* powierzchnia ostatnio wgrana procesorem: jej Blt jest skończony */
+
+/* Jedyny kontekst D3D albo 0. */
+static ULONG_PTR tb_ctx(void **lcl)
+{
+    int i;
+
+    for (i = 0; i < NCTX && !g_ctx[i].h; i++)
+        ;
+    if (g_contexts < 1 || i == NCTX)
+        return 0;
+    *lcl = g_ctx[i].lcl;
+    return g_ctx[i].h;
+}
+
+static DWORD tb_area(void)
+{
+    DWORD a = *(volatile DWORD *)(g_G - DGROUP_G + DGROUP_QAREA);
+
+    if (!a || (a & 255) || a + Q_SIZE > FB_SIZE || g_q_d3d || (g56() & F56_PCI_LIST_OFF))
+        return 0;
+    return a;
+}
+
+static int tb_next(void *u)
+{
+    if (!tup_wait(u) || *(volatile DWORD *)(g_orig + RVA_KICKBUF) == *(volatile DWORD *)(g_orig + RVA_CURBUF))
+        return 0;
+    kick_start();
+    return texup_sync();
+}
+
+static int tb_drain(void *u)
+{
+    DWORD n;
+
+    if (*(volatile DWORD *)(g_orig + RVA_LISTS)) {
+        kick_close();
+        for (n = 0; n <= TRIDICD_LISTS && tb_next(u); n++)
+            ;
+    }
+    return texup_sync() && g_tu.running + 1 == g_tu.list && tup_wait(u);
+}
+
+static void tb_move(void *u, uintptr_t e, uint8_t *bits)
+{
+    DWORD *q = (DWORD *)e, *t = (DWORD *)q[17];
+    ULONG_PTR c = (ULONG_PTR)u;
+    DWORD i;
+
+    q[16] = t[0x44] = (DWORD)bits;
+    t[0x0F] = (DWORD)bits - g_fb;
+    for (i = 0; i < 3; i++)
+        if (ctx_dw(c, CTX_TEX0 + i * 4) == e) {     /* ustawiona teraz: tak samo zaznacza to SetTexture oryginału */
+            *(volatile DWORD *)(c + CTX_CHANGED) = 1;
+            *(volatile DWORD *)(c + CTX_CHANGED_T) |= 1u << i | 8u;
+        }
+}
+
+/* key zostaje ważny do DestroySurface, które woła tb_gone. */
+static int tb_alive(void *u, uintptr_t e, void *key, uint8_t *home)
+{
+    const DDRAWI_DDRAWSURFACE_LCL *l = key;
+
+    return l->lpGbl && (BYTE *)l->lpGbl->fpVidMem == home && !(l->dwFlags & DDRAWISURF_INVALID) && l->lpSurfMore
+        && tup_entry(u, l->lpSurfMore->dwSurfaceHandle) == e;
+}
+
+static int pool_taken(void)
+{
+    return g_contexts && g_tb.nres;
+}
+
+static const TBOPS k_tb = { tb_next, tb_drain, tb_move, tb_alive };
+
+static void tb_gone(void *key);
+
+/* Przed wszystkim, co poza układem dotyka pamięci tekstury albo jej wpisu; NULL: wszystkie. */
+static void tb_send_home(void *key)
+{
+    void *lcl;
+    ULONG_PTR c;
+
+    if (key && key == g_tb_last)
+        g_tb_last = NULL;
+    if (!g_tb.nres || (key && !tb_find(&g_tb, key)) || !(c = tb_ctx(&lcl)))
+        return;
+    if (g56() & (F56_BACKGROUND | F56_VGA_DOS | F56_NO_CMDLIST)) {
+        tb_gone(NULL);                      /* na ekranie DOS: układu nie ruszać, a powierzchnie i tak straciły treść */
+        return;
+    }
+    texup_sync();
+    tb_home(&g_tb, &g_tu, &k_tup, &k_tb, (void *)c, key);
+}
+
+/* Powierzchnia znika (NULL: wszystkie straciły pamięć): nic nie kopiować. */
+static void tb_gone(void *key)
+{
+    void *lcl;
+    ULONG_PTR c;
+
+    if (!key || key == g_tb_last)
+        g_tb_last = NULL;
+    if (!g_tb.nres || (key && !tb_find(&g_tb, key)) || !(c = tb_ctx(&lcl)))
+        return;
+    if (texup_sync())
+        tu_settle(&g_tu, &k_tup, (void *)c);
+    tb_forget(&g_tb, &g_tu, &k_tb, (void *)c, key);
+}
+
+static void tb_open(void)
+{
+    g_tb_area = tb_area();
+    tb_reset(&g_tb, g_tb_area ? (BYTE *)(g_fb + g_tb_area) : NULL, g_tb_ram, TB_PAGES, g_tu.list);
+}
+
+static void texblt_params(DWORD texup)
+{
+    int on = texup && g_orig && (g_groups & NEW_LOCK) && (g_groups & NEW_BLT)
+             && GetPrivateProfileIntA("new", "texblt", 1, MODE_FILE);
+
+    g_groups = (g_groups & ~NEW_TEXBLT) | (on ? NEW_TEXBLT : 0);
+    g_tb_last = NULL;
+    tb_open();
 }
 
 /* 1: polecenia i wierzchołki przekształcone (XYZRHW), które wolno czytać. */
@@ -1220,6 +1377,7 @@ static DWORD impl_set_target(void *data, CB1 orig)
     D3DHAL_SETRENDERTARGETDATA *d = data;
 
     new_before_orig();
+    tb_send_home(d->lpDDSLcl);
     texup_target(d->lpDDSLcl);
     return orig(data);
 }
@@ -1240,6 +1398,7 @@ static DWORD impl_create_surface_ex(void *data, CB1 orig)
     int i;
 
     new_before_orig();
+    tb_send_home(d->lpDDSLcl);              /* oryginał zbuduje wpis od nowa z adresu powierzchni */
     if ((g_groups & NEW_TEXUP) && g_tu.active && !g_tu_lost) {
         for (i = 0; i < NCTX && g_ctx[i].h != g_tu_ctx; i++)
             ;
@@ -1259,6 +1418,7 @@ static DWORD impl_context_create(void *data, CB1 orig)
     DWORD r;
 
     orig_handoff();
+    tb_send_home(NULL);                     /* przy dwóch kontekstach texblt nie działa */
     if (!g_contexts) {
         g_win2d = GetPrivateProfileIntA("new", "win2d", 1, MODE_FILE) != 0;
         g_maxq = GetPrivateProfileIntA("new", "maxq", 2, MODE_FILE);
@@ -1309,6 +1469,7 @@ static DWORD impl_context_destroy(void *data, CB1 orig)
     DWORD r;
 
     orig_handoff();                         /* oryginał opróżnia w nim swoje listy */
+    tb_send_home(NULL);
     opaque_event();
     g_window_flag = NULL;
     r = orig(data);
@@ -1350,6 +1511,13 @@ static DWORD impl_destroy_ddlocal(void *data, CB1 orig)
     int i;
 
     orig_handoff();
+    /* Zabity proces: powierzchni może już nie być, a tablicę wpisów zwolni zaraz oryginał. */
+    for (i = 0; i < NCTX; i++)
+        if (g_tb.nres && g_ctx[i].h && g_ctx[i].lcl == d->pDDLcl) {
+            texup_sync();
+            tb_open();
+            g_tb_last = NULL;
+        }
     r = orig(data);
     for (i = 0; i < NCTX; i++)
         if (g_ctx[i].h && g_ctx[i].lcl == d->pDDLcl) {
@@ -1666,7 +1834,17 @@ static DWORD impl_set_key(void *data, CB1 orig)
     if ((k->flags == DDCKEY_SRCBLT || k->flags == DDCKEY_DESTBLT)
         && surf_reg(k->dd, k->surf, &reg))
         return orig(data);
+    tb_send_home(k->surf);                  /* wpis tekstury powstanie od nowa z adresu powierzchni */
     return call_orig(orig, data);
+}
+
+static DWORD impl_destroy_surface(void *data, CB1 orig)
+{
+    DDHAL_DESTROYSURFACEDATA *d = data;
+
+    new_before_orig();
+    tb_gone(d->lpDDSurface);
+    return orig(data);
 }
 
 static DWORD impl_create_surface(void *data, CB1 orig)
@@ -2071,29 +2249,200 @@ static DWORD blt_kick(DDHAL_BLTDATA *b, CB1 orig)
     return r;
 }
 
+/* Format powierzchni albo ekranu, gdy nie ma własnego. */
+static const DDPIXELFORMAT *surf_format(LPDDRAWI_DIRECTDRAW_GBL dd, LPDDRAWI_DDRAWSURFACE_LCL l)
+{
+    return l->dwFlags & DDRAWISURF_HASPIXELFORMAT ? &l->lpGbl->ddpfSurface : &dd->vmiData.ddpfDisplay;
+}
+
+/* Lista przycinania, która nic nie obcina. DirectDraw daje taką starszym grom do każdego Blt (Half-Life: jeden prostokąt,
+ * ten sam co rDest). */
+static int clip_whole(const DDHAL_BLTDATA *b)
+{
+    const RECT *c = b->prDestRects;
+
+    return !b->IsClipped || !b->dwRectCnt
+        || (b->dwRectCnt == 1 && c && c->left <= b->rDest.left && c->top <= b->rDest.top
+            && c->right >= b->rDest.right && c->bottom >= b->rDest.bottom);
+}
+
+/* Dlaczego tb_blt oddało wgranie tekstury oryginałowi, do zdarzenia TEXBLT; 0: Blt, który nie jest wgraniem tekstury. */
+enum { TBW_NONE, TBW_BLT, TBW_FORMAT, TBW_STATE, TBW_LISTS, TBW_ENTRY, TBW_UPLOAD };
+static DWORD g_tb_why;
+
+/* Zwykłe wgranie tekstury z pamięci systemowej: ten sam format i rozmiar, bez klucza koloru. 1: zrobione tutaj; wszystko
+ * inne, także rzadkie przypadki, zostaje oryginałowi. */
+static int tb_blt(DDHAL_BLTDATA *b)
+{
+    LPDDRAWI_DDRAWSURFACE_LCL d = b->lpDDDestSurface, s = b->lpDDSrcSurface;
+    const DWORD card = DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM | DDSCAPS_NONLOCALVIDMEM;
+    const DWORD bad = DDSCAPS_SYSTEMMEMORY | DDSCAPS_3DDEVICE | DDSCAPS_ZBUFFER | DDSCAPS_OVERLAY | DDSCAPS_EXECUTEBUFFER
+                      | DDSCAPS_FLIP | DDSCAPS_PRIMARYSURFACE | DDSCAPS_FRONTBUFFER | DDSCAPS_BACKBUFFER;
+    const DDPIXELFORMAT *df, *sf;
+    DWORD w, h, sw, sh, cpp, area, n0[TB_NCOUNT], i;
+    DDRAWI_DDRAWSURFACE_GBL *dg, *sg;
+    TRIDEV_RING *ring;
+    ULONG_PTR c;
+    TBRES *home;
+    void *lcl;
+    TBUP q;
+    int r;
+
+    g_tb_why = TBW_NONE;
+    if (!d || !s || !(d->ddsCaps.dwCaps & DDSCAPS_TEXTURE) || !(d->ddsCaps.dwCaps & card) || (d->ddsCaps.dwCaps & bad)
+        || !(s->ddsCaps.dwCaps & DDSCAPS_SYSTEMMEMORY) || !(dg = d->lpGbl) || !(sg = s->lpGbl))
+        return 0;
+    g_tb_why = TBW_BLT;
+    if (!(b->dwFlags & DDBLT_ROP) || (b->dwFlags & ~(DDBLT_ROP | DDBLT_WAIT | DDBLT_ASYNC | DDBLT_DONOTWAIT))
+        || b->bltFX.dwROP != SRCCOPY_ROP || !clip_whole(b)
+        || !rect_ok(&b->rDest, &w, &h) || !rect_ok(&b->rSrc, &sw, &sh) || w != sw || h != sh
+        || (DWORD)b->rDest.right > dg->wWidth || (DWORD)b->rDest.bottom > dg->wHeight
+        || (DWORD)b->rSrc.right > sg->wWidth || (DWORD)b->rSrc.bottom > sg->wHeight
+        || !dg->fpVidMem || !sg->fpVidMem || dg->lPitch <= 0 || sg->lPitch <= 0 || dg->lPitch > 0x4000)
+        return 0;
+    g_tb_why = TBW_FORMAT;
+    df = surf_format(b->lpDD, d);
+    sf = surf_format(b->lpDD, s);
+    cpp = df->dwRGBBitCount / 8;
+    if ((df->dwFlags & (DDPF_FOURCC | DDPF_ZBUFFER)) || df->dwFlags != sf->dwFlags || df->dwRGBBitCount != sf->dwRGBBitCount
+        || (cpp != 1 && cpp != 2 && cpp != 4) || df->dwRBitMask != sf->dwRBitMask || df->dwGBitMask != sf->dwGBitMask
+        || df->dwBBitMask != sf->dwBBitMask || df->dwRGBAlphaBitMask != sf->dwRGBAlphaBitMask
+        || (DWORD)dg->lPitch < dg->wWidth * cpp || (DWORD)sg->lPitch < sg->wWidth * cpp)
+        return 0;
+    g_tb_why = TBW_STATE;
+    c = tb_ctx(&lcl);
+    if (!c || !d->lpSurfMore || d->lpSurfMore->lpDD_lcl != lcl || g_contexts != 1 || !g_tu_ok || g_pending || g_q_d3d
+        || !*(volatile DWORD *)(g_orig + RVA_LISTS)
+        || ctx_dw(c, CTX_FSAA) || (*(volatile DWORD *)(g_G + G_FLAGS5E) & F5E_NOSTART)
+        || (g56() & (F56_BACKGROUND | F56_VGA_DOS | F56_NO_CMDLIST)))
+        return 0;
+    if (InterlockedExchange((LONG *)&g_dp2_lock, 1))
+        return 0;
+    area = tb_area();
+    if (area != g_tb_area) {                /* inny tryb ekranu: pula przeniosła się, a powierzchnie i tak straciły treść */
+        tb_gone(NULL);
+        tb_open();
+    }
+    g_tb_why = TBW_LISTS;
+    r = texup_sync();
+    if (!r)
+        goto out;
+    tu_start(&g_tu);
+    q.entry = 0;
+    q.key = d;
+    q.bits = (BYTE *)dg->fpVidMem;
+    q.pitch = (DWORD)dg->lPitch;
+    q.width = dg->wWidth * cpp;
+    q.height = dg->wHeight;
+    q.at = (DWORD)b->rDest.top * q.pitch + (DWORD)b->rDest.left * cpp;
+    q.bytes = w * cpp;
+    q.rows = h;
+    q.src = (const BYTE *)sg->fpVidMem + b->rSrc.top * sg->lPitch + b->rSrc.left * (LONG)cpp;
+    q.sp = (DWORD)sg->lPitch;
+    home = tb_find(&g_tb, d);
+    /* Przenosić wolno tylko teksturę z jednym poziomem w pamięci karty, której wpis zgadza się z powierzchnią. */
+    if (!(d->ddsCaps.dwCaps & (DDSCAPS_NONLOCALVIDMEM | DDSCAPS_MIPMAP | DDSCAPS_COMPLEX))) {
+        uintptr_t e = tup_entry((void *)c, d->lpSurfMore->dwSurfaceHandle);
+        const DWORD *t = e ? (const DWORD *)((const DWORD *)e)[17] : NULL;
+        TUSURF ts;
+        if (t && !(t[0x0E] & 3) && tup_describe((void *)c, e, &ts) && ts.plain && ts.video && ts.levels == 1
+            && ts.bits[0] == (home ? g_tb.pool + home->page * TB_PAGE : q.bits) && ts.pitch[0] == q.pitch
+            && ts.w[0] == dg->wWidth && ts.h[0] == dg->wHeight)
+            q.entry = e;
+    }
+    if (home && home->entry != q.entry) {   /* wpis zmienił się bez naszej wiedzy: nic nie zakładać */
+        g_tb_why = TBW_ENTRY;
+        r = 0;
+        goto out;
+    }
+    ring = measure_ring();
+    if (!ring || !ring->events)
+        ring = NULL;
+    for (i = 0; ring && i < TB_NCOUNT; i++)
+        n0[i] = g_tb.n[i];
+    area = g_tu.list - g_tu.running;
+    g_tu_wait = g_tu_copy = 0;
+    r = tb_upload(&g_tb, &g_tu, &k_tup, &k_tb, (void *)c, &q);
+    g_tb_why = r ? TBW_NONE : TBW_UPLOAD;
+    g_tb_stamp = g_tu.list;
+    if (r) {
+        g_tb_last = d;
+        b->ddRVal = DD_OK;
+    }
+    if (ring) {
+        DWORD us = (DWORD)(g_cyc_ms / 1000), wait = g_tu_wait / us, copy = g_tu_copy / us;
+#define TBN(k, s) ((g_tb.n[k] - n0[k] ? 1u : 0u) << (s))
+        measure_event(TRIDEV_T_TEXBLT, (r ? 1u : 0u) | TBN(TB_MOVED, 1) | TBN(TB_WAITED, 2) | TBN(TB_EVICTED, 3)
+                      | (q.entry ? 16u : 0u) | g_tb_why << 5 | (area & 0xFFu) << 8 | g_tb.nres << 16,
+                      q.bytes * q.rows, (wait > 0xFFFF ? 0xFFFF : wait) << 16 | (copy > 0xFFFF ? 0xFFFF : copy),
+                      q.bytes / cpp << 16 | q.rows);
+    }
+out:
+    InterlockedExchange((LONG *)&g_dp2_lock, 0);
+    return r;
+}
+
+/* Po Blt oryginału w liście D3D: jego powierzchni używa bieżąca lista. */
+static void tb_note(LPDDRAWI_DDRAWSURFACE_LCL l)
+{
+    if (l && l->lpGbl && !(l->ddsCaps.dwCaps & DDSCAPS_SYSTEMMEMORY) && l->lpGbl->lPitch > 0
+        && (DWORD)l->lpGbl->lPitch * l->lpGbl->wHeight <= FB_SIZE)
+        tu_range(&g_tu, (const BYTE *)l->lpGbl->fpVidMem, (DWORD)l->lpGbl->lPitch * l->lpGbl->wHeight, g_tu.list);
+}
+
 static DWORD impl_blt(void *data, CB1 orig)
 {
     DDHAL_BLTDATA *b = data;
     TRIDEV_RING *ring = measure_ring();
+    DWORD n0, list = 0, r;
+    int track = 0;
 
-    if (g_contexts)
-        g_tu_lost = 1;                      /* kopia w liście D3D: nie wiadomo, na czym i z czego */
-    if (!ring || !ring->events)
-        return blt_kick(b, orig);
-    DWORD w = (DWORD)(b->rDest.right - b->rDest.left), h = (DWORD)(b->rDest.bottom - b->rDest.top);
-    DWORD sw = (DWORD)(b->rSrc.right - b->rSrc.left), sh = (DWORD)(b->rSrc.bottom - b->rSrc.top);
-    DWORD a = (b->IsClipped ? 1u : 0u) | (can_scale(b) ? 2u : 0u) | (g_contexts ? 4u : 0u)
-              | (g_pending ? 8u : 0u) | (b->dwRectCnt & 0xffffu) << 16;
-    DWORD n0 = g_orig_calls;
-    if (b->IsClipped)
-        qstat_event(1);
-    DWORD r = blt_kick(b, orig);
-    if (a & 2u)
-        qstat_event(2);
-    if (w * h >= 4096 || b->IsClipped)
-        measure_event(TRIDEV_T_BLT, a | ((g_orig_calls - n0) & 0xffu) << 8,
-                      w << 16 | (h & 0xffffu), sw << 16 | (sh & 0xffffu),
-                      b->lpDDDestSurface ? b->lpDDDestSurface->ddsCaps.dwCaps : 0);
+    if (g_contexts) {
+        if (g_groups & NEW_TEXBLT) {
+            if (tb_blt(b))
+                return DDHAL_DRIVER_HANDLED;
+            if (g_tb_why && g_tb_why != TBW_UPLOAD && ring && ring->events)     /* TBW_UPLOAD zapisało już tb_blt */
+                measure_event(TRIDEV_T_TEXBLT, g_tb_why << 5, b->dwFlags, b->dwRectCnt << 16 | (b->IsClipped ? 1u : 0u),
+                              (DWORD)(b->rDest.right - b->rDest.left) << 16
+                              | ((DWORD)(b->rDest.bottom - b->rDest.top) & 0xFFFFu));
+        }
+        tb_send_home(b->lpDDDestSurface);
+        if (b->lpDDSrcSurface)
+            tb_send_home(b->lpDDSrcSurface);
+        /* Oryginał zamyka na wejściu bieżącą listę i zaczyna Blt w następnej. */
+        track = (g_groups & NEW_TEXBLT) && g_tu.active && !g_tu_lost && texup_sync();
+        list = g_tu.list;
+        if (!track)
+            g_tu_lost = 1;                  /* kopia w liście D3D: nie wiadomo, na czym i z czego */
+    }
+    n0 = g_orig_calls;
+    if (!ring || !ring->events) {
+        r = blt_kick(b, orig);
+    } else {
+        DWORD w = (DWORD)(b->rDest.right - b->rDest.left), h = (DWORD)(b->rDest.bottom - b->rDest.top);
+        DWORD sw = (DWORD)(b->rSrc.right - b->rSrc.left), sh = (DWORD)(b->rSrc.bottom - b->rSrc.top);
+        DWORD a = (b->IsClipped ? 1u : 0u) | (can_scale(b) ? 2u : 0u) | (g_contexts ? 4u : 0u)
+                  | (g_pending ? 8u : 0u) | (b->dwRectCnt & 0xffffu) << 16;
+        if (b->IsClipped)
+            qstat_event(1);
+        r = blt_kick(b, orig);
+        if (a & 2u)
+            qstat_event(2);
+        if (w * h >= 4096 || b->IsClipped)
+            measure_event(TRIDEV_T_BLT, a | ((g_orig_calls - n0) & 0xffu) << 8,
+                          w << 16 | (h & 0xffffu), sw << 16 | (sh & 0xffffu),
+                          b->lpDDDestSurface ? b->lpDDDestSurface->ddsCaps.dwCaps : 0);
+    }
+    if (track) {
+        if (g_orig_calls == n0 + 1 && !g_pending && texup_sync()) {
+            if (g_tu.list == list)
+                tu_2d(&g_tu);
+            tb_note(b->lpDDDestSurface);
+            tb_note(b->lpDDSrcSurface);
+        } else {
+            g_tu_lost = 1;
+        }
+    }
     return r;
 }
 
@@ -2288,6 +2637,7 @@ static DWORD impl_lock(void *data, CB1 orig)
     if (g_contexts) {
         DWORD t0 = 0;
         int had = kick_before(&t0);
+        tb_send_home(l->lpDDSurface);
         f = call_orig(orig, data);
         kick_after(KICK_2D, had, t0);
         if (f != DDHAL_DRIVER_HANDLED || l->ddRVal == DD_OK)
@@ -2354,6 +2704,11 @@ static DWORD impl_get_blt_status(void *data, CB1 orig)
 {
     GETBLTSTATUS *s = data;
 
+    /* Wgrana procesorem (tb_blt): skończona, choć układ rysuje dalej. Oryginał kazałby czekać na cały układ. */
+    if (g_contexts && s->lpDDSurface && s->lpDDSurface == g_tb_last) {
+        s->ddRVal = DD_OK;
+        return DDHAL_DRIVER_HANDLED;
+    }
     /* Przy kontekście D3D (win2d) odpowiadamy sami, gdy oryginał nie ma nic w listach; jego
      * GetBltStatus najpierw kończyłby nasze operacje (w Tibii 7.6 0,5 ms na klatkę, docs/11). */
     if (!s->lpDDSurface
@@ -2665,6 +3020,7 @@ static const struct {
       impl_create_surface_ex },
     { TRIDEV_ID(TRIDEV_TAB_MISC2, FIELD(DDHAL_DDMISCELLANEOUS2CALLBACKS, DestroyDDLocal)), 0,
       impl_destroy_ddlocal },
+    { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, DestroySurface)), NEW_BLT, impl_destroy_surface },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Blt)), NEW_BLT, impl_blt },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, SetColorKey)), NEW_BLT, impl_set_key },
     { TRIDEV_ID(TRIDEV_TAB_SURF, FIELD(DDHAL_DDSURFACECALLBACKS, Lock)), NEW_LOCK, impl_lock },

@@ -100,11 +100,39 @@ static inline void use(TEXUP *t, uint32_t handle)
     t->log[t->head++ & (TU_LOG - 1)] = handle;
 }
 
+void tu_range(TEXUP *t, const uint8_t *a, uint32_t size, uint32_t list)
+{
+    uint32_t p, n;
+
+    if (!size)
+        return;
+    p = (uint32_t)((uintptr_t)a >> 10);
+    n = (uint32_t)(((uintptr_t)a + size - 1) >> 10) - p + 1;
+    for (n = n < TU_PAGES ? n : TU_PAGES; n; n--, p++)
+        if (t->page[p % TU_PAGES] < list)
+            t->page[p % TU_PAGES] = list;
+}
+
+static inline TUREC *slot(TEXUP *t, uintptr_t e)
+{
+    return &t->seen[((uint32_t)(e >> 3) * 2654435761u) >> 16 & (TU_SEEN - 1)];
+}
+
+/* Wpis ustępuje miejsca: jego pamięć zostaje oznaczona na stronach. Starsze listy są skończone. */
+static void push(TEXUP *t, const TUREC *q)
+{
+    uint32_t i;
+
+    if (q->id && q->list >= t->running)
+        for (i = 0; i < q->nr; i++)
+            tu_range(t, (const uint8_t *)q->lo[i], (uint32_t)(q->hi[i] - q->lo[i]), q->list);
+}
+
 /* Lista list używa tekstury z wpisu e. */
 static void mark(TEXUP *t, const TUOPS *ops, void *u, uintptr_t e, uint32_t list)
 {
-    TUREC *q = &t->seen[((uint32_t)(e >> 3) * 2654435761u) >> 16 & (TU_SEEN - 1)], c;
-    uint32_t i, p, n;
+    TUREC *q = slot(t, e), c;
+    uint32_t i, n;
     TUSURF s;
 
     if (!e)
@@ -121,14 +149,8 @@ static void mark(TEXUP *t, const TUOPS *ops, void *u, uintptr_t e, uint32_t list
     n = q->id == e && q->nr == c.nr;
     for (i = 0; n && i < c.nr; i++)
         n = q->lo[i] == c.lo[i] && q->hi[i] == c.hi[i];
-    if (!n && q->id && q->list >= t->running)       /* starsze listy są skończone */
-        for (i = 0; i < q->nr; i++) {
-            p = (uint32_t)(q->lo[i] >> 10);
-            n = (uint32_t)((q->hi[i] - 1) >> 10) - p + 1;
-            for (n = n < TU_PAGES ? n : TU_PAGES; n; n--, p++)
-                if (t->page[p % TU_PAGES] < q->list)
-                    t->page[p % TU_PAGES] = q->list;
-        }
+    if (!n)
+        push(t, q);
     q->id = e;
     q->gen = t->gen;
     q->list = list;
@@ -182,6 +204,43 @@ static uint32_t last_use(const TEXUP *t, const TUSURF *d, uint32_t n)
     return used;
 }
 
+void tu_start(TEXUP *t)
+{
+    if (t->active)
+        return;
+    t->active = 1;
+    t->bound = t->list;
+    tu_any(t);
+}
+
+uint32_t tu_last(const TEXUP *t, const uint8_t *p, uint32_t size)
+{
+    TUSURF s;
+
+    s.bits[0] = (uint8_t *)p;
+    s.pitch[0] = size;
+    s.h[0] = 1;
+    return last_use(t, &s, 1);
+}
+
+/* Na liście z operacją 2D za trójkątem układ potrafi stanąć, gdy procesor pisze do pamięci karty (docs/07, przyczyna B).
+ * Do floor włącznie nie wiadomo, co jest w listach, a used nie musi pochodzić z tu_last (texblt.c). */
+int tu_ready(const TEXUP *t, uint32_t used)
+{
+    return t->mode >= 2 && used < t->running && t->floor < t->running && t->mixed[t->running & 15] != t->running;
+}
+
+void tu_moved(TEXUP *t, uintptr_t e)
+{
+    TUREC *q = slot(t, e);
+
+    if (q->id == e) {
+        push(t, q);
+        q->id = 0;
+    }
+    t->bound = 0;                   /* ustawiona tekstura: bieżąca lista użyje jej pod nowym adresem */
+}
+
 typedef struct RECT4 { int32_t l, t, r, b; } RECT4;
 
 /* Jedna kopia. Zwraca TU_COPIED albo powód, dla którego zostaje oryginałowi. */
@@ -226,9 +285,7 @@ static int upload(TEXUP *t, const TUOPS *ops, void *u, uintptr_t de, uintptr_t s
     if (used > t->running)          /* bieżąca albo czekająca lista */
         return TU_BUSY;
     if (!ops->idle(u)) {
-        /* Zapis procesora do pamięci karty w trakcie rysowania: tylko gdy uruchomiona lista celu nie używa i nie ma w niej
-         * operacji 2D za trójkątem, bo na takiej układ potrafi stanąć (docs/07, przyczyna B). */
-        if (t->mode >= 2 && used < t->running && t->mixed[t->running & 15] != t->running) {
+        if (tu_ready(t, used)) {    /* zapis w trakcie rysowania */
             t->n[TU_DIRECT]++;
         } else {
             if (!ops->wait(u))
@@ -302,11 +359,8 @@ int tu_stream(TEXUP *t, const TUOPS *ops, void *u, uint8_t *cmd, uint32_t len, u
         }
         if (w->state[j] & DP2_DREW)
             t->drawn = t->list;
-        if (p[0] == OP_TEXBLT && !t->active) {
-            t->active = 1;
-            t->bound = t->list;
-            tu_any(t);              /* kopie z tego strumienia zostają oryginałowi */
-        }
+        if (p[0] == OP_TEXBLT)
+            tu_start(t);            /* gdy to pierwszy raz, kopie z tego strumienia zostają oryginałowi */
         switch (p[0]) {
         case OP_SETRENDERTARGET:
             for (i = 0; i < n * 2; i++) {
@@ -329,6 +383,8 @@ int tu_stream(TEXUP *t, const TUOPS *ops, void *u, uint8_t *cmd, uint32_t len, u
                 texblt++;
                 if (!de || !se)
                     continue;       /* oryginał też nic z tym nie robi */
+                if (ops->touch)
+                    ops->touch(u, de);
                 if (t->npatch == TU_PATCH)
                     r = TU_MANY;
                 else if (palette_set(pal, npal, D(c, 0)) || palette_set(pal, npal, D(c, 1)))

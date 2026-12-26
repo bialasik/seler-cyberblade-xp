@@ -75,6 +75,8 @@ DWORD new_groups(void);
 #define NEW_KICK   0x4000u      /* kick= układ rusza w trakcie klatki, gdy jest wolny (kick.h, docs/46 etap 1); wymaga lock=1,
                                    domyślnie włączone, a w grze, która nie czeka na układ, śpi; czytane jak opaque. Do pomiarów: kickus= µs między startami (500),
                                    kickb= najmniejsza lista w bajtach (256) */
+#define NEW_TEXBLT 0x8000u      /* texblt= tekstury wgrywane przez Blt z pamięci systemowej bez zatrzymywania układu (texblt.h,
+                                   docs/46 etap 2); wymaga texup, blt=1 i lock=1; czytane jak opaque */
 /* [new] maxq=N: ile list naraz może mieć układ po Flipie przy D3D, razem z tą, którą rysuje
  * (docs/44, krok 2); domyślnie 2, 0: jak oryginał. Czytane przy pierwszym kontekście D3D. */
 

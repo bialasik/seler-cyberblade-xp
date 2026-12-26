@@ -22,7 +22,7 @@ import tecractl as T
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 OUT = os.path.join(ROOT, "work", "results", "nfs3")
 MHZ = 847
-FLIP, DP2 = 2 << 8 | 3, 7 << 8 | 5
+FLIP, BLT, DP2 = 2 << 8 | 3, 2 << 8 | 7, 7 << 8 | 5
 
 
 class Listen(threading.Thread):
@@ -79,17 +79,25 @@ def analyse(path):
     print("zdarzeń %d, zgubione %d" % (len(ev), lost))
     frames, cur, t0, last = [], {}, None, None
     calls, first = [], None                     # wywołania bieżącej klatki: (początek, koniec, id)
-    detail, opaque, texup, gate, kick = [], [], [], [], []
+    detail, opaque, texup, gate, kick, texblt, why = [], [], [], [], [], [], []
+    flips = any(e[1] == 6 and e[3] & 0xFFFF == FLIP and e[6] == 0 for e in ev)
+    shown = False                               # gra bez Flipa (Half-Life): klatkę kończy Blt na ekran
     for seq, typ, tsc, a, b, c, d in ev:
         if last is not None and seq != last + 1:
             t0, cur = None, {}                  # dziura w zapisie: ta klatka się nie liczy
         last = seq
+        if typ == 8:
+            shown = bool(d & 0x200)             # DDSCAPS_PRIMARYSURFACE
         if typ == 10:
             opaque.append((a, b, c >> 16, c & 0xFFFF, d))
         if typ == 13:
             gate.append((a, b))
         if typ == 14:
             kick.append((a, b / MHZ))
+        if typ == 15:                           # opcja texblt: zdarzenie po każdym wgraniu przez Blt
+            why.append(a >> 5 & 7)
+            if why[-1] in (0, 6):               # wcześniej oddane nie mają czasów
+                texblt.append((a, b, c >> 16, c & 0xFFFF))
         if typ == 12:                           # opcja texup: zdarzenie po każdym wywołaniu z TEXBLT
             texup.append([a >> s & 0xFF for s in (0, 8, 16, 24)] + [b, c >> 16, c & 0xFFFF]
                          + [d >> s & 0xFF for s in (0, 8, 16, 24)])
@@ -104,7 +112,8 @@ def analyse(path):
         if cid == DP2:
             n[2] += c & 0x7FFFFF
             n[3] += d
-        if cid == FLIP and d == 0:
+        if cid == FLIP and d == 0 or not flips and cid == BLT and shown:
+            shown = False
             end = tsc + b
             if t0 is not None:
                 frames.append((end - t0, cur))
@@ -142,6 +151,15 @@ def analyse(path):
         us = sorted(x[1] for x in kick)
         print("  kick na klatkę: starty %.1f (w tym list zamkniętych wcześniej %.1f), mediana %d B, start %.1f µs (95%% %.1f)" % (
             len(kick) / len(ms), sum(x[0] == 1 for x in kick) / len(ms), pct(sorted(x[0] for x in kick), .5), pct(us, .5), pct(us, .95)))
+    if any(why):
+        print("  texblt: oddane oryginałowi: " + ", ".join("%s %d" % (n, why.count(k)) for k, n in enumerate(
+              ("", "rodzaj Blt", "format", "stan", "listy", "wpis tekstury", "pamięć w użyciu")) if k and why.count(k)))
+    if texblt:
+        print("  texblt: wgrań przez Blt %d, nasze %d (przeniesione %d, po czekaniu %d, inna odesłana %d), %.0f KB, w puli do %d tekstur, "
+              "czekanie %.1f ms (najdłużej %.1f), kopiowanie %.1f ms (najdłużej %.1f)" % (
+                  (len(texblt),) + tuple(sum(x[0] >> s & 1 for x in texblt) for s in range(4))
+                  + (sum(x[1] for x in texblt) / 1024, max(x[0] >> 16 for x in texblt), sum(x[2] for x in texblt) / 1000,
+                     max(x[2] for x in texblt) / 1000, sum(x[3] for x in texblt) / 1000, max(x[3] for x in texblt) / 1000)))
     if texup:
         n = [sum(x) for x in zip(*texup)]
         print("  texup: %d wywołań z TEXBLT, kopii %d, nasze %d (po czekaniu %d, w trakcie rysowania %d), %.0f KB, "

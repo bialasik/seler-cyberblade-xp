@@ -2,7 +2,7 @@
 
 26.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/46-direct3d-plan.md)
 
-**Stan:** etap 1 (`kick`) zrobiony, sprawdzony na Tecrze i domyślnie włączony (p. 3a). Etapy 2–6 czekają.
+**Stan:** etapy 1 (`kick`, p. 3a) i 2 (`texblt`, p. 3b) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etapy 3–6 czekają.
 
 **Wniosek.** Gry dzielą się na trzy grupy i każdą hamuje co innego. Najwięcej jest do odzyskania tam, gdzie procesor i układ czekają na siebie nawzajem: oryginał
 uruchamia układ dopiero po zbudowaniu całej klatki. W Carmageddonie 2 kosztuje to ok. 9 z 32 ms. W grach ograniczanych przez wypełnianie (Need for Speed III,
@@ -39,7 +39,7 @@ NFS3 z ustawieniami domyślnymi, pozostałe z `z16=1` i `maxq=1`. 3DMark mierzon
 | Etap | Zmiana | Komu pomaga | Spodziewany zysk | Obraz |
 | --- | --- | --- | --- | --- |
 | 1 | Układ rusza w trakcie klatki (`kick`) | gry z `Lock` albo `Blt` co klatkę, gry ograniczane przez procesor | zmierzone: Carmageddon 2 35,0 → 25,7 ms (p. 3a) | bez zmian |
-| 2 | `texup` także dla `Blt` | gry DirectX 5–7 dogrywające tekstury | szarpnięcia 2–38 ms znikają; średni fps prawie bez zmian | bez zmian |
+| 2 | `texup` także dla `Blt` | gry DirectX 5–7 dogrywające tekstury | zmierzone: Half-Life 17,6 → 15,1 ms, z latarką 22,6 → 17,0 ms (p. 3b) | bez zmian |
 | 3 | Test alfa > 0 przy mieszaniu | gry z dymem, drzewami, cząstkami | Helicopter −0,9 / −2,0 / −5,4 ms (3–4%) | bez zmian ponad szum układu |
 | 4 | Bez mieszania dla nieprzezroczystych tekstur (krok 3b z [44](44-plan-nfs3-d3d.md)) | NFS3 i podobne | NFS3 −1,7 do −2,1 ms (5–9%) | praktycznie bez zmian |
 | 5 | `maxq` także przy wyświetlaniu przez `Blt` | Half-Life i podobne | mniejsze opóźnienie, fps bez zmian | bez zmian |
@@ -118,7 +118,37 @@ Przeciwnicy w Carmageddonie 2 są losowi, więc sceny się różnią i porównyw
 - **Stabilność:** 60 s intra GTA III pod `D3DHANG.EXE` 0 postojów (jeszcze bez bramki, czyli ze startami w każdej klatce); `GDISTRES` z `D3DBENCH` w oknie przez 89 s,
   0 złych pikseli; w Carmageddonie 2 jazda, przejście na pulpit i powrót.
 - **Niesprawdzone:** przełączenie na DOS w pełnym ekranie przy grze w oknie.
-- **Half-Life** ma małe `Blt` tylko w ok. 40% klatek, więc bramka śpi. Te czekania (średnio 2,9 ms na klatkę) ma usunąć etap 2.
+- **Half-Life** ma małe `Blt` tylko w ok. 40% klatek, więc bramka śpi. Te czekania (średnio 2,9 ms na klatkę) usunął etap 2 (p. 3b).
+
+## 3b. Wyniki etapu 2 (26.12.2026)
+
+Opcja `texblt` w sekcji `[new]` pliku `HAL.INI`, domyślnie włączona; `texblt=0` przywraca zachowanie oryginału. Działa tylko razem z `texup`. Kod: `hal/texblt.c`,
+test na Macu: `hal/tests/texuptest.c`.
+
+| Program | Bez opcji | Z opcją |
+| --- | --- | --- |
+| Half-Life: Uplink, początek gry | 17,6 ms (56,7 fps) | **15,1 ms (66,3 fps)** |
+| w tym klatki z wgrywaniem tekstur, średnio | 42,6 ms | **24,3 ms** |
+| Half-Life z latarką (wgrywanie prawie co klatkę) | 22,6 ms (44,2 fps) | **17,0 ms (58,7 fps)** |
+| `BLTTEX t`, trzy tekstury 128×128 w środku klatki (bez wgrywania: 38,77 ms) | 43,56 ms | 39,55 ms |
+| Carmageddon 2, `Blt` na klatkę | 0,31 ms | 0,32 ms |
+| GTA III, Need for Speed III | 34,8 / 27,6 ms | bez zmian |
+| 3DMark 2000, sześć testów gier | | różnice do 0,3% |
+
+- **Samo „nie czekaj na wolną teksturę” nie wystarczało:** w Half-Life poprzednia klatka zawsze jeszcze używa tekstury światła. Gdy tekstura jest wolna, kopiujemy ją na miejsce.
+  Gdy jest w użyciu, a gra wgrywa ją całą, nowa treść trafia gdzie indziej: do 256 KB pamięci karty, której przy Direct3D nikt nie używa (kolejka `.drv`), albo z powrotem do
+  jej własnej pamięci. Sterownik przestawia adres w opisie tekstury. Listy już zapisane czytają starą treść, następne nową.
+- **Powrót na miejsce:** przed `Lock`, zwykłym `Blt`, kluczem koloru i zniszczeniem powierzchni tekstura wraca do swojej pamięci z kopii w RAM-ie.
+- **Lista przycinania:** Half-Life daje do każdego `Blt` listę z jednym prostokątem równym celowi (`IsClipped=1`, `dwRectCnt=1`). Pierwsza wersja odrzucała każde takie `Blt` i w tej grze nic nie dawała.
+- **Kopiowanie do karty zwalnia, gdy układ rysuje:** 32 KB trwa w Half-Life 0,24–3,3 ms. To jest reszta kosztu, 0,4 ms na klatkę bez latarki.
+- **Obraz:** 20 testów `D3DBENCH` na pełnym ekranie i w oknie identyczne co do bajtu, `W2DTEST` 0 złych pikseli. `BLTTEX` (losowa gra ze sprawdzaniem kolorów): 6 przebiegów, ok. 100 tys. wgrań,
+  477 sprawdzonych klatek, 0 błędów.
+- **Stabilność:** pod `D3DHANG.EXE` 50 s chodzenia z latarką w Half-Life i 55 s intra GTA III, 0 postojów; `BLTTEX` w oknie przy `GDISTRES` przez 65 s, 0 złych pikseli;
+  w Carmageddonie 2 jazda, przejście na pulpit i powrót.
+- **Niesprawdzone:** przełączenie na DOS w pełnym ekranie przy grze w oknie.
+- **Przerywane linie na ścianach Half-Life nie są skutkiem opcji (pewne).** Z bliska widać czasem pionowe, jasne, przerywane linie szerokości jednego piksela, w równych odstępach. Ten sam widok, wczytany
+  z zapisu gry, ma je w tych samych miejscach także przy `kick`, `texblt`, `opaque`, `texup`, `z16`, `guard` i `maxq` równych 0. Prawdopodobna przyczyna: gra rysuje ścianę dwa razy (tekstura, potem światło), a tam,
+  gdzie Z przeskakuje o stopień, drugi przebieg przegrywa test Z.
 
 ## 4. Sprawdzanie
 

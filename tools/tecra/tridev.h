@@ -140,6 +140,14 @@ typedef struct TRIDEV_RING {
                                            (1: zamknięta wcześniej), b = cykle całej operacji,
                                            c = starty, d = pytania przy zajętym układzie */
 
+#define TRIDEV_T_TEXBLT     15u         /* opcja texblt, po wgraniu tekstury przez Blt:
+                                           a = nasze | przeniesiona << 1 | po czekaniu << 2 | inna odesłana do domu << 3
+                                           | wolno ją przenosić << 4 | powód oddania oryginałowi (TBW_*) << 5
+                                           | listy od uruchomionej do bieżącej << 8
+                                           | tekstury w puli << 16,
+                                           b = bajty, c = µs czekania << 16 | µs kopiowania, d = szer. << 16 | wys.;
+                                           powód 1..5: b = flagi Blt, c = prostokąty przycinania << 16 | IsClipped */
+
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total
  *   "TDEV" bootid n lost, potem n rekordów TRIDEV_REC */

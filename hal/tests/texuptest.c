@@ -1,27 +1,32 @@
 /* Test texup.c na Macu (make -C hal test): losowe strumienie z TEXBLT na modelu oryginału i układu. Listy idą do pierścienia
  * czterech buforów, a układ wykonuje je z opóźnieniem, także w trakcie naszych kopii. Każdy trójkąt pamięta, co powinien
  * zobaczyć w teksturach w kolejności gry, i porównuje to z pamięcią karty w chwili rysowania. Pamięć po zniszczonych teksturach
- * wraca od razu do użytku, a wpisy tekstur są używane ponownie, jak w sterowniku. */
+ * wraca od razu do użytku, a wpisy tekstur są używane ponownie, jak w sterowniku.
+ * Między strumieniami gra wgrywa tekstury przez DirectDraw Blt (texblt.c), które potrafią przenieść się do puli: base to adres,
+ * spod którego czyta układ, home właściwa pamięć. Pamięć w kolejności gry (g_sh) zna tylko home. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "dp2.h"
-#include "texup.h"
+#include "texblt.h"
 
 #define DIE(...) do { printf("BŁĄD (ziarno %u): ", g_seed); printf(__VA_ARGS__); puts(""); exit(1); } while (0)
 #define NS   40                     /* uchwyty 1..NS-1 */
 #define VID  (48u << 10)
+#define POOL (TB_PAGES * TB_PAGE)
 #define NB   4
 
 static unsigned g_seed;
 static uint32_t g_rnd;
 static uint32_t rnd(uint32_t n) { g_rnd = g_rnd * 1103515245u + 12345u; return (g_rnd >> 12) % n; }
 
-typedef struct { int used, video, plain; uint32_t bpp, levels, w[12], h[12], pitch[12], off[12], size; uint8_t *base; int pal, spal; } SURF;
+typedef struct { int used, video, plain; uint32_t bpp, levels, w[12], h[12], pitch[12], off[12], size; uint8_t *base, *home; int pal, spal; } SURF;
 static SURF __attribute__((aligned(16))) g_s[NS];
 static uint8_t *g_vid, *g_sh;       /* pamięć karty naprawdę i w kolejności gry */
-static uint8_t g_sys[NS][4096];
+static uint8_t g_sys[NS][4096], g_ram[POOL];
+static TEXUP t;
+static TEXBLT g_b;
 
 /* Operacje w liście: trójkąt z tym, co ma zobaczyć, kopia w karcie, wypełnienie. */
 typedef struct { int kind; uint32_t off, len, to; uint8_t *want; } OP;
@@ -33,7 +38,7 @@ static uint32_t g_no;               /* numer bieżącej listy */
 static int g_mode;
 static unsigned long long g_draws, g_copy, g_direct, g_wait, g_left, g_reason[TU_NCOUNT];
 
-static void put(int kind, uint32_t off, uint32_t len, uint32_t to)
+static void put3(int kind, uint32_t off, uint32_t len, uint32_t to, uint32_t seen)
 {
     LIST *l = &g_l[g_cur];
     OP *o;
@@ -41,8 +46,9 @@ static void put(int kind, uint32_t off, uint32_t len, uint32_t to)
     if (l->n == l->cap) l->op = realloc(l->op, (l->cap = l->cap * 2 + 64) * sizeof *l->op);
     o = &l->op[l->n++];
     o->kind = kind; o->off = off; o->len = len; o->to = to; o->want = NULL;
-    if (kind == DRAW) { o->want = malloc(len); memcpy(o->want, g_sh + off, len); }
+    if (kind == DRAW) { o->want = malloc(len); memcpy(o->want, g_sh + seen, len); }
 }
+static void put(int kind, uint32_t off, uint32_t len, uint32_t to) { put3(kind, off, len, to, off); }
 
 static void gpu(int steps)
 {
@@ -96,7 +102,12 @@ static void t_copy(void *u, uint8_t *d, uint32_t dp, const uint8_t *s, uint32_t 
 {
     int i, after = 0;
     (void)u;
-    if (d < g_vid || d + dp * (rows - 1) + bytes > g_vid + VID) DIE("kopia poza pamięcią");
+    if (d >= g_ram && d < g_ram + POOL) {
+        if (d + dp * (rows - 1) + bytes > g_ram + POOL) DIE("kopia poza kopią puli");
+        while (rows--) { memcpy(d, s, bytes); d += dp; s += sp; }
+        return;
+    }
+    if (d < g_vid || d + dp * (rows - 1) + bytes > g_vid + VID + POOL) DIE("kopia poza pamięcią");
     if (g_run >= 0) {
         if (g_mode == 1) DIE("zapis w trakcie rysowania w trybie 1");
         for (i = 0; i < g_l[g_run].n; i++) {
@@ -109,7 +120,23 @@ static void t_copy(void *u, uint8_t *d, uint32_t dp, const uint8_t *s, uint32_t 
     g_copy++;
 }
 static void t_link(void *u, uintptr_t d, uintptr_t s) { (void)u; ((SURF *)d)->pal = ((SURF *)s)->pal; }
-static const TUOPS k_ops = { t_entry, t_bound, t_describe, t_idle, t_wait, t_copy, t_link };
+static void t_touch(void *u, uintptr_t d) { (void)u; tb_touch(&g_b, d); }
+static const TUOPS k_ops = { t_entry, t_bound, t_describe, t_idle, t_wait, t_copy, t_link, t_touch };
+#define RUNNING (g_no - (uint32_t)((g_cur - g_kick + NB) % NB) - 1)
+static int b_next(void *u) { (void)u; if (!rnd(200)) return 0; drain(); if (g_kick == g_cur) return 0; kick(); t.running = RUNNING; return 1; }
+static int b_drain(void *u) { (void)u; finish(); tu_lists(&t, g_no, 0); t.running = RUNNING; return rnd(50) != 0; }
+static void b_move(void *u, uintptr_t e, uint8_t *bits)
+{
+    SURF *q = (SURF *)e;
+    uint32_t y, w = q->w[0] * q->bpp / 8;
+    (void)u;
+    for (y = 0; y < q->h[0]; y++)   /* resztę wiersza za tekselami model porównuje, a układ jej nie czyta */
+        memcpy(bits + y * q->pitch[0] + w, g_sh + (q->home - g_vid) + y * q->pitch[0] + w, q->pitch[0] - w);
+    q->base = bits;
+}
+static int b_alive(void *u, uintptr_t e, void *key, uint8_t *home) { SURF *q = (SURF *)e; (void)u; return q->used && key == q && q->home == home; }
+static const TBOPS k_bops = { b_next, b_drain, b_move, b_alive };
+static unsigned long long g_up[TB_NCOUNT], g_blts;
 
 /* ---- model oryginału ---- */
 static void draw(void)
@@ -119,11 +146,12 @@ static void draw(void)
         SURF *q = &g_s[g_tex[i]];
         if (!g_tex[i] || !q->used || !q->video) continue;
         if (q->pal != q->spal) DIE("zła paleta");
-        put(DRAW, (uint32_t)(q->base - g_vid), q->size, 0);
+        put3(DRAW, (uint32_t)(q->base - g_vid), q->size, 0, (uint32_t)(q->home - g_vid));
     }
     if (!g_l[g_cur].n || rnd(2)) put(DRAW, 0, 0, 0);
     if (g_rt && g_s[g_rt].used && g_s[g_rt].video) {
         uint32_t c = rnd(256), off = (uint32_t)(g_s[g_rt].base - g_vid);
+        if (g_s[g_rt].base != g_s[g_rt].home) DIE("cel rysowania w puli");
         put(PAINT, off, g_s[g_rt].pitch[0] * g_s[g_rt].h[0], c);
         memset(g_sh + off, (int)c, g_s[g_rt].pitch[0] * g_s[g_rt].h[0]);
     }
@@ -140,9 +168,9 @@ static void texblt(const uint32_t *c, int mem)
     for (l = 0; l < d->levels && l + k < s->levels; l++) {
         uint32_t n = (uint32_t)(r[2] - r[0]) * s->bpp / 8;
         for (y = 0; y < (uint32_t)(r[3] - r[1]); y++) {
-            uint32_t to = (uint32_t)(d->base - g_vid) + d->off[l] + ((uint32_t)yy + y) * d->pitch[l] + (uint32_t)x * d->bpp / 8;
+            uint32_t to = (uint32_t)((mem ? d->base : d->home) - g_vid) + d->off[l] + ((uint32_t)yy + y) * d->pitch[l] + (uint32_t)x * d->bpp / 8;
             uint32_t from = s->off[l + k] + ((uint32_t)r[1] + y) * s->pitch[l + k] + (uint32_t)r[0] * s->bpp / 8;
-            if (s->video) from += (uint32_t)(s->base - g_vid);
+            if (s->video) from += (uint32_t)((mem ? s->base : s->home) - g_vid);
             if (mem == 0) memmove(g_sh + to, s->video ? g_sh + from : s->base + from, n);
             else if (mem == 1) memmove(g_vid + to, s->base + from, n);
             else put(BLIT, from, n, to);
@@ -189,12 +217,12 @@ static int place(uint32_t size)     /* wolne miejsce, najchętniej świeżo zwol
     for (t = 0; t < 30; t++) {
         uint32_t at = rnd((VID - size) / 32) * 32;
         for (i = 1; i < NS; i++)
-            if (g_s[i].used && g_s[i].video && at < g_s[i].base - g_vid + g_s[i].size && g_s[i].base - g_vid < at + size) break;
+            if (g_s[i].used && g_s[i].video && at < g_s[i].home - g_vid + g_s[i].size && g_s[i].home - g_vid < at + size) break;
         if (i == NS) return (int)at;
     }
     return -1;
 }
-static void create(TEXUP *t, uint32_t h)
+static void create(uint32_t h)
 {
     SURF *q = &g_s[h];
     uint32_t w, hh, l, at = 0, i, gap = rnd(3) == 0;
@@ -204,14 +232,66 @@ static void create(TEXUP *t, uint32_t h)
     w = 4u << rnd(3); hh = 4u << rnd(3);
     q->levels = rnd(2) ? 1 : 6;
     for (l = 0; l < q->levels; l++) {
-        q->w[l] = w; q->h[l] = hh; q->pitch[l] = (w * q->bpp / 8 + 7) & ~7u; q->off[l] = at; at += q->pitch[l] * hh; if (gap && !rnd(3)) at += 32u * rnd(12);
+        q->w[l] = w; q->h[l] = hh; q->pitch[l] = (w * q->bpp / 8 + 7) & ~7u; q->off[l] = at; at += q->pitch[l] * hh; if (gap && q->levels > 1 && !rnd(3)) at += 32u * rnd(12);
         if (w == 1 && hh == 1) { q->levels = l + 1; break; }
         w = w > 1 ? w / 2 : 1; hh = hh > 1 ? hh / 2 : 1;
     }
     q->size = at;
     if (q->video) { int p = place(at); if (p < 0) return; q->base = g_vid + p; } else { q->base = g_sys[h]; for (i = 0; i < at; i++) q->base[i] = (uint8_t)rnd(256); }
+    q->home = q->base;
     q->used = 1; q->pal = q->spal = (int)rnd(5);
-    t->gen++;
+    t.gen++;
+}
+static void sync_lists(int *lost) { tu_lists(&t, g_no, *lost); t.running = RUNNING; *lost = 0; }
+
+/* Wgranie przez DirectDraw: cały poziom albo prostokąt, z pamięci programu. */
+static void dd_blt(int *lost)
+{
+    static uint8_t src[4096];
+    uint32_t h = 12 + (rnd(3) ? 4 + rnd(4) : rnd(NS - 12)), l, i, sp, at, bytes, rows, off;
+    SURF *q = &g_s[h];
+    TBUP p;
+    int moves, r;
+
+    if (!q->used || !q->plain) return;
+    l = rnd(q->levels);
+    moves = q->levels == 1 && h >= 16;     /* 12..15 bywają celem rysowania */
+    if (!moves && q->base != q->home) DIE("przeniesiona tekstura, której nie wolno");
+    at = 0; bytes = q->w[l] * q->bpp / 8; rows = q->h[l];
+    p.width = bytes; p.height = rows;
+    if (!rnd(4)) { uint32_t x = rnd(q->w[l]), y = rnd(rows); at = y * q->pitch[l] + x * q->bpp / 8; bytes -= x * q->bpp / 8; rows -= y; if (rnd(2)) rows = 1; }
+    sp = bytes + rnd(3) * 4;
+    for (i = 0; i < sp * rows; i++) src[i] = (uint8_t)rnd(256);
+    p.entry = moves ? (uintptr_t)q : 0; p.key = moves ? (void *)q : (void *)&q->off[l];
+    p.bits = q->home + q->off[l]; p.pitch = q->pitch[l]; p.at = at; p.bytes = bytes; p.rows = rows; p.src = src; p.sp = sp;
+    sync_lists(lost);
+    tu_start(&t);
+    r = tb_upload(&g_b, &t, &k_ops, &k_bops, NULL, &p);
+    off = (uint32_t)(p.bits - g_vid) + at;
+    if (!r) {
+        if (q->base != q->home) DIE("oryginał dostał teksturę z puli");
+        finish();
+    }
+    for (i = 0; i < rows; i++) {
+        memcpy(g_sh + off + i * p.pitch, src + i * sp, bytes);
+        if (!r) memcpy(g_vid + off + i * p.pitch, src + i * sp, bytes);
+    }
+    g_blts++;
+}
+/* Lock: program widzi właściwą treść i może ją zmienić. */
+static void dd_lock(int *lost)
+{
+    SURF *q = &g_s[12 + rnd(NS - 12)];
+    uint32_t off = (uint32_t)(q->home - g_vid), l, y, i;
+
+    if (!q->used) return;
+    if (tb_find(&g_b, q)) { sync_lists(lost); tb_home(&g_b, &t, &k_ops, &k_bops, NULL, q); }
+    finish();
+    if (q->base != q->home) DIE("Lock tekstury z puli");
+    for (l = 0; l < q->levels; l++)
+        for (y = 0; y < q->h[l]; y++)
+            if (memcmp(g_vid + off + q->off[l] + y * q->pitch[l], g_sh + off + q->off[l] + y * q->pitch[l], q->w[l] * q->bpp / 8)) DIE("Lock widzi złą treść");
+    if (rnd(2)) for (y = 0; y < q->h[0]; y++) for (i = 0; i < q->w[0] * q->bpp / 8; i++) g_vid[off + y * q->pitch[0] + i] = g_sh[off + y * q->pitch[0] + i] = (uint8_t)rnd(256);
 }
 
 /* Każdy bajt każdego poziomu leży w którymś zakresie, a gdy starcza zakresów, nie ma w nich nic poza poziomami i przerwami. */
@@ -240,35 +320,41 @@ static void ranges_test(void)
 
 int main(int argc, char **argv)
 {
-    static TEXUP t;
     static DP2WALK walk;
     static uint32_t store[2][2048], buf2;
     unsigned first = argc > 1 ? (unsigned)atoi(argv[1]) : 1, rounds = argc > 2 ? (unsigned)atoi(argv[2]) : 3000, i;
 
     (void)buf2;
     alarm(100);
-    g_vid = malloc(VID); g_sh = malloc(VID);
+    g_vid = malloc(VID + POOL); g_sh = malloc(VID);
     g_rnd = first; ranges_test();
     for (g_seed = first; g_seed < first + rounds; g_seed++) {
-        int calls, seen, mid, lost = 0, quiet, skip, early;
+        int calls, seen, mid, lost = 0, quiet, skip, early, blts, locks;
         g_rnd = g_seed * 2654435761u;
         memset(g_s, 0, sizeof g_s); memset(g_tex, 0, sizeof g_tex); memset(g_blk, 0, sizeof g_blk); g_rt = 0;
         g_cur = g_kick = 0; g_run = -1; g_mode = 1 + (int)rnd(2);
         for (i = 0; i < VID; i++) g_vid[i] = g_sh[i] = (uint8_t)rnd(256);
         tu_reset(&t, (uint32_t)g_mode); g_no = t.list;
+        tb_reset(&g_b, g_vid + VID, g_ram, rnd(6) ? rnd(2) ? TB_PAGES - rnd(4) : 2 + rnd(TB_PAGES - 4) : 0, t.list);
+        blts = rnd(4) ? 1 + (int)rnd(12) : 0; locks = rnd(3) ? 0 : 20;
         mid = rnd(3) == 0;                          /* gra z czyszczeniem w środku klatki, blokami stanów i celami rysowania */
         quiet = rnd(3) ? 0 : (int)rnd(60);          /* na początku bez TEXBLT */
         early = (int)rnd(2);                        /* opcja kick: wolny układ rusza zaraz po strumieniu */
-        for (i = 1; i < NS; i++) create(&t, i);
+        for (i = 1; i < NS; i++) create(i);
         for (calls = 0; calls < 200; calls++) {
             uint8_t *s = (uint8_t *)store[0], *p = s;
             uint32_t cmds = 1 + rnd(12), d, w[9], h;
 #define OPC(op, n) (p[0] = (op), p[1] = 0, p[2] = (uint8_t)(n), p[3] = 0, p += 4)
 #define P32(v) (w[0] = (uint32_t)(v), memcpy(p, w, 4), p += 4)
-#define RUNNING (g_no - (uint32_t)((g_cur - g_kick + NB) % NB) - 1)
             if (!rnd(6)) {          /* zmiana tekstur: dziennik najpierw, jak przed CreateSurfaceEx */
                 if (t.active && !lost) { tu_lists(&t, g_no, 0); t.running = RUNNING; tu_settle(&t, &k_ops, NULL); }
-                h = 12 + rnd(NS - 12); g_s[h].used = 0; if (rnd(4)) create(&t, h); }
+                h = 12 + rnd(NS - 12);
+                if (tb_find(&g_b, &g_s[h])) { sync_lists(&lost); tu_settle(&t, &k_ops, NULL); tb_forget(&g_b, &t, &k_bops, NULL, &g_s[h]); if (g_s[h].base != g_s[h].home) DIE("zniszczona tekstura została w puli");
+                    /* W domu została stara treść, a g_sh ma nową. Nowa tekstura w tym miejscu miałaby w grze treść nieokreśloną, więc ją ustalamy. */
+                    {   uint32_t off = (uint32_t)(g_s[h].home - g_vid), n = g_s[h].size;
+                        if (rnd(2)) { finish(); memcpy(g_vid + off, g_sh + off, n); }
+                        else { put(PAINT, off, n, 7); memset(g_sh + off, 7, n); lost = 1; } } }
+                g_s[h].used = 0; if (rnd(4)) create(h); }
             if (!rnd(4)) { h = 1 + rnd(11); if (g_s[h].used) for (i = 0; i < g_s[h].size; i++) g_s[h].base[i] = (uint8_t)rnd(256); }
             while (cmds--) switch (rnd(mid ? 14 : 10)) {
             case 0: case 1: case 2: OPC(25, 1); P32(rnd(5) ? 0 : 1 + rnd(2)); P32(rnd(8) ? 12 + rnd(NS - 12) : 0); break;
@@ -331,12 +417,33 @@ int main(int argc, char **argv)
             if (!rnd(6)) { tu_lists(&t, g_no, lost); tu_2d(&t); put(FILL, 0, 0, 0); }
             if (!rnd(mid ? 8 : 40)) {
                 uint32_t n = 4 + rnd(60), from = rnd(VID - n), to = rnd(VID - n);
-                if (from + n <= to || to + n <= from) { put(BLIT, from, n, to); memmove(g_sh + to, g_sh + from, n); lost = 1; }
+                if (from + n <= to || to + n <= from) {
+                    int known = t.active && !lost && rnd(4);
+                    for (i = 12; i < NS; i++)       /* HAL odsyła do domu źródło i cel */
+                        if (tb_find(&g_b, &g_s[i])) {
+                            uint32_t a = (uint32_t)(g_s[i].home - g_vid), z = a + g_s[i].size;
+                            if ((a < from + n && from < z) || (a < to + n && to < z)) { sync_lists(&lost); tb_home(&g_b, &t, &k_ops, &k_bops, NULL, &g_s[i]); }
+                        }
+                    if (known) sync_lists(&lost);
+                    if (rnd(4)) close_list();
+                    put(BLIT, from, n, to); memmove(g_sh + to, g_sh + from, n);
+                    if (known) {
+                        uint32_t was = t.list;
+                        sync_lists(&lost);
+                        if (t.list == was) tu_2d(&t);
+                        tu_range(&t, g_vid + from, n, t.list); tu_range(&t, g_vid + to, n, t.list);
+                    } else lost = 1;
+                }
             }
             if (!rnd(3)) { close_list(); if (rnd(3)) kick(); if (rnd(2)) { tu_lists(&t, g_no, lost); tu_2d(&t); put(FILL, 0, 0, 0); } }
+            if (blts && !rnd((uint32_t)blts)) { int k = 1 + (int)rnd(3); while (k--) { dd_blt(&lost); if (!rnd(3)) gpu((int)rnd(4)); } }
+            if (locks && !rnd((uint32_t)locks)) dd_lock(&lost);
             gpu((int)rnd(12));
         }
         for (i = 0; i < TU_NCOUNT; i++) g_reason[i] += t.n[i];
+        for (i = 0; i < TB_NCOUNT; i++) g_up[i] += g_b.n[i];
+        sync_lists(&lost); tb_home(&g_b, &t, &k_ops, &k_bops, NULL, NULL);
+        if (g_b.nres) DIE("ktoś został w puli");
         finish();
         if (memcmp(g_vid, g_sh, VID)) DIE("inna pamięć karty na końcu");
         {   uint8_t bad[300]; uint32_t n = rnd(300);            /* śmieci: tylko nie czytać poza końcem i nie stanąć */
@@ -347,7 +454,9 @@ int main(int argc, char **argv)
     }
     if (rounds >= 1000 && TU_LOG > 64 && g_reason[TU_COPIED] * 5 <= g_reason[TU_BUSY]) DIE("za mało własnych kopii: %llu", g_reason[TU_COPIED]);
     printf("texup: %u gier, trójkątów %llu, kopii poziomów %llu (w trakcie rysowania %llu, czekań %llu), TEXBLT oryginału %llu\n"
-           "  nasze %llu, po czekaniu %llu, wprost %llu; oddane: w użyciu %llu, format %llu, za dużo %llu, paleta %llu, czas %llu\nOK\n",
-           rounds, g_draws, g_copy, g_direct, g_wait, g_left, g_reason[0], g_reason[1], g_reason[2], g_reason[3], g_reason[4], g_reason[5], g_reason[6], g_reason[7]);
+           "  nasze %llu, po czekaniu %llu, wprost %llu; oddane: w użyciu %llu, format %llu, za dużo %llu, paleta %llu, czas %llu\n"
+           "  Blt %llu: w miejscu %llu, przeniesione %llu, po czekaniu %llu, odesłane dla miejsca %llu, odesłane na żądanie %llu, oryginał %llu\nOK\n",
+           rounds, g_draws, g_copy, g_direct, g_wait, g_left, g_reason[0], g_reason[1], g_reason[2], g_reason[3], g_reason[4], g_reason[5], g_reason[6], g_reason[7],
+           g_blts, g_up[0], g_up[1], g_up[2], g_up[3], g_up[4], g_up[5]);
     return 0;
 }

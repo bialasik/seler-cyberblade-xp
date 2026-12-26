@@ -35,6 +35,7 @@ typedef struct TUOPS {
     int (*wait)(void *u);                                   /* czeka na to; 0: koniec czasu */
     void (*copy)(void *u, uint8_t *d, uint32_t dp, const uint8_t *s, uint32_t sp, uint32_t bytes, uint32_t rows);
     void (*link)(void *u, uintptr_t dst, uintptr_t src);    /* paleta celu taka jak źródła, jak w oryginale */
+    void (*touch)(void *u, uintptr_t dst);                  /* TEXBLT zmieni treść tej tekstury; może być NULL */
 } TUOPS;
 
 /* Liczniki: kopie nasze, w tym po czekaniu na uruchomioną listę i w trakcie rysowania; oddane oryginałowi, bo cel jest w
@@ -84,6 +85,12 @@ void tu_done(TEXUP *t, uint32_t list);
 void tu_settle(TEXUP *t, const TUOPS *ops, void *u);
 /* Do bieżącej listy trafi operacja 2D spoza strumienia (Clear). */
 void tu_2d(TEXUP *t);
+/* Wołane z zewnątrz strumienia (texblt.c, inne Blt), zawsze po tu_lists. */
+void tu_start(TEXUP *t);                                    /* zaczyna śledzić tekstury; bieżąca lista może używać wszystkiego */
+uint32_t tu_last(const TEXUP *t, const uint8_t *p, uint32_t size);  /* ostatnia lista, która używa tej pamięci (po tu_settle) */
+int tu_ready(const TEXUP *t, uint32_t used);                /* wolno pisać procesorem, choć układ rysuje; used z tu_last */
+void tu_moved(TEXUP *t, uintptr_t entry);                   /* wpis ma od teraz inny adres (po tu_settle) */
+void tu_range(TEXUP *t, const uint8_t *p, uint32_t size, uint32_t list);    /* lista list używa tej pamięci poza trójkątami */
 /* Pamięć n poziomów jako najwyżej TU_RANGES zakresów (osobno tylko dla testu). */
 uint32_t tu_ranges(const TUSURF *s, uint32_t n, uintptr_t *lo, uintptr_t *hi);
 

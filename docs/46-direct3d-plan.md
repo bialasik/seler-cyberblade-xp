@@ -2,7 +2,7 @@
 
 26 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL + original 6.50.6046 · [Polish version](../docs-pl/46-plan-direct3d.md)
 
-**Status:** stage 1 (`kick`) is done, tested on the Tecra and on by default (section 3a). Stages 2–6 are waiting.
+**Status:** stages 1 (`kick`, section 3a) and 2 (`texblt`, section 3b) are done, tested on the Tecra and on by default. Stages 3–6 are waiting.
 
 **Conclusion.** Games fall into three groups, each held back by something different. The most time can be recovered where the CPU and the chip wait for each other: the
 original starts the chip only after the whole frame has been built. In Carmageddon 2 this costs about 9 of 32 ms. In fill-limited games (Need for Speed III,
@@ -39,7 +39,7 @@ NFS3 ran with the default settings, the others with `z16=1` and `maxq=1`. 3DMark
 | Stage | Change | Who benefits | Expected gain | Image |
 | --- | --- | --- | --- | --- |
 | 1 | The chip starts during the frame (`kick`) | games with a `Lock` or `Blt` every frame, CPU-limited games | measured: Carmageddon 2 35.0 → 25.7 ms (section 3a) | unchanged |
-| 2 | `texup` for `Blt` as well | DirectX 5–7 games that load textures while running | stalls of 2–38 ms disappear; average fps almost unchanged | unchanged |
+| 2 | `texup` for `Blt` as well | DirectX 5–7 games that load textures while running | measured: Half-Life 17.6 → 15.1 ms, with the flashlight 22.6 → 17.0 ms (section 3b) | unchanged |
 | 3 | Alpha test > 0 when blending | games with smoke, trees, particles | Helicopter −0.9 / −2.0 / −5.4 ms (3–4%) | no change beyond chip noise |
 | 4 | No blending for opaque textures (step 3b of [44](44-nfs3-d3d-plan.md)) | NFS3 and similar | NFS3 −1.7 to −2.1 ms (5–9%) | practically unchanged |
 | 5 | `maxq` also when presenting with `Blt` | Half-Life and similar | lower latency, same fps | unchanged |
@@ -118,7 +118,37 @@ Opponents in Carmageddon 2 are random, so scenes differ and only runs with a sim
 - **Stability:** 60 s of the GTA III intro under `D3DHANG.EXE` with 0 stalls (still without the gate, so with starts in every frame); `GDISTRES` with windowed `D3DBENCH` for 89 s,
   0 wrong pixels; in Carmageddon 2 driving, switching to the desktop and back.
 - **Not tested:** switching to full-screen DOS while a windowed game runs.
-- **Half-Life** has small `Blt` calls in only about 40% of frames, so the gate sleeps. Stage 2 is meant to remove those waits (2.9 ms per frame on average).
+- **Half-Life** has small `Blt` calls in only about 40% of frames, so the gate sleeps. Stage 2 removed those waits (2.9 ms per frame on average, section 3b).
+
+## 3b. Stage 2 results (26 December 2026)
+
+The `texblt` option in the `[new]` section of `HAL.INI`, on by default; `texblt=0` restores the original behaviour. It works only together with `texup`. Code: `hal/texblt.c`,
+test on the Mac: `hal/tests/texuptest.c`.
+
+| Program | Without the option | With the option |
+| --- | --- | --- |
+| Half-Life: Uplink, start of the game | 17.6 ms (56.7 fps) | **15.1 ms (66.3 fps)** |
+| of which frames that upload textures, average | 42.6 ms | **24.3 ms** |
+| Half-Life with the flashlight (uploads in almost every frame) | 22.6 ms (44.2 fps) | **17.0 ms (58.7 fps)** |
+| `BLTTEX t`, three 128×128 textures in the middle of a frame (without uploads: 38.77 ms) | 43.56 ms | 39.55 ms |
+| Carmageddon 2, `Blt` per frame | 0.31 ms | 0.32 ms |
+| GTA III, Need for Speed III | 34.8 / 27.6 ms | unchanged |
+| 3DMark 2000, six game tests | | differences up to 0.3% |
+
+- **"Do not wait for a free texture" was not enough:** in Half-Life the previous frame is always still using the light texture. When the texture is free, we copy it in place.
+  When it is in use and the game uploads all of it, the new content goes elsewhere: to 256 KB of video memory that nobody uses under Direct3D (the `.drv` queue), or back to
+  its own memory. The driver changes the address in the texture description. Lists already written read the old content, later ones the new.
+- **Going home:** before `Lock`, an ordinary `Blt`, a colour key change or destruction of the surface, the texture returns to its own memory from a copy in RAM.
+- **Clip list:** Half-Life passes a list with one rectangle equal to the target with every `Blt` (`IsClipped=1`, `dwRectCnt=1`). The first version rejected every such `Blt` and gave nothing in this game.
+- **Copying to video memory slows down while the chip draws:** 32 KB takes 0.24–3.3 ms in Half-Life. This is the remaining cost, 0.4 ms per frame without the flashlight.
+- **Image:** 20 `D3DBENCH` tests, full screen and windowed, are byte-identical; `W2DTEST` found 0 wrong pixels. `BLTTEX` (a random game that checks colours): 6 runs, about 100,000 uploads,
+  477 checked frames, 0 errors.
+- **Stability:** under `D3DHANG.EXE`, 50 s of walking with the flashlight in Half-Life and 55 s of the GTA III intro, 0 stalls; windowed `BLTTEX` with `GDISTRES` for 65 s, 0 wrong pixels;
+  in Carmageddon 2 driving, switching to the desktop and back.
+- **Not tested:** switching to full-screen DOS while a windowed game runs.
+- **The dashed lines on Half-Life walls are not caused by the option (certain).** Up close, vertical, bright, dashed lines one pixel wide sometimes appear at equal distances. The same view, loaded
+  from a saved game, has them in the same places with `kick`, `texblt`, `opaque`, `texup`, `z16`, `guard` and `maxq` all set to 0. Probable cause: the game draws a wall twice (texture, then light), and where
+  Z changes by one step the second pass fails the Z test.
 
 ## 4. Verification
 

@@ -461,7 +461,7 @@ def parse_stats(data):
 
 
 NEW_GROUPS = [(0x01, "blt"), (0x02, "lock"), (0x04, "flip"), (0x08, "status"),
-              (0x10, "queue"), (0x200, "z16"), (0x800, "opaque"), (0x1000, "guard"), (0x2000, "texup"), (0x4000, "kick")]   # newhal.h
+              (0x10, "queue"), (0x200, "z16"), (0x800, "opaque"), (0x1000, "guard"), (0x2000, "texup"), (0x4000, "kick"), (0x8000, "texblt")]   # newhal.h
 
 
 def print_stats(st, mhz, show_all=False):
