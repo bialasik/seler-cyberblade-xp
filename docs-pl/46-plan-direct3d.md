@@ -2,7 +2,7 @@
 
 26.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/46-direct3d-plan.md)
 
-**Stan:** analiza skończona, w HAL-u nic jeszcze nie zmieniono.
+**Stan:** etap 1 (`kick`) zrobiony, sprawdzony na Tecrze i domyślnie włączony (p. 3a). Etapy 2–6 czekają.
 
 **Wniosek.** Gry dzielą się na trzy grupy i każdą hamuje co innego. Najwięcej jest do odzyskania tam, gdzie procesor i układ czekają na siebie nawzajem: oryginał
 uruchamia układ dopiero po zbudowaniu całej klatki. W Carmageddonie 2 kosztuje to ok. 9 z 32 ms. W grach ograniczanych przez wypełnianie (Need for Speed III,
@@ -38,7 +38,7 @@ NFS3 z ustawieniami domyślnymi, pozostałe z `z16=1` i `maxq=1`. 3DMark mierzon
 
 | Etap | Zmiana | Komu pomaga | Spodziewany zysk | Obraz |
 | --- | --- | --- | --- | --- |
-| 1 | Układ rusza w trakcie klatki (`kick`) | gry z `Lock` albo `Blt` co klatkę, gry ograniczane przez procesor | Carmageddon 2: 31,6 → ok. 23 ms (model) | bez zmian |
+| 1 | Układ rusza w trakcie klatki (`kick`) | gry z `Lock` albo `Blt` co klatkę, gry ograniczane przez procesor | zmierzone: Carmageddon 2 35,0 → 25,7 ms (p. 3a) | bez zmian |
 | 2 | `texup` także dla `Blt` | gry DirectX 5–7 dogrywające tekstury | szarpnięcia 2–38 ms znikają; średni fps prawie bez zmian | bez zmian |
 | 3 | Test alfa > 0 przy mieszaniu | gry z dymem, drzewami, cząstkami | Helicopter −0,9 / −2,0 / −5,4 ms (3–4%) | bez zmian ponad szum układu |
 | 4 | Bez mieszania dla nieprzezroczystych tekstur (krok 3b z [44](44-plan-nfs3-d3d.md)) | NFS3 i podobne | NFS3 −1,7 do −2,1 ms (5–9%) | praktycznie bez zmian |
@@ -89,6 +89,37 @@ W Helicopter High liczba dotyczy porównania z powtórką. NFS3 sama włącza te
 Część kosztu `DrawPrimitives2` to sam zapis listy do pamięci AGP (588 MB/s), którego własny kod nie usunie. W Helicopter High to ok. 4 z 9,6 ms. Przed pisaniem czegokolwiek
 odtworzyć na Tecrze te same wywołania z GTA III przez oryginał i przez próbną pętlę. Jeśli pętla nie będzie szybsza o co najmniej 30%, etap odpada.
 
+## 3a. Wyniki etapu 1 (26.12.2026)
+
+Opcja `kick` w sekcji `[new]` pliku `HAL.INI`, domyślnie włączona; `kick=0` przywraca zachowanie oryginału. Kod: `hal/kick.c`, test na Macu: `hal/tests/kicktest.c`.
+
+| Program | Bez opcji | Z opcją |
+| --- | --- | --- |
+| Carmageddon 2, `z16=1 maxq=1`, po 226 wywołań `DrawPrimitives2` na klatkę | 35,0 ms | **25,7 ms** |
+| Carmageddon 2, ustawienia domyślne (sceny różne: 252 i 194 wywołania) | 44,2 ms | 26,7 ms |
+| `D3DBENCH`, pełny ekran: testy z `Lock` (`bblock`, `texfree`, `upload`, `texlock`) | 5,5 / 8,8 / 14,4 / 8,8 ms | 4,5 / 7,5 / 13,2 / 8,3 ms |
+| `D3DBENCH`, w oknie | | o 2–10% krócej w 15 z 20 testów, żaden nie wolniejszy |
+| GTA III, intro | 34,8 ms | 34,7 ms |
+| Need for Speed III, start wyścigu | 27,6 ms | 27,6 ms |
+| 3DMark 2000, sześć testów gier | | różnice do 0,3% |
+| Half-Life: Uplink | 17,64 ms | 17,65 ms |
+
+Przeciwnicy w Carmageddonie 2 są losowi, więc sceny się różnią i porównywać trzeba przebiegi z podobną liczbą wywołań. `Blt` z teksturą czeka tam 0,5 zamiast 9,7 ms na klatkę.
+
+- **Bramka, której nie było w planie.** Pierwsza wersja ruszała w każdej grze i w GTA III wydłużała `Flip` z 3,3 do 6,2 ms: `maxq=1` każe mu czekać na zaczętą listę, a gra nie
+  miała na czym zyskać, bo w trakcie klatki nie czeka na układ. Opcja śpi więc, dopóki w co najmniej 4 z 8 klatek `Lock`, `Blt` albo koniec sceny w oknie nie czeka
+  na układ przez co najmniej 0,3 ms. Zasypia, gdy takich synchronizacji jest mniej.
+- **Uruchamianie list:** gdy lista ma co najmniej 256 B, najwyżej co 0,5 ms (`kickb`, `kickus`). Przy odstępie 0,3 / 1 / 3 ms czekanie w `Blt` to 0,5 / 0,85 / 1,3 ms na klatkę,
+  a jeden start kosztuje procesor 10–11 µs.
+- **Nie rusza,** gdy program trzyma zablokowaną powierzchnię, zmiana obrazu czeka, ekran ma DOS, trwa nagrywanie bloku stanów albo antyaliasing całej sceny (oryginał
+  trzyma wtedy listę do końca sceny).
+- **Po Flipie i `Blt`** gotowa lista rusza od razu, gdy układ jest wolny, także przy śpiącej bramce.
+- **Obraz:** 20 testów `D3DBENCH` na pełnym ekranie i w oknie identyczne co do bajtu; `W2DTEST` 0 złych pikseli.
+- **Stabilność:** 60 s intra GTA III pod `D3DHANG.EXE` 0 postojów (jeszcze bez bramki, czyli ze startami w każdej klatce); `GDISTRES` z `D3DBENCH` w oknie przez 89 s,
+  0 złych pikseli; w Carmageddonie 2 jazda, przejście na pulpit i powrót.
+- **Niesprawdzone:** przełączenie na DOS w pełnym ekranie przy grze w oknie.
+- **Half-Life** ma małe `Blt` tylko w ok. 40% klatek, więc bramka śpi. Te czekania (średnio 2,9 ms na klatkę) ma usunąć etap 2.
+
 ## 4. Sprawdzanie
 
 - **Testy na Macu** (`make -C hal test`): symulacja pierścienia list z etapem 1, te same losowe strumienie co dla `opaque` w etapie 3.
@@ -111,5 +142,6 @@ Warianty klatek 3DMarka i NFS3 odtworzone w `FRAMEBENCH`:
 ## 6. Narzędzia
 
 - `python3 -I tools/tecra/nfs3/m2kgames.py NAZWA [-o opcja=wartość]`: same testy gier 3DMarka 2000, ok. 4 min; `-c` nagrywa klatki z teksturami.
+- `python3 -I tools/tecra/nfs3/carmarun.py NAZWA [-o opcja=wartość]`: Carmageddon 2 Demo od startu do zamknięcia z pomiarem klatki, ok. 1 min.
 - `python3 -I tools/tecra/nfs3/m2kframe.py KATALOG WZÓR -v 0,1,7`: klatka w wariantach dla `FRAMEBENCH.EXE`, z prawdziwymi teksturami (także z `nfsrun.py -t`).
 - `python3 -I tools/tecra/nfs3/framerun.py KATALOG NAZWA [obraz=0,3]`: puszcza je na Tecrze pod strażnikiem i porównuje obrazy z pierwszym wariantem.

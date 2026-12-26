@@ -250,7 +250,7 @@ int main(int argc, char **argv)
     g_vid = malloc(VID); g_sh = malloc(VID);
     g_rnd = first; ranges_test();
     for (g_seed = first; g_seed < first + rounds; g_seed++) {
-        int calls, seen, mid, lost = 0, quiet, skip;
+        int calls, seen, mid, lost = 0, quiet, skip, early;
         g_rnd = g_seed * 2654435761u;
         memset(g_s, 0, sizeof g_s); memset(g_tex, 0, sizeof g_tex); memset(g_blk, 0, sizeof g_blk); g_rt = 0;
         g_cur = g_kick = 0; g_run = -1; g_mode = 1 + (int)rnd(2);
@@ -258,6 +258,7 @@ int main(int argc, char **argv)
         tu_reset(&t, (uint32_t)g_mode); g_no = t.list;
         mid = rnd(3) == 0;                          /* gra z czyszczeniem w środku klatki, blokami stanów i celami rysowania */
         quiet = rnd(3) ? 0 : (int)rnd(60);          /* na początku bez TEXBLT */
+        early = (int)rnd(2);                        /* opcja kick: wolny układ rusza zaraz po strumieniu */
         for (i = 1; i < NS; i++) create(&t, i);
         for (calls = 0; calls < 200; calls++) {
             uint8_t *s = (uint8_t *)store[0], *p = s;
@@ -324,6 +325,7 @@ int main(int argc, char **argv)
             if (seen < 0) DIE("strumień odrzucony");
             original(s, (uint8_t *)store[1], (uint32_t)(p - s));
             if (!skip) tu_done(&t, g_no);
+            if (early && g_run < 0 && g_kick == g_cur) { close_list(); kick(); }
             if (memcmp(s, store[1], (size_t)(p - s))) DIE("strumień gry nie wrócił do poprzedniej treści");
             /* Między strumieniami: Clear, kopia przez DirectDraw, o której texup.c nic nie wie, i zmiany listy. */
             if (!rnd(6)) { tu_lists(&t, g_no, lost); tu_2d(&t); put(FILL, 0, 0, 0); }

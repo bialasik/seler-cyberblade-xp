@@ -29,6 +29,7 @@
 #include "tridev.h"
 #include "dp2.h"
 #include "texup.h"
+#include "kick.h"
 #include "measure.h"
 #include "newhal.h"
 #include "tridicd.h"
@@ -122,10 +123,13 @@
 #define RVA_KICKBUF  0x5CA80u               /* opis następnego bufora do uruchomienia */
 #define RVA_BUFTAB   0x5CAA0u               /* opisy po 0x18 B: +0 AGP, +4 początek, +0x14 następny */
 #define RVA_P        0x5CB88u               /* P (dane DirectDraw sterownika), adres płaski */
+#define RVA_CTX      0x5D0E8u               /* bieżący kontekst D3D albo 0 */
 #define RVA_LISTS    0x5D0F4u               /* != 0: oryginał pisze do list, 0: przez MMIO */
 #define RVA_KICKNEXT 0x0E9A4u               /* funkcja bez argumentów: gdy bufor pod RVA_KICKBUF jest
                                                zamknięty (+0xC), czeka na bezczynność układu, uruchamia
                                                go i przechodzi do następnego */
+#define RVA_CLOSE    0x0E8D0u               /* funkcja bez argumentów: zamyka bieżący bufor, jeśli coś w nim jest,
+                                               i przechodzi do następnego; czeka tylko, gdy wolnych już nie ma */
 #define SRCCOPY_ROP 0x00CC0020u
 
 /* Stan we wspólnej sekcji: callbacki przychodzą z różnych procesów, a silnik jest jeden. */
@@ -738,6 +742,97 @@ static DWORD vertex_stride(DWORD fvf)
            + (fvf >> 8 & 15) * (fvf & 0x30000 ? 12 : 8);
 }
 
+/* ---------- kick: układ rusza w trakcie klatki (kick.h, docs/46 etap 1) ---------- */
+
+#define CTX_FSAA     0x294u                 /* antyaliasing całej sceny: lista ma czekać do końca sceny */
+#define F5E_NOSTART  0x40u                  /* G+0x5E bit 6: start oryginału w pełnym ekranie nic wtedy nie uruchamia */
+
+static KICK g_kick;
+static volatile LONG g_locked;              /* powierzchnie zablokowane przy kontekście D3D: program może pisać do pamięci karty */
+
+static int kick_allowed(void)
+{
+    DWORD c = *(volatile DWORD *)(g_orig + RVA_CTX), nbuf = *(volatile DWORD *)(g_orig + RVA_NBUF);
+
+    return !g_locked && !(g56() & (F56_BACKGROUND | F56_VGA_DOS | F56_NO_CMDLIST))
+        && *(volatile DWORD *)(g_orig + RVA_LISTS) && nbuf >= 3 && nbuf <= TRIDICD_LISTS
+        && !(*(volatile DWORD *)(g_G + G_FLAGS5E) & F5E_NOSTART)
+        && c && !ctx_dw(c, CTX_FSAA) && !ctx_dw(c, CTX_RECORD);
+}
+
+/* Start oryginału czeka na przyjęcie zmiany obrazu, czasem aż do odświeżenia, więc pytamy o nią z góry. */
+static int kick_ready(void)
+{
+    return !(rd(R_LIST) & LIST_BUSY) && (rd(R_ENGINE) & ENG_ALL_IDLE) == ENG_ALL_IDLE && (rd(R_STATUS) & ST_FLIP_DONE);
+}
+
+static void kick_ring(KICKRING *r)
+{
+    r->cur = *(volatile DWORD *)(g_orig + RVA_CURBUF);
+    r->first = *(volatile DWORD *)(g_orig + RVA_KICKBUF);
+    r->at = *(volatile DWORD *)(g_orig + RVA_WRITEPTR);
+    r->begin = r->cur ? *(volatile DWORD *)(r->cur + 4) : ~0u;
+    r->end = r->begin + *(volatile DWORD *)(g_orig + RVA_BUFSIZE);
+}
+
+static void kick_close(void)
+{
+    ((void (*)(void))(g_orig + RVA_CLOSE))();
+}
+
+static void kick_start(void)
+{
+    ((void (*)(void))(g_orig + RVA_KICKNEXT))();
+}
+
+static const KICKOPS k_kick = { kick_allowed, kick_ready, kick_ring, kick_close, kick_start };
+
+static void kick_params(void)
+{
+    DWORD on = GetPrivateProfileIntA("new", "kick", 1, MODE_FILE) != 0 && g_orig && (g_groups & NEW_LOCK);
+    DWORD us = (DWORD)(g_cyc_ms / 1000);
+
+    g_groups = (g_groups & ~NEW_KICK) | (on ? NEW_KICK : 0);
+    g_locked = 0;
+    kick_reset(&g_kick, on, GetPrivateProfileIntA("new", "kickb", 256, MODE_FILE),
+               GetPrivateProfileIntA("new", "kickus", 500, MODE_FILE) * us, 100 * us, 300 * us);
+}
+
+/* Przed DrawPrimitives2, Clear, Lock i Blt oryginału: 1, gdy w pierścieniu coś jest. */
+static int kick_before(DWORD *t0)
+{
+    KICKRING r;
+
+    if (!g_kick.on || !g_contexts)
+        return 0;
+    *t0 = (DWORD)rdtsc();
+    kick_ring(&r);
+    return !kick_empty(&r);
+}
+
+static void kick_after(int kind, int had, DWORD t0)
+{
+    KICKRING r;
+
+    if (!g_kick.on || !g_contexts)
+        return;
+    kick_ring(&r);
+    kick_note(&g_kick, &r, kind, had, (DWORD)rdtsc() - t0);
+}
+
+static void kick(int closed)
+{
+    TRIDEV_RING *ring;
+    DWORD t0, bytes;
+
+    if (!g_kick.on || !g_contexts)
+        return;
+    t0 = (DWORD)rdtsc();
+    bytes = kick_try(&g_kick, &k_kick, closed, t0);
+    if (bytes && (ring = measure_ring()) && ring->events)
+        measure_event(TRIDEV_T_KICK, bytes, (DWORD)rdtsc() - t0, g_kick.started, g_kick.busy);
+}
+
 /* ---------- texup: tekstury z TEXBLT bez zamykania listy (texup.h, docs/45 p. 4) ---------- */
 
 /* Wpis powierzchni oryginału (FUN_b00be11e, FUN_b00c01f0), w dwordach: 2 dwCaps, 3 dwCaps2, 4 szerokość, 5 wysokość,
@@ -1009,7 +1104,7 @@ static int opaque_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2STATE *s)
 
 /* Oryginał dostaje poprawioną kopię poleceń: samo przesunięcie względem ich powierzchni. Po
  * powrocie pola są jak przed wywołaniem, a dwErrorOffset wskazuje polecenie w strumieniu gry. */
-static DWORD impl_dp2(void *data, CB1 orig)
+static DWORD dp2_body(void *data, CB1 orig)
 {
     D3DHAL_DRAWPRIMITIVES2DATA *d = data;
     static DP2OUT out;
@@ -1094,13 +1189,30 @@ static DWORD impl_dp2(void *data, CB1 orig)
     return r;
 }
 
+static DWORD impl_dp2(void *data, CB1 orig)
+{
+    DWORD t0 = 0, r;
+    int had = kick_before(&t0);
+
+    r = dp2_body(data, orig);
+    kick_after(KICK_DRAW, had, t0);
+    kick(0);                                /* po texup_after: dziennik texup zna już numer listy */
+    return r;
+}
+
 /* Clear, Clear2 poza strumieniem: silnik 2D w tej samej liście co rysowanie. */
 static DWORD impl_clear(void *data, CB1 orig)
 {
+    DWORD t0 = 0, r;
+    int had = kick_before(&t0);
+
     new_before_orig();
     if ((g_groups & NEW_TEXUP) && g_tu.active && !g_tu_lost && texup_sync())
         tu_2d(&g_tu);
-    return orig(data);
+    r = orig(data);
+    kick_after(KICK_DRAW, had, t0);
+    kick(0);
+    return r;
 }
 
 static DWORD impl_set_target(void *data, CB1 orig)
@@ -1150,6 +1262,7 @@ static DWORD impl_context_create(void *data, CB1 orig)
     if (!g_contexts) {
         g_win2d = GetPrivateProfileIntA("new", "win2d", 1, MODE_FILE) != 0;
         g_maxq = GetPrivateProfileIntA("new", "maxq", 2, MODE_FILE);
+        kick_params();
         opaque_params();
         if (!g_pending)
             q_params();
@@ -1944,6 +2057,20 @@ static void qstat_event(DWORD where)
 }
 
 /* Diagnostyka (docs/11): przy zdarzeniach CALL także zdarzenie BLT dla dużych i przycinanych Blt. */
+/* Blt przy D3D bywa synchronizacją (wgranie tekstury z pamięci systemowej), a na ekran także końcem klatki. */
+static DWORD blt_kick(DDHAL_BLTDATA *b, CB1 orig)
+{
+    DWORD t0 = 0, r;
+    int had = kick_before(&t0);
+
+    r = blt_body(b, orig);
+    kick_after(KICK_2D, had, t0);
+    if (g_contexts && b->lpDDDestSurface && (b->lpDDDestSurface->ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE))
+        kick_frame(&g_kick);
+    kick(1);
+    return r;
+}
+
 static DWORD impl_blt(void *data, CB1 orig)
 {
     DDHAL_BLTDATA *b = data;
@@ -1952,7 +2079,7 @@ static DWORD impl_blt(void *data, CB1 orig)
     if (g_contexts)
         g_tu_lost = 1;                      /* kopia w liście D3D: nie wiadomo, na czym i z czego */
     if (!ring || !ring->events)
-        return blt_body(b, orig);
+        return blt_kick(b, orig);
     DWORD w = (DWORD)(b->rDest.right - b->rDest.left), h = (DWORD)(b->rDest.bottom - b->rDest.top);
     DWORD sw = (DWORD)(b->rSrc.right - b->rSrc.left), sh = (DWORD)(b->rSrc.bottom - b->rSrc.top);
     DWORD a = (b->IsClipped ? 1u : 0u) | (can_scale(b) ? 2u : 0u) | (g_contexts ? 4u : 0u)
@@ -1960,7 +2087,7 @@ static DWORD impl_blt(void *data, CB1 orig)
     DWORD n0 = g_orig_calls;
     if (b->IsClipped)
         qstat_event(1);
-    DWORD r = blt_body(b, orig);
+    DWORD r = blt_kick(b, orig);
     if (a & 2u)
         qstat_event(2);
     if (w * h >= 4096 || b->IsClipped)
@@ -2158,7 +2285,16 @@ static DWORD impl_lock(void *data, CB1 orig)
     DDHAL_LOCKDATA *l = data;
     DWORD f;
 
-    if (g_contexts || !l->lpDDSurface)
+    if (g_contexts) {
+        DWORD t0 = 0;
+        int had = kick_before(&t0);
+        f = call_orig(orig, data);
+        kick_after(KICK_2D, had, t0);
+        if (f != DDHAL_DRIVER_HANDLED || l->ddRVal == DD_OK)
+            __atomic_add_fetch(&g_locked, 1, __ATOMIC_RELAXED);
+        return f;
+    }
+    if (!l->lpDDSurface)
         return call_orig(orig, data);
     f = g56();
     if (f & F56_BACKGROUND) {
@@ -2199,6 +2335,8 @@ static DWORD impl_unlock(void *data, CB1 orig)
 {
     DDHAL_UNLOCKDATA *u = data;
 
+    if (g_locked > 0)
+        __atomic_sub_fetch(&g_locked, 1, __ATOMIC_RELAXED);
     if (!u->lpDDSurface || special(u->lpDDSurface))
         return call_orig(orig, data);
     return orig(data);
@@ -2436,8 +2574,11 @@ static DWORD impl_flip(void *data, CB1 orig)
     if (g_contexts || !cur || !tgt || special(cur) || special(tgt) || (f->dwFlags & ~FLIP_OK_FLAGS)
         || (*(volatile DWORD *)(g_G + G_FLAGS62) & 0xC)) {
         DWORD r = call_orig(orig, data);    /* nakładki, przeplot, stereo, inna ścieżka ekranu */
-        if (g_contexts && tgt && !special(tgt) && r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK)
+        if (g_contexts && tgt && !special(tgt) && r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK) {
             trim_queue();
+            kick_frame(&g_kick);
+            kick(1);
+        }
         if ((g_groups & NEW_OPAQUE) && g_contexts && r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK)
             dp2_gate_flip(&g_dp2_gate);
         if (g_groups & (NEW_OPAQUE | NEW_GUARD)) {

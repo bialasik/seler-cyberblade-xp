@@ -136,6 +136,9 @@ typedef struct TRIDEV_RING {
                                            b = przerwy od pierwszego kontekstu D3D,
                                            c = wywołania w tym oknie albo przerwie, d = piksele bez
                                            mieszania w tym oknie */
+#define TRIDEV_T_KICK       14u         /* opcja kick, po starcie listy w trakcie klatki: a = bajty listy
+                                           (1: zamknięta wcześniej), b = cykle całej operacji,
+                                           c = starty, d = pytania przy zajętym układzie */
 
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total

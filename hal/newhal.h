@@ -72,6 +72,9 @@ DWORD new_groups(void);
 #define NEW_TEXUP  0x2000u      /* texup= tekstury dogrywane przez TEXBLT bez zamykania listy (texup.h, docs/45 p. 4):
                                    1 czeka na rysowaną listę, 2 (domyślnie) kopiuje też w trakcie rysowania,
                                    0 wyłącza; czytane jak opaque */
+#define NEW_KICK   0x4000u      /* kick= układ rusza w trakcie klatki, gdy jest wolny (kick.h, docs/46 etap 1); wymaga lock=1,
+                                   domyślnie włączone, a w grze, która nie czeka na układ, śpi; czytane jak opaque. Do pomiarów: kickus= µs między startami (500),
+                                   kickb= najmniejsza lista w bajtach (256) */
 /* [new] maxq=N: ile list naraz może mieć układ po Flipie przy D3D, razem z tą, którą rysuje
  * (docs/44, krok 2); domyślnie 2, 0: jak oryginał. Czytane przy pierwszym kontekście D3D. */
 

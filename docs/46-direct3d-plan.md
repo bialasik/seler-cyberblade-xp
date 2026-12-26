@@ -2,7 +2,7 @@
 
 26 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL + original 6.50.6046 · [Polish version](../docs-pl/46-plan-direct3d.md)
 
-**Status:** the analysis is finished; nothing in the HAL has been changed yet.
+**Status:** stage 1 (`kick`) is done, tested on the Tecra and on by default (section 3a). Stages 2–6 are waiting.
 
 **Conclusion.** Games fall into three groups, each held back by something different. The most time can be recovered where the CPU and the chip wait for each other: the
 original starts the chip only after the whole frame has been built. In Carmageddon 2 this costs about 9 of 32 ms. In fill-limited games (Need for Speed III,
@@ -38,7 +38,7 @@ NFS3 ran with the default settings, the others with `z16=1` and `maxq=1`. 3DMark
 
 | Stage | Change | Who benefits | Expected gain | Image |
 | --- | --- | --- | --- | --- |
-| 1 | The chip starts during the frame (`kick`) | games with a `Lock` or `Blt` every frame, CPU-limited games | Carmageddon 2: 31.6 → about 23 ms (model) | unchanged |
+| 1 | The chip starts during the frame (`kick`) | games with a `Lock` or `Blt` every frame, CPU-limited games | measured: Carmageddon 2 35.0 → 25.7 ms (section 3a) | unchanged |
 | 2 | `texup` for `Blt` as well | DirectX 5–7 games that load textures while running | stalls of 2–38 ms disappear; average fps almost unchanged | unchanged |
 | 3 | Alpha test > 0 when blending | games with smoke, trees, particles | Helicopter −0.9 / −2.0 / −5.4 ms (3–4%) | no change beyond chip noise |
 | 4 | No blending for opaque textures (step 3b of [44](44-nfs3-d3d-plan.md)) | NFS3 and similar | NFS3 −1.7 to −2.1 ms (5–9%) | practically unchanged |
@@ -89,6 +89,37 @@ For Helicopter High the count is against the repeat. NFS3 turns the alpha test o
 Part of the `DrawPrimitives2` cost is simply writing the list to AGP memory (588 MB/s), which our own code cannot remove. In Helicopter High that is about 4 of 9.6 ms.
 Before writing anything, replay the same GTA III calls on the Tecra through the original and through a trial loop. If the loop is not at least 30% faster, the stage is dropped.
 
+## 3a. Stage 1 results (26 December 2026)
+
+The `kick` option in the `[new]` section of `HAL.INI`, on by default; `kick=0` restores the original behaviour. Code: `hal/kick.c`, test on the Mac: `hal/tests/kicktest.c`.
+
+| Program | Without the option | With the option |
+| --- | --- | --- |
+| Carmageddon 2, `z16=1 maxq=1`, 226 `DrawPrimitives2` calls per frame in both | 35.0 ms | **25.7 ms** |
+| Carmageddon 2, default settings (different scenes: 252 and 194 calls) | 44.2 ms | 26.7 ms |
+| `D3DBENCH`, full screen: tests with `Lock` (`bblock`, `texfree`, `upload`, `texlock`) | 5.5 / 8.8 / 14.4 / 8.8 ms | 4.5 / 7.5 / 13.2 / 8.3 ms |
+| `D3DBENCH`, windowed | | 2–10% shorter in 15 of 20 tests, none slower |
+| GTA III, intro | 34.8 ms | 34.7 ms |
+| Need for Speed III, race start | 27.6 ms | 27.6 ms |
+| 3DMark 2000, six game tests | | differences up to 0.3% |
+| Half-Life: Uplink | 17.64 ms | 17.65 ms |
+
+Opponents in Carmageddon 2 are random, so scenes differ and only runs with a similar number of calls can be compared. The texture `Blt` there waits 0.5 instead of 9.7 ms per frame.
+
+- **A gate that was not in the plan.** The first version started lists in every game and lengthened `Flip` in GTA III from 3.3 to 6.2 ms: `maxq=1` makes it wait for the list
+  already started, and the game had nothing to gain, because it does not wait for the chip during a frame. The option therefore sleeps until, in at least 4 of 8 frames, `Lock`, `Blt` or the
+  end of a windowed scene waits for the chip for at least 0.3 ms. It goes back to sleep when such synchronisations become rarer.
+- **Starting lists:** when a list has at least 256 bytes, at most every 0.5 ms (`kickb`, `kickus`). With an interval of 0.3 / 1 / 3 ms the wait in `Blt` is 0.5 / 0.85 / 1.3 ms per frame,
+  and one start costs 10–11 µs of CPU.
+- **It does not start** while the program holds a locked surface, an image change is pending, DOS owns the screen, or a state block is being recorded or full-scene antialiasing is on (the original
+  then holds the list until the end of the scene).
+- **After Flip and `Blt`** a finished list starts at once if the chip is free, even while the gate sleeps.
+- **Image:** 20 `D3DBENCH` tests, full screen and windowed, are byte-identical; `W2DTEST` found 0 wrong pixels.
+- **Stability:** 60 s of the GTA III intro under `D3DHANG.EXE` with 0 stalls (still without the gate, so with starts in every frame); `GDISTRES` with windowed `D3DBENCH` for 89 s,
+  0 wrong pixels; in Carmageddon 2 driving, switching to the desktop and back.
+- **Not tested:** switching to full-screen DOS while a windowed game runs.
+- **Half-Life** has small `Blt` calls in only about 40% of frames, so the gate sleeps. Stage 2 is meant to remove those waits (2.9 ms per frame on average).
+
 ## 4. Verification
 
 - **Tests on the Mac** (`make -C hal test`): a simulated list ring for stage 1, the same random streams as for `opaque` in stage 3.
@@ -111,5 +142,6 @@ Variants of 3DMark and NFS3 frames replayed in `FRAMEBENCH`:
 ## 6. Tools
 
 - `python3 -I tools/tecra/nfs3/m2kgames.py NAME [-o option=value]`: only the game tests of 3DMark 2000, about 4 min; `-c` records frames with textures.
+- `python3 -I tools/tecra/nfs3/carmarun.py NAME [-o option=value]`: Carmageddon 2 Demo from start to exit with frame timing, about 1 min.
 - `python3 -I tools/tecra/nfs3/m2kframe.py DIRECTORY PREFIX -v 0,1,7`: a frame in variants for `FRAMEBENCH.EXE`, with the real textures (also from `nfsrun.py -t`).
 - `python3 -I tools/tecra/nfs3/framerun.py DIRECTORY NAME [obraz=0,3]`: runs them on the Tecra under the watchdog and compares the images with the first variant.

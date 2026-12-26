@@ -79,7 +79,7 @@ def analyse(path):
     print("zdarzeń %d, zgubione %d" % (len(ev), lost))
     frames, cur, t0, last = [], {}, None, None
     calls, first = [], None                     # wywołania bieżącej klatki: (początek, koniec, id)
-    detail, opaque, texup, gate = [], [], [], []
+    detail, opaque, texup, gate, kick = [], [], [], [], []
     for seq, typ, tsc, a, b, c, d in ev:
         if last is not None and seq != last + 1:
             t0, cur = None, {}                  # dziura w zapisie: ta klatka się nie liczy
@@ -88,6 +88,8 @@ def analyse(path):
             opaque.append((a, b, c >> 16, c & 0xFFFF, d))
         if typ == 13:
             gate.append((a, b))
+        if typ == 14:
+            kick.append((a, b / MHZ))
         if typ == 12:                           # opcja texup: zdarzenie po każdym wywołaniu z TEXBLT
             texup.append([a >> s & 0xFF for s in (0, 8, 16, 24)] + [b, c >> 16, c & 0xFFFF]
                          + [d >> s & 0xFF for s in (0, 8, 16, 24)])
@@ -136,6 +138,10 @@ def analyse(path):
               "trójkąty bez mieszania %.1f" % tuple(n))
     if len(gate) > 1:
         print("  opaque śpi przez %.0f%% Flipów, przerwy %d" % (100 * sum(x[0] for x in gate) / len(gate), gate[-1][1] - gate[0][1]))
+    if kick:                                    # opcja kick: starty układu w trakcie klatki
+        us = sorted(x[1] for x in kick)
+        print("  kick na klatkę: starty %.1f (w tym list zamkniętych wcześniej %.1f), mediana %d B, start %.1f µs (95%% %.1f)" % (
+            len(kick) / len(ms), sum(x[0] == 1 for x in kick) / len(ms), pct(sorted(x[0] for x in kick), .5), pct(us, .5), pct(us, .95)))
     if texup:
         n = [sum(x) for x in zip(*texup)]
         print("  texup: %d wywołań z TEXBLT, kopii %d, nasze %d (po czekaniu %d, w trakcie rysowania %d), %.0f KB, "
