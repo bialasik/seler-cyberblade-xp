@@ -9,6 +9,10 @@
  * rysujemy z ALPHABLENDENABLE=0. Oryginał gasi dithering tylko przy włączonym mieszaniu, więc razem
  * z mieszaniem gasimy DITHERENABLE; inaczej wróciłby i zmienił obraz.
  *
+ * dp2_blend, DP2_TEX:
+ * To samo z teksturą, w której każdy teksel ma pełną alfę. Alfa piksela to wtedy tekstura, wierzchołki albo ich iloczyn, więc
+ * też 255. Nie dotyczy to ramki (BORDER ma własną alfę), dopełnień, TEXTUREFACTOR ani drugiej tekstury.
+ *
  * dp2_blend, DP2_ZERO:
  * Przy mieszaniu SRCALPHA z INVSRCALPHA albo ONE piksel z alfą 0 zostawia cel bez zmian, ale układ i tak go czyta i
  * zapisuje. Test alfa > 0 takie piksele odrzuca. Wolno go dołożyć tylko, gdy gra sama testu nie używa, a odrzucony piksel
@@ -30,6 +34,11 @@ enum {
     RS_TEXTUREHANDLE = 1, RS_SRCBLEND = 19, RS_DESTBLEND = 20, RS_TEXTUREMAPBLEND = 21,
     RS_SHADEMODE = 9, RS_DITHERENABLE = 26, RS_ALPHABLENDENABLE = 27, RS_EDGEANTIALIAS = 40,
     RS_ZWRITEENABLE = 14, RS_ALPHATESTENABLE = 15, RS_ALPHAREF = 24, RS_ALPHAFUNC = 25, RS_STENCILENABLE = 52,
+    RS_TEXTUREADDRESS = 3, RS_TEXTUREADDRESSU = 44, RS_TEXTUREADDRESSV = 45, ADDRESS_CLAMP = 3,
+    TSS_ALPHAOP = 4, TSS_ALPHAARG1 = 5, TSS_ALPHAARG2 = 6, TSS_ADDRESS = 12, TSS_ADDRESSU = 13, TSS_ADDRESSV = 14,
+    TOP_SELECTARG1 = 2, TOP_SELECTARG2 = 3, TOP_MODULATE = 4, TOP_MODULATE2X = 5, TOP_MODULATE4X = 6,
+    TOP_LEGACY = 0x100,                     /* nasze: alfa według TEXTUREMAPBLEND */
+    ARG_TEXTURE = 2, ARG_REPLICATE = 0x20,
     TSS_TEXTUREMAP = 0, TSS_COLOROP = 1, TOP_DISABLE = 1, BLEND_ONE = 2, BLEND_SRCALPHA = 5, BLEND_INVSRCALPHA = 6,
     CMP_GREATER = 5
 };
@@ -306,6 +315,8 @@ static void render_state(DP2STATE *s, uint32_t id, uint32_t v)
         if (s->rs_tex != v) {
             s->rs_tex = v;
             s->tex = v != 0;
+            s->handle = v;
+            s->known = 0;
             if (v)
                 s->tss_tex = v;
         }
@@ -314,6 +325,8 @@ static void render_state(DP2STATE *s, uint32_t id, uint32_t v)
         if (s->mapblend != v) {
             s->mapblend = v;
             s->colorop = TOP_DISABLE + 1;       /* ustawia działanie stopnia 0, nigdy DISABLE */
+            /* Alfa: tekstura, wierzchołki albo iloczyn, zależnie od trybu. Dla nas znaczą to samo. */
+            s->alphaop = v - 1 < 8 ? TOP_LEGACY : 0;
         }
         break;
     case RS_SRCBLEND:         s->src = v; break;
@@ -326,25 +339,77 @@ static void render_state(DP2STATE *s, uint32_t id, uint32_t v)
     case RS_ALPHAREF:         s->aref = v; break;
     case RS_ALPHAFUNC:        s->afunc = v; break;
     case RS_STENCILENABLE:    s->stencil = v; break;
+    /* Ramkę tylko zapamiętujemy, nie odwołujemy: adresowanie ma trzy takie pamięci, a zdarza się rzadko. */
+    case RS_TEXTUREADDRESS:
+    case RS_TEXTUREADDRESSU:
+    case RS_TEXTUREADDRESSV:  s->border |= v > ADDRESS_CLAMP; break;
     }
 }
 
 static void stage_state(DP2STATE *s, uint32_t stage, uint32_t id, uint32_t v)
 {
-    if (stage)
+    if (stage) {
+        if (stage == 1 && id == TSS_COLOROP)
+            s->next = v;
         return;
-    if (id == TSS_TEXTUREMAP && s->tss_tex != v) {
-        s->tss_tex = v;
-        s->tex = v != 0;
-    } else if (id == TSS_COLOROP) {
-        s->colorop = v;
+    }
+    switch (id) {
+    case TSS_TEXTUREMAP:
+        if (s->tss_tex != v) {
+            s->tss_tex = v;
+            s->tex = v != 0;
+            s->handle = v;
+            s->known = 0;
+        }
+        break;
+    case TSS_COLOROP:   s->colorop = v; break;
+    case TSS_ALPHAOP:
+    case TSS_ALPHAARG1:
+    case TSS_ALPHAARG2:
+        if (s->alphaop == TOP_LEGACY)
+            s->mixed = 1;           /* tryb TEXTUREMAPBLEND ustawił tylko część z nich, nie wiemy, które */
+        *(id == TSS_ALPHAOP ? &s->alphaop : id == TSS_ALPHAARG1 ? &s->aarg1 : &s->aarg2) = v;
+        break;
+    case TSS_ADDRESS:
+    case TSS_ADDRESSU:
+    case TSS_ADDRESSV:  s->border |= v > ADDRESS_CLAMP; break;
     }
 }
 
-static int blend_useless(const DP2STATE *s)
+/* Diffuse, wynik poprzedniego stopnia (na stopniu 0 też diffuse) albo tekstura, bez dopełnienia. */
+static int plain_arg(uint32_t a)
 {
-    return s->blend && s->src == BLEND_SRCALPHA && s->dst == BLEND_INVSRCALPHA && !s->edge
-        && (!s->tex || s->colorop == TOP_DISABLE);
+    return (a & ~(uint32_t)ARG_REPLICATE) <= ARG_TEXTURE;
+}
+
+/* Alfa piksela jest pełna, gdy pełną mają tekstura i wierzchołki. */
+static int alpha_kept(const DP2STATE *s)
+{
+    if (s->next != TOP_DISABLE || s->border || s->mixed)
+        return 0;
+    switch (s->alphaop) {
+    case TOP_LEGACY:     return 1;
+    case TOP_SELECTARG1: return plain_arg(s->aarg1);
+    case TOP_SELECTARG2: return plain_arg(s->aarg2);
+    case TOP_MODULATE:
+    case TOP_MODULATE2X:
+    case TOP_MODULATE4X: return plain_arg(s->aarg1) && plain_arg(s->aarg2);
+    }
+    return 0;
+}
+
+/* Mieszanie nic nie zmieni, jeśli tylko wierzchołki mają alfę 255. */
+static int blend_useless(const DP2IN *in, DP2STATE *s, uint32_t what)
+{
+    if (!s->blend || s->src != BLEND_SRCALPHA || s->dst != BLEND_INVSRCALPHA || s->edge)
+        return 0;
+    if (!s->tex || s->colorop == TOP_DISABLE)
+        return (what & DP2_OPAQUE) != 0;
+    if (!(what & DP2_TEX) || !alpha_kept(s))
+        return 0;
+    if (!s->known)
+        s->known = in->full(in->u, s->handle) ? 2 : 1;
+    return s->known == 2;
 }
 
 /* Piksele z alfą 0 niczego nie zmieniają. Wartości testu gry spoza zakresu oryginał miesza z sąsiednimi polami rejestru, więc
@@ -407,7 +472,7 @@ int dp2_blend(const DP2IN *in, const DP2STATE *start, uint32_t what, uint8_t *bu
     WALK w;
     int mode = M_GAME;
 
-    out->nins = out->prims = out->tris = out->px = out->zprims = out->zpx = out->len = 0;
+    out->nins = out->prims = out->tprims = out->tris = out->px = out->zprims = out->zpx = out->len = 0;
     if (cap < 4)
         return DP2_FULL;
     /* Wstawki mają długość podzielną przez 4, więc wyrównanie poleceń _IMM zostaje. */
@@ -434,9 +499,10 @@ int dp2_blend(const DP2IN *in, const DP2STATE *start, uint32_t what, uint8_t *bu
         } else if (dp2_flags(p[0]) & DP2_DRAW) {
             if (n) {
                 want = M_GAME;
-                if ((what & DP2_OPAQUE) && blend_useless(&s) && prim_opaque(in, p, &tris)) {
+                if (blend_useless(in, &s, what) && prim_opaque(in, p, &tris)) {
                     want = M_OPAQUE;
                     out->prims++;
+                    out->tprims += s.tex && s.colorop != TOP_DISABLE;
                     out->tris += tris;
                     out->px = add_px(out->px, prim_px(in, p));
                 } else if ((what & DP2_ZERO) && zero_useless(&s)) {
@@ -855,7 +921,7 @@ int dp2_guard(const DP2IN *in, uint32_t cols, int flat, uint8_t *buf, uint32_t c
     GUARD g;
     int r = guard_need(in, &out->w);
 
-    out->nins = out->prims = out->tris = out->len = 0;
+    out->nins = out->prims = out->tprims = out->tris = out->len = 0;
     if (r <= 0)
         return r ? DP2_UNKNOWN : DP2_SAME;
     if (in->stride > MAXSTRIDE || (in->stride & 3))

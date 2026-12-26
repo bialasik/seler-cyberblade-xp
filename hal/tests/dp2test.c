@@ -1,7 +1,7 @@
 /* Test hal/dp2.c na Macu (make -C hal test): losowe strumienie DrawPrimitives2 wykonuje prosty
  * interpreter, osobno oryginał i kopię z dp2_blend. Kolejne rysowania muszą mieć te same polecenia,
  * wierzchołki i stan; różnić może się tylko mieszanie z ditheringiem, wyłączone tam, gdzie wszystkie
- * wierzchołki mają alfę 255, a tekstury nie ma, oraz test alfa > 0, dołożony tam, gdzie piksel z alfą 0
+ * wierzchołki mają alfę 255, a tekstury nie ma albo jest cała nieprzezroczysta i nic innego nie wpływa na alfę, oraz test alfa > 0, dołożony tam, gdzie piksel z alfą 0
  * niczego nie zmienia. Stan na końcu i dla poleceń innych niż rysowanie musi
  * być stanem gry. AddressSanitizer pilnuje odczytu poza strumieniem, także w uszkodzonych. Pola muszą
  * zgadzać się z policzonymi tutaj, a bramka (dp2_gate_*) zasypiać tylko tam, gdzie sprawdzanie się nie opłaca. */
@@ -22,10 +22,12 @@ static uint32_t rnd(uint32_t n)
     return (g_rnd >> 12) % n;
 }
 
-typedef struct { uint32_t rs[64], tss[3][32]; int tex; } CTX;       /* pamięci stanów jak w oryginale */
+typedef struct { uint32_t rs[64], tss[3][32], h, bu, bv; int tex; } CTX;    /* pamięci stanów jak w oryginale; h: uchwyt, bu, bv: ramka */
+#define FULL(h) ((h) % 3 == 0)      /* tekstury bez przezroczystych tekseli */
+static int full_tex(void *u, uint32_t h) { return u == (void *)&full_tex && h && h < 50 && FULL(h); }
 typedef struct {
     uint8_t op;
-    uint32_t at, len, blend, dither, tex, src, dst, edge, nv, amin, px, zbuf, sten, atest, aref, afunc;
+    uint32_t at, len, blend, dither, tex, keep, src, dst, edge, nv, amin, px, zbuf, sten, atest, aref, afunc;
     uint8_t body[600];
 } EV;
 
@@ -43,11 +45,29 @@ static void set_rs(CTX *c, uint32_t id, uint32_t v)
     c->rs[id] = v;
     if (id == 1) {
         c->tex = v && v < 50;               /* uchwyty od 50: spoza tablicy, tekstury nie ma */
+        c->h = v;
         if (c->tex)
             c->tss[0][0] = v;
     }
-    if (id == 21 && v >= 1 && v <= 8)
-        c->tss[0][1] = 4;
+    if (id == 21 && v >= 1 && v <= 8) {     /* kolor, alfa, argumenty alfy (9: bez zmian) według trybu */
+        static const uint8_t m[9][4] = { { 0 }, { 2, 2, 2, 9 }, { 4, 2, 2, 0 }, { 13, 3, 9, 0 }, { 4, 4, 2, 0 }, { 2, 2, 2, 9 }, { 4, 2, 2, 0 }, { 2, 2, 2, 9 }, { 7, 3, 2, 0 } };
+        c->tss[0][1] = m[v][0]; c->tss[0][4] = m[v][1];
+        if (m[v][2] != 9) c->tss[0][5] = m[v][2];
+        if (m[v][3] != 9) c->tss[0][6] = m[v][3];
+    }
+    if (v >= 1 && v <= 4) {
+        if (id == 3 || id == 44) c->bu = v == 4;
+        if (id == 3 || id == 45) c->bv = v == 4;
+    }
+}
+
+/* Alfa piksela na pewno pełna, gdy wierzchołki mają 255: jeden stopień, bez ramki, a alfa z pełnej tekstury i wierzchołków. */
+static int arg_full(const CTX *c, uint32_t a) { return !(a & 0x10) && ((a & 15) < 2 || ((a & 15) == 2 && FULL(c->h))); }
+static int alpha_full(const CTX *c)
+{
+    const uint32_t *t = c->tss[0];
+    if (!c->tex || t[1] == 1 || c->tss[1][1] != 1 || c->bu || c->bv || !FULL(c->h)) return 0;
+    return t[4] == 2 ? arg_full(c, t[5]) : t[4] == 3 ? arg_full(c, t[6]) : t[4] >= 4 && t[4] <= 6 && arg_full(c, t[5]) && arg_full(c, t[6]);
 }
 
 static void set_tss(CTX *c, uint32_t st, uint32_t id, uint32_t v)
@@ -55,8 +75,13 @@ static void set_tss(CTX *c, uint32_t st, uint32_t id, uint32_t v)
     if (st > 2 || id >= 32 || c->tss[st][id] == v)
         return;
     c->tss[st][id] = v;
-    if (!st && !id)
-        c->tex = v && v < 50;
+    if (st) return;
+    if (!id) { c->tex = v && v < 50; c->h = v; }
+    if (id == 12) c->tss[0][13] = c->tss[0][14] = v;
+    if (v >= 1 && v <= 4) {
+        if (id == 12 || id == 13) c->bu = v == 4;
+        if (id == 12 || id == 14) c->bv = v == 4;
+    }
 }
 
 static uint32_t up(uintptr_t base, uint32_t off) { return (uint32_t)(((base + off + 3) & ~(uintptr_t)3) - base); }
@@ -128,7 +153,7 @@ static int run(CTX *c, const uint8_t *s, uint32_t len, EV *ev, int max)
             if (ne > max) DIE("za dużo zdarzeń");
             e->op = p[0]; e->at = o; e->len = sz; e->amin = a; e->nv = n;
             e->blend = c->rs[27] != 0; e->dither = c->rs[26] != 0; e->src = c->rs[19]; e->dst = c->rs[20];
-            e->edge = c->rs[40]; e->tex = c->tex && c->tss[0][1] != 1;
+            e->edge = c->rs[40]; e->tex = c->tex && c->tss[0][1] != 1; e->keep = alpha_full(c);
             e->zbuf = c->rs[14]; e->sten = c->rs[52];
             e->atest = c->rs[15] != 0; e->aref = c->rs[24]; e->afunc = c->rs[25];
             e->px = 0;
@@ -174,15 +199,15 @@ static void vertex(uint32_t alpha)
 
 static void rs(void)
 {
-    static const uint32_t id[] = { 1, 19, 20, 21, 26, 27, 27, 40, 7, 22, 14, 14, 15, 15, 24, 25, 52 };
+    static const uint32_t id[] = { 1, 19, 20, 21, 26, 27, 27, 40, 7, 22, 14, 14, 15, 15, 24, 25, 52, 3, 44, 45 };
     uint32_t n = rnd(4), i, k;
     p8(8); p8(0); p16(n);
     for (i = 0; i < n; i++) {
-        k = id[rnd(17)];
+        k = id[rnd(20)];
         p32(k);
         p32(k == 1 ? (rnd(2) ? 0 : rnd(60)) : k == 19 ? (rnd(4) ? 5 : 2) : k == 20 ? (rnd(4) ? 6 : 2 + rnd(2))
             : k == 15 ? !rnd(4) : k == 24 ? (rnd(3) ? rnd(256) : rnd(4) ? 0 : 256 + rnd(9)) : k == 25 ? rnd(10) : k == 52 ? !rnd(6)
-            : k == 40 ? !rnd(8) : k == 27 ? rnd(4) != 0 : k == 21 ? rnd(9) : rnd(3));
+            : k == 3 || k == 44 || k == 45 ? (rnd(9) ? 1 + rnd(3) : 4) : k == 40 ? !rnd(8) : k == 27 ? rnd(4) != 0 : k == 21 ? rnd(9) : rnd(3));
     }
 }
 
@@ -198,9 +223,11 @@ static void gen(int opaque)
             n = rnd(3);
             p8(25); p8(0); p16(n);
             for (i = 0; i < n; i++) {
-                uint32_t id = rnd(3);
-                p16(rnd(5) == 0); p16(id);
-                p32(id == 0 ? (rnd(3) ? 0 : rnd(60)) : 1 + rnd(4));
+                static const uint32_t ids[] = { 0, 0, 1, 2, 4, 4, 5, 6, 12, 13, 14 };
+                uint32_t id = ids[rnd(11)], st = rnd(5) == 0;
+                p16(st); p16(id);
+                p32(id == 0 ? (rnd(3) ? 0 : rnd(60)) : id == 1 && st ? 1 + !rnd(3) : id == 1 ? 1 + rnd(4) : id == 4 ? (rnd(6) ? 2 + rnd(5) : rnd(12))
+                    : id > 6 ? (rnd(9) ? 1 + rnd(3) : 4) : rnd(6) ? rnd(3) : rnd(4) ? rnd(5) | rnd(2) << 5 : 0x10 | rnd(3));
             }
             break;
         case 5: p8(3); p8(0); p16(n); for (i = 0; i < 4 * n; i++) p16(rnd(opaque ? 100 : NV)); break;
@@ -230,6 +257,8 @@ static void to_state(const CTX *c, DP2STATE *s)
     s->src = c->rs[19]; s->dst = c->rs[20]; s->edge = c->rs[40];
     s->zwrite = c->rs[14]; s->stencil = c->rs[52];
     s->atest = c->rs[15]; s->aref = c->rs[24]; s->afunc = c->rs[25];
+    s->handle = c->tex ? c->h : 0; s->alphaop = c->tss[0][4]; s->aarg1 = c->tss[0][5]; s->aarg2 = c->tss[0][6];
+    s->next = c->tss[1][1]; s->border = c->bu | c->bv; s->known = s->mixed = 0;
 }
 
 /* Gra: calls wywołań na klatkę, px pikseli do zysku na klatkę od klatki from, idle: w ilu z 8 klatek układ czeka na procesor;
@@ -307,7 +336,7 @@ static void long_prims(void)
     for (big = 0; big < 2; big++)
         for (n = 1; n <= 3000; n += n < 40 ? 1 : 37) {
             DP2STATE st = { .tex = 1, .colorop = 4, .blend = 1, .src = 5, .dst = 6, .afunc = 8 };
-            DP2IN in = { cmd, 6 + 6 * n, g_vtx, 6, 32 };
+            DP2IN in = { cmd, 6 + 6 * n, g_vtx, 6, 32, NULL, NULL };
             DP2OUT out;
             double want = 100.0 * n + (big ? 200.0 * (n / 2) : 0);
             cmd[0] = 26; cmd[2] = (uint8_t)n; cmd[3] = (uint8_t)(n >> 8);
@@ -327,7 +356,8 @@ int main(int argc, char **argv)
 {
     static EV e0[64], e1[64];
     unsigned rounds = argc > 1 ? (unsigned)atoi(argv[1]) : 200000, i, k;
-    unsigned long long draws = 0, off = 0, could = 0, on = 0, zcould = 0, changed = 0, broken = 0, full = 0, px, zpx, pixels = 0;
+    unsigned long long draws = 0, off = 0, could = 0, on = 0, zcould = 0, changed = 0, broken = 0, full = 0, px, zpx, pixels = 0, tprims = 0, tcould = 0;
+    unsigned mine;
 
     gate();
     long_prims();
@@ -348,10 +378,12 @@ int main(int argc, char **argv)
         for (i = 0; i < NV; i++) g_vtx[i * g_stride + 0x13] = (opaque ? i < 100 : rnd(8) != 0) ? 255 : (uint8_t)rnd(256);
         memset(&c, 0, sizeof c);
         c.tss[0][1] = 1 + rnd(4);
+        c.tss[0][4] = rnd(5) ? 2 + rnd(5) : rnd(20); c.tss[0][5] = rnd(5) ? 2 : rnd(5) | rnd(4) << 4; c.tss[0][6] = rnd(5) ? rnd(2) : rnd(5) | rnd(4) << 4;
+        c.tss[1][1] = rnd(6) ? 1 : 4; c.bu = !rnd(20); c.bv = !rnd(20);
         c.rs[19] = rnd(4) ? 5 : 2; c.rs[20] = rnd(4) ? 6 : 1 + rnd(2); c.rs[26] = rnd(2); c.rs[27] = rnd(4) != 0;
         c.rs[7] = rnd(2); c.rs[14] = rnd(2); c.rs[15] = !rnd(4); c.rs[24] = rnd(3) ? 0 : rnd(300); c.rs[25] = rnd(8) ? 8 : rnd(9);
-        what = rnd(2) ? DP2_OPAQUE | DP2_ZERO : rnd(4);
-        if (!rnd(4)) { c.tex = 1; c.tss[0][0] = 5; if (rnd(2)) c.rs[1] = 5; }
+        what = rnd(2) ? DP2_OPAQUE | DP2_ZERO | DP2_TEX : rnd(8);
+        if (rnd(3)) { c.tex = 1; c.h = c.tss[0][0] = 1 + rnd(9); if (rnd(2)) c.rs[1] = c.h; }
         raw = malloc(20000);
         shift = rnd(4);
         g_p = g_s = raw + shift;
@@ -361,7 +393,7 @@ int main(int argc, char **argv)
         exact += ((uintptr_t)g_s - (uintptr_t)exact) & 3;
         memcpy(exact, g_s, len);
         to_state(&c, &st);
-        in.cmd = exact; in.len = len; in.vtx = g_vtx; in.nvtx = NV; in.stride = g_stride;
+        in.cmd = exact; in.len = len; in.vtx = g_vtx; in.nvtx = NV; in.stride = g_stride; in.full = full_tex; in.u = (void *)&full_tex;
         cap = rnd(20) ? 20000 : rnd(len + 200) + 4;
         buf = malloc(cap);
         r = dp2_blend(&in, &st, what, buf, cap, &out);
@@ -381,10 +413,11 @@ int main(int argc, char **argv)
             memcpy(e1, e0, sizeof e0);
             n1 = n0;
         }
-        for (px = zpx = i = 0; i < (unsigned)n0; i++) {
+        for (mine = px = zpx = i = 0; i < (unsigned)n0; i++) {
             EV *x = &e0[i], *y = &e1[i];
-            int free_ = x->nv && x->amin == 255 && !x->tex && x->blend && x->src == 5 && x->dst == 6 && !x->edge
+            int solid = x->nv && x->amin == 255 && x->blend && x->src == 5 && x->dst == 6 && !x->edge
                 && (x->op == 3 || (x->op >= 18 && x->op <= 23) || x->op == 26);
+            int plain = solid && !x->tex, texd = solid && x->tex && x->keep, free_ = (plain && (what & DP2_OPAQUE)) || (texd && (what & DP2_TEX));
             int zero = x->nv && x->op < 28 && x->blend && x->src == 5 && (x->dst == 6 || x->dst == 2) && !x->edge
                 && !x->atest && !x->zbuf && !x->sten && x->aref < 256 && x->afunc >= 1 && x->afunc <= 8;
             int isoff = x->blend && !y->blend, ison = !x->atest && y->atest;
@@ -397,14 +430,16 @@ int main(int argc, char **argv)
                 if (!isoff && (x->blend != y->blend || x->dither != y->dither)) DIE("stan gry zmieniony przy %u", i);
                 if (ison && (!zero || y->aref || y->afunc != 5)) DIE("test alfa dołożony źle przy %u (op %u)", i, x->op);
                 if (!ison && (x->atest != y->atest || x->aref != y->aref || x->afunc != y->afunc)) DIE("test alfa gry zmieniony przy %u", i);
-                if ((isoff && !(what & DP2_OPAQUE)) || (ison && !(what & DP2_ZERO))) DIE("poprawka, o którą nikt nie prosił, przy %u", i);
+                if (ison && !(what & DP2_ZERO)) DIE("poprawka, o którą nikt nie prosił, przy %u", i);
             }
             if (isoff && x->nv) px += x->px;
             if (ison && x->nv) zpx += x->px;
-            draws++; off += isoff && x->nv; could += free_ && r >= 0 && (what & DP2_OPAQUE);
-            on += ison && x->nv && x->tex; zcould += zero && x->tex && r >= 0 && (what & DP2_ZERO);
+            draws++; off += isoff && x->nv; could += free_ && r >= 0; tprims += isoff && x->nv && x->tex; tcould += texd && r >= 0 && (what & DP2_TEX);
+            if (isoff && x->nv && x->tex) mine++;
+            on += ison && x->nv && x->tex; zcould += zero && x->tex && !isoff && r >= 0 && (what & DP2_ZERO);
         }
         if (r == DP2_CHANGED && (out.px != px || out.zpx != zpx)) DIE("pole %u i %u zamiast %llu i %llu", out.px, out.zpx, px, zpx);
+        if (r == DP2_CHANGED && out.tprims != mine) DIE("poleceń z teksturą %u zamiast %u", out.tprims, mine);
         pixels += px;
         /* Uszkodzony strumień: obcięty albo z losowym bajtem; ma tylko nie czytać poza końcem. */
         if (len) {
@@ -423,7 +458,9 @@ int main(int argc, char **argv)
     printf("%u strumieni, zmienionych %llu, bez miejsca %llu, uszkodzonych odrzuconych %llu\n", rounds, changed, full, broken);
     printf("%llu poleceń ze stanem, mieszanie wyłączone w %llu z %llu możliwych, test alfa dołożony w %llu z %llu\n", draws, off, could, on, zcould);
     printf("średnie pole w zmienionym strumieniu %llu pikseli\n", changed ? pixels / changed : 0);
+    printf("z teksturą bez mieszania %llu z %llu możliwych\n", tprims, tcould);
     if (off * 100 < could * 95 || !off) DIE("za mało wyłączonych");
+    if (tprims * 100 < tcould * 90 || tprims < rounds / 20) DIE("za mało wyłączonych z teksturą");
     if (on != zcould || !on) DIE("test alfa nie wszędzie, gdzie wolno");
     puts("OK");
     return 0;

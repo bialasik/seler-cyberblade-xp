@@ -1,5 +1,6 @@
 /*
- * ALPHA0.EXE: czy dołożony test alfa > 0 (opcja alphazero HAL-a, docs/46 etap 3) zostawia ten sam obraz i ten sam bufor Z.
+ * ALPHA0.EXE: czy opcje HAL-a oszczędzające mieszanie (docs/46) zostawiają ten sam obraz i ten sam bufor Z: alphazero (etap 3,
+ * dołożony test alfa > 0) i texopaque (etap 4, tekstury bez przezroczystych tekseli bez mieszania).
  *
  *   ALPHA0 [plik_wyników] [klatki] [opcje] [ziarno]
  *
@@ -8,11 +9,14 @@
  *       drugą teksturą. Każda klatka jest rysowana trzy razy: bez opcji, z opcją i jeszcze raz bez niej. Trzeci raz mówi, ile
  *       pikseli różni się bez powodu;
  *   s   to samo z buforem Z24S8 i szablonem (z16=0 w HAL.INI na czas próby);
- *   t   czas klatki 640x480x16 bez opcji i z opcją dla tekstur przezroczystych w całości, w połowie i wcale.
+ *   t   czas klatki 640x480x16 bez opcji i z opcją dla tekstur przezroczystych w całości, w połowie i wcale;
+ *   o   sprawdzana jest opcja texopaque (razem z c, s albo t). W trakcie klatek tekstury zmieniają treść na wszystkie sposoby:
+ *       Blt, BltFast, Load, Lock, GetDC, wypełnienie, kopia z innej tekstury, zniszczenie i utworzenie od nowa. Dozwolona różnica
+ *       to jeden stopień koloru, więc wynik podaje, ile pikseli różni się o 1 stopień, a ile bardziej.
  *
- * Opcję przełącza wpisem alphazero w HAL.INI: HAL czyta go przy pierwszym kontekście D3D, więc wystarcza utworzyć urządzenie od
+ * Opcję przełącza wpisem w HAL.INI: HAL czyta go przy pierwszym kontekście D3D, więc wystarcza utworzyć urządzenie od
  * nowa. Na czas próby wpisuje też gate=0 (bez usypiania). Na końcu wpisy znikają; plik przywraca i tak skrypt z Maca.
- * Kod wyjścia: 0 = bez różnic, 1 = różnice, inaczej numer kroku z błędem. Bez CRT. Kod własny.
+ * Kod wyjścia: 0 = bez różnic (przy o: większych niż jeden stopień), 1 = różnice, inaczej numer kroku z błędem. Bez CRT. Kod własny.
  */
 #include "bench.h"
 #include <ddraw.h>
@@ -37,8 +41,10 @@ static HRESULT g_hr;
 static LPDIRECTDRAW7 g_dd;
 static LPDIRECT3D7 g_d3d;
 static LPDIRECT3DDEVICE7 g_dev;
-static LPDIRECTDRAWSURFACE7 g_primary, g_back, g_z, g_tex[NT];
-static DDPIXELFORMAT g_pf[3], g_zpf;        /* 565, 1555, 4444 */
+static LPDIRECTDRAWSURFACE7 g_primary, g_back, g_z, g_tex[NT], g_sys[NT];   /* g_sys: bliźniaki w pamięci systemowej */
+static DDPIXELFORMAT g_pf[4], g_zpf;        /* 565, 1555, 4444, 8888 */
+static int g_opaque;                        /* opcja o */
+static const char *g_opt = "alphazero";
 static int g_have;
 static DWORD g_rnd, g_seed = 1;
 static WORD *g_keep;                        /* klatki pierwszego rysowania: kolor i Z */
@@ -80,6 +86,8 @@ static HRESULT CALLBACK tex_cb(LPDDPIXELFORMAT pf, LPVOID ctx)
         else
             i = pf->dwRGBAlphaBitMask == 0x8000 ? 1 : pf->dwRGBAlphaBitMask == 0xF000 ? 2 : -1;
     }
+    if ((pf->dwFlags & DDPF_RGB) && (pf->dwFlags & DDPF_ALPHAPIXELS) && pf->dwRGBBitCount == 32 && pf->dwRGBAlphaBitMask == 0xFF000000u)
+        i = 3;
     if (i >= 0) {
         g_pf[i] = *pf;
         g_have |= 1 << i;
@@ -124,6 +132,203 @@ static int texture(int t, int fmt, DWORD size, int zero)
         for (x = 0; x < size; x++)
             ((WORD *)((BYTE *)d.lpSurface + y * d.lPitch))[x] = c[(y / 8 * 8 + x / 8) & 1023];
     IDirectDrawSurface7_Unlock(g_tex[t], NULL);
+    return 0;
+}
+
+/* ---------- tryb o: tekstury, których treść się zmienia ---------- */
+
+#define FMT(t) ((t) % 3 == 2 && (g_have & 8) ? 3 : (t) % 3 == 1 ? 2 : 1)
+#define SIZE(t) ((t) & 1 ? 128u : 64u)
+#define LEVELS(t) ((t) % 4 == 3 ? 3 : 1)
+#define KEYED 5                             /* ta tekstura ma klucz koloru */
+
+static LPDIRECTDRAWSURFACE7 next_level(LPDIRECTDRAWSURFACE7 s)
+{
+    LPDIRECTDRAWSURFACE7 n = NULL;
+    DDSCAPS2 c;
+
+    ZeroMemory(&c, sizeof c);
+    c.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_MIPMAP;
+    if (FAILED(IDirectDrawSurface7_GetAttachedSurface(s, &c, &n)))
+        return NULL;
+    IDirectDrawSurface7_Release(n);         /* żyje razem z poziomem 0 */
+    return n;
+}
+
+static int make(int t, int sys)
+{
+    LPDIRECTDRAWSURFACE7 *s = sys ? &g_sys[t] : &g_tex[t];
+    DDSURFACEDESC2 d;
+    DDCOLORKEY k = { 0, 0 };
+
+    ZeroMemory(&d, sizeof d);
+    d.dwSize = sizeof d;
+    d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
+    d.dwWidth = d.dwHeight = SIZE(t);
+    d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | (sys ? DDSCAPS_SYSTEMMEMORY : DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM);
+    if (LEVELS(t) > 1) {
+        d.dwFlags |= DDSD_MIPMAPCOUNT;
+        d.dwMipMapCount = (DWORD)LEVELS(t);
+        d.ddsCaps.dwCaps |= DDSCAPS_COMPLEX | DDSCAPS_MIPMAP;
+    }
+    d.ddpfPixelFormat = g_pf[FMT(t)];
+    CHECK(sys ? 22 : 23, IDirectDraw7_CreateSurface(g_dd, &d, s, NULL));
+    if (t == KEYED && !sys)
+        CHECK(24, IDirectDrawSurface7_SetColorKey(*s, DDCKEY_SRCBLT, &k));
+    return 0;
+}
+
+/* Treść prostokąta: bloki 8x8 z losowym kolorem. kind 0: pełna alfa, 1: losowa, 2: pełna poza jednym tekselem. */
+static int content(LPDIRECTDRAWSURFACE7 s, int fmt, const RECT *r, int kind)
+{
+    DWORD x, y, w = (DWORD)(r->right - r->left), h = (DWORD)(r->bottom - r->top), ox = rnd(w), oy = rnd(h), c[64], a;
+    DDSURFACEDESC2 d;
+
+    for (x = 0; x < 64; x++) {
+        a = kind == 1 ? rnd(3) : 2;
+        c[x] = rnd(65536) << 16 | rnd(65536);
+        c[x] = fmt == 1 ? (c[x] & 0x7FFF) | (a ? 0x8000 : 0)
+             : fmt == 2 ? (c[x] & 0x0FFF) | (a == 2 ? 0xF000 : a ? rnd(16) << 12 : 0)
+                        : (c[x] & 0xFFFFFF) | (a == 2 ? 0xFF000000u : a ? rnd(256) << 24 : 0);
+    }
+    ZeroMemory(&d, sizeof d);
+    d.dwSize = sizeof d;
+    CHECK(25, IDirectDrawSurface7_Lock(s, (RECT *)r, &d, DDLOCK_WAIT, NULL));
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            a = c[(y / 8 * 5 + x / 8) & 63];
+            if (kind == 2 && x == ox && y == oy)
+                a &= fmt == 1 ? 0x7FFF : fmt == 2 ? 0x0FFF : 0xFFFFFF;
+            if (fmt == 3)
+                ((DWORD *)((BYTE *)d.lpSurface + y * d.lPitch))[x] = a;
+            else
+                ((WORD *)((BYTE *)d.lpSurface + y * d.lPitch))[x] = (WORD)a;
+        }
+    IDirectDrawSurface7_Unlock(s, d.lpSurface ? (RECT *)r : NULL);
+    return 0;
+}
+
+static int kind(void)
+{
+    DWORD k = rnd(8);
+    return k < 5 ? 0 : k < 7 ? 1 : 2;
+}
+
+/* Cała tekstura ze wszystkimi poziomami przez Blt albo, przy load, przez Load (TEXBLT w strumieniu poleceń). */
+static int upload(int t, int load)
+{
+    LPDIRECTDRAWSURFACE7 v = g_tex[t], s = g_sys[t];
+    DWORD size = SIZE(t);
+    int l, all = kind();
+
+    for (l = 0; l < LEVELS(t); l++, size /= 2) {
+        RECT r = { 0, 0, (LONG)size, (LONG)size };
+        if (content(s, FMT(t), &r, all && rnd(3) ? 0 : all) < 0)
+            return -1;
+        if (!load)
+            CHECK(26, IDirectDrawSurface7_Blt(v, NULL, s, NULL, DDBLT_WAIT, NULL));
+        s = next_level(s);
+        v = next_level(v);
+        if (l + 1 < LEVELS(t) && (!s || !v)) {
+            g_step = 27;
+            return -1;
+        }
+    }
+    if (load)
+        CHECK(28, IDirect3DDevice7_Load(g_dev, g_tex[t], NULL, g_sys[t], NULL, 0));
+    return 0;
+}
+
+static DWORD g_ways[10];                    /* udane zmiany treści każdego rodzaju */
+
+/* Jedna zmiana treści losowej tekstury. */
+static int alter(void)
+{
+    int t = (int)rnd(NT), how = (int)rnd(14), k = kind(), i, ok = 1;
+    DWORD size = SIZE(t), x = rnd(size / 8) * 8, y = rnd(size / 8) * 8, color = rnd(65536) << 16 | rnd(65536);
+    RECT part = { (LONG)x, (LONG)y, (LONG)(x + 8 + rnd((size - x) / 8) * 8), (LONG)(y + 8 + rnd((size - y) / 8) * 8) };
+    RECT all = { 0, 0, (LONG)size, (LONG)size };
+    DDBLTFX fx;
+    HDC dc;
+
+    if (how >= 9) {
+        how = 0;
+        if (upload(t, 0) < 0)
+            return -1;
+    } else if (how == 1) {
+        if (upload(t, 1) < 0)
+            return -1;
+    } else if (how == 2) {
+        if (content(g_sys[t], FMT(t), &all, k) < 0)
+            return -1;
+        CHECK(41, IDirectDrawSurface7_BltFast(g_tex[t], 0, 0, g_sys[t], &all, DDBLTFAST_WAIT));
+    } else if (how == 3) {
+        if (content(g_sys[t], FMT(t), &part, k) < 0)
+            return -1;
+        CHECK(42, IDirectDrawSurface7_Blt(g_tex[t], &part, g_sys[t], &part, DDBLT_WAIT, NULL));
+    } else if (how == 4 || how == 0) {
+        how = 4;
+        if (content(g_tex[t], FMT(t), rnd(2) ? &part : &all, k) < 0)
+            return -1;
+    } else if (how == 5) {
+        ok = SUCCEEDED(IDirectDrawSurface7_GetDC(g_tex[t], &dc));
+        if (ok) {
+            SetBkColor(dc, color & 0xFFFFFF);
+            ExtTextOutA(dc, 0, 0, ETO_OPAQUE, &part, "", 0, NULL);
+            IDirectDrawSurface7_ReleaseDC(g_tex[t], dc);
+        }
+    } else if (how == 6) {
+        ZeroMemory(&fx, sizeof fx);
+        fx.dwSize = sizeof fx;
+        fx.dwFillColor = FMT(t) == 3 ? color : color & 0xFFFF;
+        CHECK(44, IDirectDrawSurface7_Blt(g_tex[t], rnd(2) ? &part : NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx));
+    } else if (how == 7) {
+        for (i = (t + 1) % NT; i != t && (FMT(i) != FMT(t) || SIZE(i) != size); )
+            i = (i + 1) % NT;
+        ok = i != t && SUCCEEDED(IDirectDrawSurface7_Blt(g_tex[t], &all, g_tex[i], &all, DDBLT_WAIT, NULL));
+    } else {                                /* nowa tekstura zwykle dostaje miejsce po starej */
+        for (i = 0; i < 2; i++)
+            IDirect3DDevice7_SetTexture(g_dev, (DWORD)i, NULL);
+        IDirectDrawSurface7_Release(g_tex[t]);
+        g_tex[t] = NULL;
+        if (make(t, 0) < 0)
+            return -1;
+        if (rnd(2) ? upload(t, 0) < 0 : content(g_tex[t], FMT(t), &all, k) < 0)
+            return -1;
+        if (LEVELS(t) > 1 && upload(t, (int)rnd(2)) < 0)
+            return -1;
+        for (i = 0; i < 2; i++)
+            IDirect3DDevice7_SetTexture(g_dev, (DWORD)i, g_tex[rnd(NT)]);
+    }
+    g_ways[how] += (DWORD)ok;
+    return 0;
+}
+
+/* Jednakowy początek każdego rysowania serii. */
+static int start_textures(int timed)
+{
+    static const int kinds[3] = { 0, 1, 0 };
+    int t;
+
+    g_rnd = g_seed * 2654435761u;
+    for (t = 0; t < NT; t++) {
+        RECT r = { 0, 0, (LONG)SIZE(t), (LONG)SIZE(t) };
+        if (!g_sys[t] && make(t, 1) < 0)
+            return -1;
+        if (g_tex[t])
+            IDirectDrawSurface7_Release(g_tex[t]);
+        g_tex[t] = NULL;
+        if (make(t, 0) < 0)
+            return -1;
+        if (!timed || t > 2) {
+            if (upload(t, 0) < 0)
+                return -1;
+        } else {
+            if (content(g_sys[t], FMT(t), &r, kinds[t]) < 0)
+                return -1;
+            CHECK(29, IDirectDrawSurface7_Blt(g_tex[t], NULL, g_sys[t], NULL, DDBLT_WAIT, NULL));
+        }
+    }
     return 0;
 }
 
@@ -186,10 +391,14 @@ static void change(void)
     static const DWORD dst[] = { D3DBLEND_INVSRCALPHA, D3DBLEND_INVSRCALPHA, D3DBLEND_ONE, D3DBLEND_ONE, D3DBLEND_SRCCOLOR, D3DBLEND_ZERO };
     DWORD i = rnd(2);
 
-    switch (rnd(18)) {
+    switch (rnd(g_opaque ? 22 : 18)) {
+    case 18: TS(0, MIPFILTER, 1 + rnd(3)); break;
+    case 19: TS(0, ADDRESS, rnd(4) ? 1 + rnd(3) : D3DTADDRESS_BORDER); TS(0, BORDERCOLOR, rnd(2) ? 0 : ~0u); break;
+    case 20: RS(COLORKEYENABLE, rnd(2)); break;
+    case 21: RS(ALPHABLENDENABLE, TRUE); RS(SRCBLEND, D3DBLEND_SRCALPHA); RS(DESTBLEND, D3DBLEND_INVSRCALPHA); break;
     case 0:  RS(ALPHABLENDENABLE, rnd(5) != 0); break;
-    case 1:  RS(SRCBLEND, src[rnd(5)]); break;
-    case 2:  RS(DESTBLEND, dst[rnd(6)]); break;
+    case 1:  RS(SRCBLEND, src[rnd(g_opaque ? 4 : 5)]); break;
+    case 2:  RS(DESTBLEND, dst[rnd(6)]); break;             /* z o bez mnożenia razy 2, które powiększa różnice */
     case 3:  RS(ZWRITEENABLE, !rnd(3)); break;
     case 4:  RS(ZENABLE, rnd(3) != 0); break;
     case 5:  RS(ZFUNC, rnd(3) ? D3DCMP_LESSEQUAL : 1 + rnd(8)); break;
@@ -232,6 +441,9 @@ static int frame(DWORD seed)
     RS(DITHERENABLE, FALSE); RS(FOGENABLE, FALSE); RS(FOGCOLOR, 0); RS(SPECULARENABLE, FALSE); RS(STENCILENABLE, FALSE);
     TS(0, MINFILTER, D3DTFN_LINEAR); TS(0, MAGFILTER, D3DTFG_LINEAR); TS(0, ALPHAOP, D3DTOP_MODULATE);
     TS(1, COLOROP, D3DTOP_DISABLE); TS(1, ALPHAOP, D3DTOP_DISABLE);
+    if (g_opaque) {
+        TS(0, MIPFILTER, D3DTFP_NONE); TS(0, ADDRESS, D3DTADDRESS_WRAP); TS(0, BORDERCOLOR, 0); RS(COLORKEYENABLE, FALSE);
+    }
     IDirect3DDevice7_SetTexture(g_dev, 0, g_tex[rnd(NT)]);
     IDirect3DDevice7_SetTexture(g_dev, 1, g_tex[rnd(NT)]);
     CHECK(50, IDirect3DDevice7_Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | (g_stencil ? D3DCLEAR_STENCIL : 0),
@@ -240,11 +452,16 @@ static int frame(DWORD seed)
     for (i = 0; i < 48; i++) {
         for (n = (int)rnd(4); n--; )
             change();
+        if (g_opaque && !rnd(6) && alter() < 0)
+            return -1;
         for (k = 0; k < 4; k++) {
             z[k] = (float)rnd(1000) / 1000.0f;
             c[k] = rnd(65536) << 8 | rnd(256) | (rnd(3) ? 255 : rnd(256)) << 24;
         }
-        if (!rnd(6))                        /* cały prostokąt przezroczysty */
+        if (g_opaque && rnd(4))             /* cały prostokąt nieprzezroczysty: o przezroczystości decyduje tekstura */
+            for (k = 0; k < 4; k++)
+                c[k] |= 0xFF000000u;
+        else if (!rnd(6))                   /* cały prostokąt przezroczysty */
             for (k = 0; k < 4; k++)
                 c[k] &= 0xFFFFFF;
         n = (int)rnd(AW - 64);
@@ -289,11 +506,23 @@ static int differ(const WORD *a, const WORD *b, DWORD words, DWORD *px)
     return n != 0;
 }
 
+/* Największa różnica składowej 565 w stopniach (zielony ma 6 bitów, więc jego dwa stopnie liczą się jak jeden). */
+static DWORD steps(DWORD a, DWORD b)
+{
+    int r = (int)(a >> 11) - (int)(b >> 11), g = (int)(a >> 5 & 63) - (int)(b >> 5 & 63), c = (int)(a & 31) - (int)(b & 31);
+
+    r = r < 0 ? -r : r;
+    g = ((g < 0 ? -g : g) + 1) / 2;
+    c = c < 0 ? -c : c;
+    r = r > g ? r : g;
+    return (DWORD)(r > c ? r : c);
+}
+
 /* Razem z buforem Z klatka to 160 albo 320 KB na kolor i Z16 albo Z24S8. */
 static int images(DWORD frames)
 {
     static const char *const names[3] = { "bez opcji", "z opcja", "bez opcji, powtorka" };
-    DWORD zbpp = g_stencil ? 32 : 16, words = AW * AH * (1 + zbpp / 16), f, px[2], n[2];
+    DWORD zbpp = g_stencil ? 32 : 16, words = AW * AH * (1 + zbpp / 16), f, px[2], n[2], h[4], i;
     WORD *now_ = VirtualAlloc(NULL, words * 2, MEM_COMMIT, PAGE_READWRITE);
     int pass, bad = 0;
 
@@ -303,10 +532,11 @@ static int images(DWORD frames)
         return -1;
     }
     for (pass = 0; pass < 3; pass++) {
-        ini("alphazero", pass == 1 ? "1" : "0");
-        if (device() < 0)
+        ini(g_opt, pass == 1 ? "1" : "0");
+        if (device() < 0 || (g_opaque && start_textures(0) < 0))
             return -1;
         px[0] = px[1] = n[0] = n[1] = 0;
+        ZeroMemory(h, sizeof h);
         mark((DWORD)pass + 1);
         for (f = 0; f < frames; f++) {
             WORD *to = pass ? now_ : g_keep + f * words, *was = g_keep + f * words;
@@ -316,7 +546,16 @@ static int images(DWORD frames)
                 int a = differ(was, to, AW * AH, &px[0]), b = differ(was + AW * AH, to + AW * AH, words - AW * AH, &px[1]);
                 n[0] += (DWORD)a;
                 n[1] += (DWORD)b;
-                if (pass == 1 && (a || b))
+                if (g_opaque) {
+                    DWORD big = 0, st;
+                    for (i = 0; i < AW * AH; i++) {
+                        st = was[i] == to[i] ? 0 : steps(was[i], to[i]);
+                        h[st > 3 ? 3 : st]++;
+                        big += st > 1;
+                    }
+                    if (big)
+                        out("  %s, klatka %lu: %lu pikseli rozni sie o wiecej niz stopien\r\n", names[pass], f, big);
+                } else if (pass == 1 && (a || b))
                     out("  klatka %lu: rozny %s%s\r\n", f, a ? "obraz " : "", b ? "Z" : "");
             }
             CHECK(62, IDirectDrawSurface7_Flip(g_primary, NULL, DDFLIP_WAIT | DDFLIP_NOVSYNC));
@@ -325,8 +564,10 @@ static int images(DWORD frames)
         drop_device();
         if (pass) {
             out("%s: klatek %lu, z innym obrazem %lu (%lu pikseli), z innym Z %lu (%lu slow)\r\n", names[pass], frames, n[0], px[0], n[1], px[1]);
+            if (g_opaque)
+                out("  roznica o 1 stopien %lu, o 2 %lu, wieksza %lu pikseli\r\n", h[1], h[2], h[3]);
             if (pass == 1)
-                bad = n[0] || n[1];
+                bad = g_opaque ? h[2] || h[3] : n[0] || n[1];
         }
     }
     return bad;
@@ -374,7 +615,7 @@ static int fill(int what)
 
     CHECK(80, IDirect3DDevice7_Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0x406080, 1.0f, 0));
     CHECK(81, IDirect3DDevice7_BeginScene(g_dev));
-    IDirect3DDevice7_SetTexture(g_dev, 0, g_tex[what > 2 ? 1 : what]);
+    IDirect3DDevice7_SetTexture(g_dev, 0, g_tex[what > 2 ? !g_opaque : what]);
     for (i = 0; i < (what > 2 ? 400 : 8); i++) {
         if (what > 2)
             RS(ALPHABLENDENABLE, i & 1);
@@ -390,13 +631,15 @@ static int fill(int what)
 
 static int timing(DWORD frames)
 {
-    static const char *const names[4] = { "przezroczysta w calosci", "przezroczysta w polowie", "nieprzezroczysta", "400 zmian stanu" };
+    static const char *const zero[4] = { "przezroczysta w calosci", "przezroczysta w polowie", "nieprzezroczysta", "400 zmian stanu" };
+    static const char *const full[4] = { "nieprzezroczysta 1555", "z przezroczystymi 4444", "nieprzezroczysta 8888", "400 zmian stanu" };
+    const char *const *names = g_opaque ? full : zero;
     DWORD t[2][4], f;
     int on, what;
 
     for (on = 0; on < 2; on++) {
-        ini("alphazero", on ? "1" : "0");
-        if (device() < 0)
+        ini(g_opt, on ? "1" : "0");
+        if (device() < 0 || (g_opaque && start_textures(1) < 0))
             return -1;
         RS(ZWRITEENABLE, FALSE);
         RS(SRCBLEND, D3DBLEND_SRCALPHA);
@@ -469,11 +712,11 @@ static int init(int timed)
         return -1;
     CHECK(15, IDirect3DDevice7_EnumTextureFormats(g_dev, tex_cb, NULL));
     drop_device();
-    if (g_have != 7) {
+    if ((g_have & 7) != 7) {
         g_step = 16;
         return -1;
     }
-    for (i = 0; i < NT; i++)
+    for (i = 0; i < NT && !g_opaque; i++)
         if (texture(i, timed ? 1 : i == 0 ? 0 : i % 2 + 1, timed || i & 1 ? 128 : 64, timed ? (i == 0 ? 8 : i == 1 ? 4 : 0) : -1) < 0)
             return -1;
     return 0;
@@ -501,17 +744,20 @@ void WinMainCRTStartup(void)
             for (; *a; a++) {
                 timed |= *a == 't';
                 g_stencil |= *a == 's';
+                g_opaque |= *a == 'o';
             }
         }
     }
     if (bench_open(path))
         ExitProcess(99);
-    out("ALPHA0: %s, klatek %lu, ziarno %lu\r\n", timed ? "czas" : g_stencil ? "obraz i Z24S8" : "obraz i Z16", frames, g_seed);
+    if (g_opaque)
+        g_opt = "texopaque";
+    out("ALPHA0: %s, %s, klatek %lu, ziarno %lu\r\n", g_opt, timed ? "czas" : g_stencil ? "obraz i Z24S8" : "obraz i Z16", frames, g_seed);
     g_rnd = g_seed * 2654435761u;
     ini("gate", "0");
-    ini("alphazero", "0");
+    ini(g_opt, "0");
     r = init(timed);
-    if (!r && !timed && !g_stencil)
+    if (!r && !timed && !g_stencil && !g_opaque)
         r = zprobe();
     if (!r)
         r = timed ? timing(frames) : images(frames);
@@ -519,11 +765,14 @@ void WinMainCRTStartup(void)
         out("BLAD: krok %d, hr %08lx\r\n", g_step, (DWORD)g_hr);
     drop_device();
     ini("gate", NULL);
-    ini("alphazero", NULL);
+    ini(g_opt, NULL);
     if (g_dd) {
         IDirectDraw7_RestoreDisplayMode(g_dd);
         IDirectDraw7_SetCooperativeLevel(g_dd, g_hwnd, DDSCL_NORMAL);
     }
+    if (g_opaque && !timed)
+        out("zmiany tresci: Blt %lu, Load %lu, BltFast %lu, czesc %lu, Lock %lu, GetDC %lu, wypelnienie %lu, z karty %lu, od nowa %lu\r\n",
+            g_ways[0], g_ways[1], g_ways[2], g_ways[3], g_ways[4], g_ways[5], g_ways[6], g_ways[7], g_ways[8]);
     out("koniec\r\n");
     bench_close();
     ExitProcess(r < 0 ? (UINT)g_step : (UINT)r);

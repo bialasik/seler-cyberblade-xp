@@ -1,5 +1,5 @@
-/* Poprawki strumienia poleceń DrawPrimitives2: bez zbędnego mieszania (opcje opaque, docs/44, krok 3, i alphazero, docs/46,
- * etap 3) i bez trójkątów, na których staje układ (opcja guard, docs/45).
+/* Poprawki strumienia poleceń DrawPrimitives2: bez zbędnego mieszania (opcje opaque, docs/44, krok 3, alphazero i texopaque,
+ * docs/46, etapy 3 i 4) i bez trójkątów, na których staje układ (opcja guard, docs/45).
  * Sam parser, bez Windows i bez dostępu do układu: hal/tests/ sprawdza go na Macu. */
 #ifndef DP2_H
 #define DP2_H
@@ -17,6 +17,13 @@ typedef struct DP2STATE {
     uint32_t edge;                  /* EDGEANTIALIAS */
     uint32_t zwrite, stencil;       /* ZWRITEENABLE, STENCILENABLE */
     uint32_t atest, aref, afunc;    /* ALPHATESTENABLE, ALPHAREF, ALPHAFUNC */
+    /* Dla DP2_TEX: */
+    uint32_t handle;                /* uchwyt tekstury ustawionej na stopniu 0 albo 0 */
+    uint32_t alphaop, aarg1, aarg2; /* D3DTSS_ALPHAOP, ALPHAARG1, ALPHAARG2 stopnia 0 */
+    uint32_t next;                  /* D3DTSS_COLOROP stopnia 1 */
+    uint32_t border;                /* 0: na pewno żadne adresowanie BORDER */
+    uint32_t mixed;                 /* na początku 0; 1: argumenty alfy są nieznane */
+    uint32_t known;                 /* na początku 0; 1 i 2: wynik DP2IN.full dla handle (nie, tak) */
 } DP2STATE;
 
 typedef struct DP2IN {
@@ -24,6 +31,8 @@ typedef struct DP2IN {
     uint32_t len;                   /* ich długość w bajtach */
     const uint8_t *vtx;             /* wierzchołki przekształcone (XYZRHW); dla DP2_OPAQUE DIFFUSE pod +0x10 */
     uint32_t nvtx, stride;
+    int (*full)(void *u, uint32_t handle);  /* tylko DP2_TEX: 1, gdy tekstura nie ma tekseli z alfą mniejszą od pełnej */
+    void *u;
 } DP2IN;
 
 /* Polecenia: stała długość, bajty na element, rodzaj, wierzchołki na element. Tablica zamiast switch, bo każde polecenie przechodzi tędy kilka razy. */
@@ -77,6 +86,7 @@ typedef struct DP2OUT {
     uint32_t nins, ins[DP2_MAXINS]; /* wstawki: przesunięcia w nowym strumieniu */
     uint32_t ilen[DP2_MAXINS];      /* i ich długości */
     uint32_t prims;                 /* polecenia rysowania bez mieszania */
+    uint32_t tprims;                /* w tym z teksturą */
     uint32_t tris;                  /* ich trójkąty */
     uint32_t px;                    /* dp2_blend: ich pole na ekranie w pikselach, w przybliżeniu */
     uint32_t zprims, zpx;           /* polecenia z dołożonym testem alfa i ich pole */
@@ -92,9 +102,11 @@ typedef struct DP2OUT {
  * zawsze taki, jak ustawiła gra. what: */
 #define DP2_OPAQUE 1u               /* trójkąty bez tekstury z alfą 255: bez mieszania i ditheringu */
 #define DP2_ZERO   2u               /* mieszanie z teksturą: test alfa > 0, czyli bez pikseli, które nic nie zmieniają */
+#define DP2_TEX    4u               /* to samo co DP2_OPAQUE dla nieprzezroczystych tekstur. Obraz zmienia się o najwyżej jeden stopień
+                                     * koloru: filtr układu zaniża alfę 255 do 253 (docs/08), więc z mieszaniem przebija trochę tła */
 int dp2_blend(const DP2IN *in, const DP2STATE *start, uint32_t what, uint8_t *buf, uint32_t cap, DP2OUT *out);
 
-/* Samoczynne wyłączanie opcji opaque i alphazero. Sprawdzanie kosztuje procesor przy każdym wywołaniu, a zysk ma tylko układ i
+/* Samoczynne wyłączanie opcji opaque, alphazero i texopaque. Sprawdzanie kosztuje procesor przy każdym wywołaniu, a zysk ma tylko układ i
  * tylko na niektórych pikselach. Bramka porównuje jedno z drugim w oknie kilku klatek i pilnuje, żeby układ w ogóle był
  * hamulcem: gdy w większości klatek skończył poprzednią, zanim procesor zbudował następną, zysku nie ma. Gdy się nie opłaca,
  * usypia sprawdzanie i po kilku sekundach próbuje przez jedno okno znowu. Okno liczy klatki (Flip albo Blt na ekran); w grze

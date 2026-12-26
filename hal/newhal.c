@@ -29,6 +29,7 @@
 #include "tridev.h"
 #include "dp2.h"
 #include "texblt.h"
+#include "texalpha.h"
 #include "kick.h"
 #include "measure.h"
 #include "newhal.h"
@@ -673,13 +674,16 @@ static void ctx_forget(ULONG_PTR h)
             g_ctx[i].h = 0;
 }
 
-/* ---------- opaque i alphazero: Direct3D bez zbędnego mieszania (dp2.h, docs/44, krok 3, docs/46, etap 3) ---------- */
+/* ---------- opaque, alphazero i texopaque: Direct3D bez zbędnego mieszania (dp2.h, docs/44, krok 3, docs/46, etapy 3 i 4) ---------- */
 
 /* Kontekst oryginału 6.50.6046 (FUN_b00c41f0, FUN_b00c5a30, FUN_b00c0cc0): stan, który naprawdę
  * obowiązuje. Czytamy go przy każdym wywołaniu, więc nie śledzimy bloków stanów ani błędów. */
 #define CTX_RS(n)    (0x48u + (n) * 4)      /* zapamiętane D3DRENDERSTATE */
 #define CTX_TSS0(n)  (0x2A8u + (n) * 4)     /* zapamiętane D3DTSS stopnia 0 */
+#define CTX_TSS(n, k) (CTX_TSS0(k) + (n) * CTX_TSS_SIZE)
+#define CTX_TSS_SIZE 0x64u                  /* bajty stanów jednego stopnia */
 #define CTX_TEX0     0x434u                 /* tekstura stopnia 0 albo 0 */
+#define CTX_ADDR0    0x3ECu                 /* adresowanie stopnia 0; bity 14 i 15: ramka V i U */
 #define CTX_APPFLAGS 0x2A4u                 /* wyjątki oryginału dla poszczególnych gier; bit 5: próg testu alfa o 1 mniejszy */
 #define CTX_3DEN     0x4F4u                 /* przyszłe 0x2C04; bit 0 dithering, 1 mieszanie, 15 test alfa, 19 zapis Z */
 #define CTX_STEN     0x4F0u                 /* przyszłe 0x2C00; bit 8 szablon */
@@ -691,21 +695,26 @@ static BYTE g_dp2_buf[DP2_BUF];             /* wspólny: DrawPrimitives2 trzyma 
 static volatile LONG g_dp2_lock;            /* a gdyby ktoś nie trzymał, idzie bez zmian */
 /* Od pierwszego kontekstu: wywołania, zmienione, bez zmian z powodu stanu wejścia, nieznanego
  * polecenia albo braku miejsca; polecenia i trójkąty bez mieszania, wstawki. */
-static DP2GATE g_dp2_gate;                  /* obie opcje same się wyłączają w grach, w których się nie opłacają */
+#define NEW_BLEND (NEW_OPAQUE | NEW_ALPHAZERO | NEW_TEXOPAQUE)
+static DP2GATE g_dp2_gate;                  /* te opcje same się wyłączają w grach, w których się nie opłacają */
 static DWORD g_dp2_n, g_dp2_changed, g_dp2_skipped, g_dp2_unknown, g_dp2_prims, g_dp2_tris, g_dp2_ins;
 static DWORD g_gate_busy;                   /* przy którejś próbie pokazania tej klatki układ jeszcze pracował */
 static DWORD g_dp2_gated;                   /* 0 ([new] gate=0, do prób): sprawdzać zawsze */
 static DWORD g_dp2_zcalls, g_dp2_zprims;    /* alphazero: wywołania i polecenia rysowania z dołożonym testem alfa */
+static DWORD g_dp2_tprims;                  /* texopaque: polecenia rysowania z teksturą bez mieszania */
 /* guard: wywołania z czymś poza zakresem, przycięte trójkąty i odcinki, wywołania, których nie dało się poprawić. */
 static DWORD g_guard_calls, g_guard_tris, g_guard_failed, g_guard_seen;
 
 static void texup_params(void);
+static void ta_params(void);
+static void ta_event(void);
 
 static void opaque_params(void)
 {
     TRIDEV_RING *ring = measure_ring();
 
     texup_params();
+    ta_params();
     g_groups &= ~(NEW_OPAQUE | NEW_GUARD | NEW_ALPHAZERO);
     if (GetPrivateProfileIntA("new", "opaque", 1, MODE_FILE))
         g_groups |= NEW_OPAQUE;
@@ -721,7 +730,7 @@ static void opaque_params(void)
         ring->new_groups = new_groups();
     g_dp2_lock = 0;
     g_dp2_n = g_dp2_changed = g_dp2_skipped = g_dp2_unknown = 0;
-    g_dp2_prims = g_dp2_tris = g_dp2_ins = g_dp2_zcalls = g_dp2_zprims = 0;
+    g_dp2_prims = g_dp2_tris = g_dp2_ins = g_dp2_zcalls = g_dp2_zprims = g_dp2_tprims = 0;
 }
 
 static void opaque_event(void)
@@ -730,7 +739,7 @@ static void opaque_event(void)
         g_guard_seen = g_guard_calls;
         measure_event(TRIDEV_T_GUARD, g_dp2_n, g_guard_calls, g_guard_tris, g_guard_failed);
     }
-    if ((g_groups & (NEW_OPAQUE | NEW_ALPHAZERO)) && g_dp2_n) {
+    if ((g_groups & NEW_BLEND) && g_dp2_n) {
         measure_event(TRIDEV_T_OPAQUE, g_dp2_n, g_dp2_changed,
                       (g_dp2_skipped > 0xFFFF ? 0xFFFF : g_dp2_skipped) << 16
                       | (g_dp2_unknown > 0xFFFF ? 0xFFFF : g_dp2_unknown), g_dp2_tris);
@@ -738,6 +747,8 @@ static void opaque_event(void)
                       g_dp2_gate.calls, g_dp2_gate.px);
         if (g_groups & NEW_ALPHAZERO)
             measure_event(TRIDEV_T_ALPHAZERO, g_dp2_n, g_dp2_zcalls, g_dp2_zprims, g_dp2_ins);
+        if (g_groups & NEW_TEXOPAQUE)
+            ta_event();
     }
 }
 
@@ -784,7 +795,7 @@ static int kick_ready(void)
  * jest hamulcem. Flip i Blt bywają ponawiane (WASSTILLDRAWING), a układ mógł skończyć między próbami, więc liczy się każda. */
 static void gate_before(void)
 {
-    if (g_contexts && (g_groups & (NEW_OPAQUE | NEW_ALPHAZERO)) && !g_dp2_gate.asleep && !g_gate_busy)
+    if (g_contexts && (g_groups & NEW_BLEND) && !g_dp2_gate.asleep && !g_gate_busy)
         g_gate_busy = (rd(R_LIST) & LIST_BUSY) || (rd(R_ENGINE) & ENG_ALL_IDLE) != ENG_ALL_IDLE;
 }
 
@@ -792,10 +803,10 @@ static void gate_after(void)
 {
     TRIDEV_RING *ring;
 
-    if (g_contexts && (g_groups & (NEW_OPAQUE | NEW_ALPHAZERO)))
+    if (g_contexts && (g_groups & NEW_BLEND))
         dp2_gate_flip(&g_dp2_gate, (int)g_gate_busy);
     g_gate_busy = 0;
-    if (g_contexts && (g_groups & (NEW_OPAQUE | NEW_ALPHAZERO | NEW_GUARD)) && (ring = measure_ring()) && ring->events)
+    if (g_contexts && (g_groups & (NEW_BLEND | NEW_GUARD)) && (ring = measure_ring()) && ring->events)
         opaque_event();
 }
 
@@ -872,7 +883,6 @@ static void kick(int closed)
  * 6 pitch, 8 flagi formatu, 15 bity na piksel, 16 adres, 17 opis tekstury albo 0. Opis: 3 liczba poziomów, od 0x1B
  * pitch, od 0x27 szerokość, od 0x33 wysokość (bity 0-11, wyżej log2), 0x40 uchwyt palety, od 0x44 adresy poziomów. */
 #define CTX_HANDLES  0x5E8u                 /* -> tablica wpisów: [0] liczba, [uchwyt] wpis */
-#define CTX_TSS_SIZE 0x64u                  /* bajty stanów jednego stopnia */
 
 static TEXUP g_tu;
 static DWORD g_tu_cur;                      /* CURBUF przy ostatnim tu_ring */
@@ -994,7 +1004,144 @@ static void tup_touch(void *u, uintptr_t dst)
     tb_touch(&g_tb, dst);
 }
 
-static const TUOPS k_tup = { tup_entry, tup_bound, tup_describe, tup_idle, tup_wait, tup_copy, tup_link, tup_touch };
+/* ---------- texopaque: nieprzezroczyste tekstury (texalpha.h, docs/46 etap 4) ---------- */
+
+#define TA_RATE 8192                        /* najwyżej tyle bajtów na ms czyta sprawdzanie alfy: ok. 1% procesora */
+#define TA_SAVE (16 << 20)                  /* zapas na ładowanie poziomu */
+
+static TEXALPHA g_ta;
+static DWORD g_ta_stream;                   /* numer wywołania DrawPrimitives2, nigdy nie zerowany */
+static unsigned long long g_ta_time;        /* do tej chwili uzupełniony jest g_ta.credit */
+
+static void ta_refill(void)
+{
+    unsigned long long now = rdtsc(), dt = now - g_ta_time, ms;
+
+    if (dt < g_cyc_ms)
+        return;
+    ms = dt / g_cyc_ms;
+    g_ta_time = ms > TA_SAVE / TA_RATE ? now : g_ta_time + ms * g_cyc_ms;
+    if (ms > TA_SAVE / TA_RATE)
+        ms = TA_SAVE / TA_RATE;
+    g_ta.credit += (int32_t)ms * TA_RATE;
+    if (g_ta.credit > TA_SAVE)
+        g_ta.credit = TA_SAVE;
+}
+
+/* Bity alfy formatu powtórzone do 32 bitów. 0: bez alfy albo format, którego nie sprawdzamy (paleta, DXT). */
+static DWORD ta_mask(DWORD flags, DWORD bpp, DWORD a)
+{
+    if (!(flags & DDPF_RGB) || !(flags & DDPF_ALPHAPIXELS)
+        || (flags & (DDPF_FOURCC | DDPF_PALETTEINDEXED4 | DDPF_PALETTEINDEXED8 | DDPF_ZBUFFER)))
+        return 0;
+    return bpp == 16 && (a == 0x8000 || a == 0xF000) ? a | a << 16 : bpp == 32 && a == 0xFF000000u ? a : 0;
+}
+
+/* Tekstura w pamięci karty, której treść się zmieni: jej adres, inaczej 0. */
+static DWORD ta_surf(LPDDRAWI_DDRAWSURFACE_LCL l)
+{
+    return (g_groups & NEW_TEXOPAQUE) && l && (l->ddsCaps.dwCaps & DDSCAPS_TEXTURE)
+           && !(l->ddsCaps.dwCaps & DDSCAPS_SYSTEMMEMORY) && l->lpGbl ? (DWORD)l->lpGbl->fpVidMem : 0;
+}
+
+/* Adres poziomu l z wpisu q (z opisem t) taki, jaki zna DirectDraw: tekstura z puli texblt ma we wpisie inny. */
+static DWORD ta_home(const DWORD *q, const DWORD *t, DWORD l)
+{
+    DWORD at = t[0x44 + l], i;
+
+    if (!l && g_tb.nres && at - (DWORD)g_tb.pool < TB_PAGES * TB_PAGE)
+        for (i = 0; i < TB_RES; i++)
+            if (g_tb.res[i].entry == (uintptr_t)q)
+                return (DWORD)g_tb.res[i].home;
+    return at;
+}
+
+/* TEXBLT w strumieniu; dst i src: wpisy tekstur. */
+static void tup_wrote(void *u, uintptr_t dst, uintptr_t src, uint32_t level, const uint8_t *p, uint32_t sp, uint32_t bytes,
+                      uint32_t rows, int whole)
+{
+    const DWORD *d = (const DWORD *)dst, *s = (const DWORD *)src, *t = (const DWORD *)d[17];
+    DWORD i, n, m;
+
+    (void)u;
+    if (!(g_groups & NEW_TEXOPAQUE) || !t)
+        return;
+    if (!s) {
+        n = t[3] ? t[3] : 1;
+        for (i = 0; i < n && i < TU_LEVELS; i++)
+            ta_lose(&g_ta, ta_home(d, t, i));
+        return;
+    }
+    m = ta_mask(d[8], d[10], d[14]);
+    if (m && m != ta_mask(s[8], s[10], s[14]))
+        m = 0;
+    if (m)
+        ta_refill();
+    ta_put(&g_ta, ta_home(d, t, level), m, p, sp, bytes, rows, whole, g_ta_stream);
+}
+
+/* DP2IN.full: tekstura bez alfy albo z samą pełną we wszystkich poziomach. Kody formatu układu, docs/08. */
+static int ta_full(void *u, uint32_t h)
+{
+    const DWORD *q = (const DWORD *)tup_entry(u, h), *t = q ? (const DWORD *)q[17] : NULL;
+    DWORD i, n, fmt;
+    int full = 1;
+
+    if (!t || t[8] || t[10] || !(q[2] & (DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM | DDSCAPS_NONLOCALVIDMEM)))
+        return 0;                           /* klucz koloru, mapa sześcienna */
+    fmt = t[0x0B] & 0x3F;
+    if (fmt == 0x20 || fmt == 0x21 || fmt == 0x24)
+        return 1;                           /* X1R5G5B5, R5G6B5, X8R8G8B8 */
+    n = t[3] ? t[3] : 1;
+    if ((fmt != 0x22 && fmt != 0x23 && fmt != 0x25) || (q[2] & DDSCAPS_3DDEVICE) || n > TU_LEVELS)
+        return 0;                           /* po teksturze z 3DDEVICE gra może rysować */
+    for (i = 0; i < n; i++)                 /* bez przerywania: ta_opaque zapamiętuje, że poziom jest potrzebny */
+        full &= ta_opaque(&g_ta, ta_home(q, t, i), g_ta_stream);
+    return full;
+}
+
+/* Strumień, którego texup nie przejrzało: czy zmienia tekstury (TEXBLT)? Wtedy nic już nie wiadomo. */
+static void ta_unseen(const D3DHAL_DRAWPRIMITIVES2DATA *d)
+{
+    static DP2WALK w;
+    LPDDRAWI_DDRAWSURFACE_LCL cs = d->lpDDCommands;
+    const BYTE *p;
+    DWORD i;
+
+    if (!cs || !cs->lpGbl || !cs->lpGbl->fpVidMem || (d->dwFlags & D3DHALDP2_EXECUTEBUFFER))
+        goto lost;
+    p = (const BYTE *)cs->lpGbl->fpVidMem + d->dwCommandOffset;
+    if (!dp2_walk(p, d->dwCommandLength, vertex_stride(d->dwVertexType), &w) || w.nstate > DP2_MAXSTATE)
+        goto lost;
+    for (i = 0; i < w.nstate; i++)
+        if (p[w.state[i] & ~DP2_DREW] == D3DDP2OP_TEXBLT)
+            goto lost;
+    return;
+lost:
+    ta_reset(&g_ta);
+}
+
+static void ta_event(void)
+{
+    measure_event(TRIDEV_T_TEXOPAQUE, g_dp2_tprims, g_ta.n[TA_FULL], g_ta.n[TA_ALPHA],
+                  (g_ta.n[TA_SKIPPED] > 0xFFFF ? 0xFFFF : g_ta.n[TA_SKIPPED]) << 16 | (g_ta.n[TA_BYTES] >> 20 & 0xFFFF));
+}
+
+/* Przy pierwszym DriverInit i przy pierwszym kontekście: gra może wgrać tekstury, zanim go utworzy. */
+static void ta_params(void)
+{
+    int on = g_orig && (g_groups & NEW_LOCK) && (g_groups & NEW_BLT) && GetPrivateProfileIntA("new", "texup", 2, MODE_FILE)
+             && GetPrivateProfileIntA("new", "texopaque", 0, MODE_FILE);
+
+    if (on && !(g_groups & NEW_TEXOPAQUE)) {
+        ta_reset(&g_ta);
+        g_ta.credit = TA_SAVE;
+        g_ta_time = rdtsc();
+    }
+    g_groups = (g_groups & ~NEW_TEXOPAQUE) | (on ? NEW_TEXOPAQUE : 0);
+}
+
+static const TUOPS k_tup = { tup_entry, tup_bound, tup_describe, tup_idle, tup_wait, tup_copy, tup_link, tup_touch, tup_wrote };
 
 /* Numer listy, do której pisze oryginał, i ostatniej uruchomionej, z jego pierścienia. 0: pierścień inny niż oczekiwany. */
 static DWORD tup_ring(DWORD *running)
@@ -1269,9 +1416,9 @@ static int dp2_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in)
     return 1;
 }
 
-/* Które z poprawek what (DP2_OPAQUE, DP2_ZERO) stan kontekstu dopuszcza. Zapamiętane stany muszą zgadzać się z tym, co
+/* Które z poprawek what (DP2_OPAQUE, DP2_ZERO, DP2_TEX) stan kontekstu dopuszcza. Zapamiętane stany muszą zgadzać się z tym, co
  * oryginał wpisze do układu: przywracamy je z pamięci, więc inaczej wyszedłby inny stan niż przed wstawką. */
-static uint32_t blend_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2STATE *s, uint32_t what)
+static uint32_t blend_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in, DP2STATE *s, uint32_t what)
 {
     ULONG_PTR c = d->dwhContext;
     DWORD en = ctx_dw(c, CTX_3DEN), at = ctx_dw(c, CTX_ATEST);
@@ -1291,10 +1438,21 @@ static uint32_t blend_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2STATE *s, ui
     s->atest = ctx_dw(c, CTX_RS(D3DRENDERSTATE_ALPHATESTENABLE));
     s->aref = ctx_dw(c, CTX_RS(D3DRENDERSTATE_ALPHAREF));
     s->afunc = ctx_dw(c, CTX_RS(D3DRENDERSTATE_ALPHAFUNC));
+    if (what & DP2_TEX) {
+        s->handle = tup_bound((void *)c, 0);
+        s->alphaop = ctx_dw(c, CTX_TSS(0, D3DTSS_ALPHAOP));
+        s->aarg1 = ctx_dw(c, CTX_TSS(0, D3DTSS_ALPHAARG1));
+        s->aarg2 = ctx_dw(c, CTX_TSS(0, D3DTSS_ALPHAARG2));
+        s->next = ctx_dw(c, CTX_TSS(1, D3DTSS_COLOROP));
+        s->border = ctx_dw(c, CTX_ADDR0) & 0xC000;
+        s->known = s->mixed = 0;
+        in->full = ta_full;
+        in->u = (void *)c;
+    }
     if ((en & 3) != ((s->dither != 0) | (DWORD)(s->blend != 0) << 1))
         return 0;
     if (!(d->dwVertexType & D3DFVF_DIFFUSE))
-        what &= ~DP2_OPAQUE;
+        what &= ~(DP2_OPAQUE | DP2_TEX);
     if ((ctx_dw(c, CTX_APPFLAGS) & 0x20) || ctx_dw(c, CTX_FSAA)
         || (en & 0x88000) != ((DWORD)(s->atest != 0) << 15 | (DWORD)(s->zwrite != 0) << 19)
         || (ctx_dw(c, CTX_STEN) >> 8 & 1) != (s->stencil != 0)
@@ -1312,17 +1470,20 @@ static DWORD dp2_body(void *data, CB1 orig)
     DP2STATE s;
     DP2IN in;
     DWORD r, off, len, at;
-    uint32_t what = (g_groups & NEW_OPAQUE ? DP2_OPAQUE : 0) | (g_groups & NEW_ALPHAZERO ? DP2_ZERO : 0);
+    uint32_t what = (g_groups & NEW_OPAQUE ? DP2_OPAQUE : 0) | (g_groups & NEW_ALPHAZERO ? DP2_ZERO : 0)
+                    | (g_groups & NEW_TEXOPAQUE ? DP2_TEX : 0);
     int k = DP2_SAME, input, up = 0;
 
     new_before_orig();
-    if (!(g_groups & (NEW_OPAQUE | NEW_ALPHAZERO | NEW_GUARD | NEW_TEXUP)))
+    if (!(g_groups & (NEW_BLEND | NEW_GUARD | NEW_TEXUP)))
         return orig(data);
     if (InterlockedExchange((LONG *)&g_dp2_lock, 1)) {
         g_tu_lost = 1;
+        ta_reset(&g_ta);
         return orig(data);
     }
     g_dp2_n++;
+    g_ta_stream++;
     if (what && g_dp2_gated && !dp2_gate_call(&g_dp2_gate))
         what = 0;
     input = (what || (g_groups & NEW_GUARD)) && dp2_input(d, &in);
@@ -1350,9 +1511,11 @@ static DWORD dp2_body(void *data, CB1 orig)
         else
             g_tu_lost = 1;
     }
+    if (!up && (g_groups & NEW_TEXOPAQUE) && (out.w.flags & DP2_COPY))
+        ta_unseen(d);
     /* Przycięte wywołanie (rzadkie) zostaje przy mieszaniu z gry: jeden bufor, jedna poprawka naraz. */
     if (k == DP2_SAME && what) {
-        if (!input || !(what = blend_input(d, &s, what))) {
+        if (!input || !(what = blend_input(d, &in, &s, what))) {
             g_dp2_skipped++;
         } else {
             k = dp2_blend(&in, &s, what, g_dp2_buf, DP2_BUF, &out);
@@ -1361,6 +1524,7 @@ static DWORD dp2_body(void *data, CB1 orig)
             if (k == DP2_CHANGED) {
                 g_dp2_changed++;
                 g_dp2_prims += out.prims;
+                g_dp2_tprims += out.tprims;
                 g_dp2_tris += out.tris;
                 g_dp2_ins += out.nins;
                 g_dp2_zcalls += out.zprims != 0;
@@ -1844,6 +2008,7 @@ static int can_scale(DDHAL_BLTDATA *b)
  * E_NOTIMPL). Do callbacku HAL przekazujemy jedynie sprawdzony przypadek. */
 static DWORD WINAPI hel_blt(DDHAL_BLTDATA *b)
 {
+    ta_lose(&g_ta, ta_surf(b->lpDDDestSurface));
     if (can_scale(b)) {
         DDHAL_BLTDATA copy = *b;
         DWORD result = DDHAL_DRIVER_NOTHANDLED;
@@ -1891,6 +2056,7 @@ static DWORD impl_destroy_surface(void *data, CB1 orig)
     DDHAL_DESTROYSURFACEDATA *d = data;
 
     new_before_orig();
+    ta_free(&g_ta, ta_surf(d->lpDDSurface));
     tb_gone(d->lpDDSurface);
     return orig(data);
 }
@@ -2324,23 +2490,17 @@ static int clip_whole(const DDHAL_BLTDATA *b)
 enum { TBW_NONE, TBW_BLT, TBW_FORMAT, TBW_STATE, TBW_LISTS, TBW_ENTRY, TBW_UPLOAD };
 static DWORD g_tb_why;
 
-/* Zwykłe wgranie tekstury z pamięci systemowej: ten sam format i rozmiar, bez klucza koloru. 1: zrobione tutaj; wszystko
- * inne, także rzadkie przypadki, zostaje oryginałowi. */
-static int tb_blt(DDHAL_BLTDATA *b)
+/* Zwykłe wgranie tekstury z pamięci systemowej: ten sam format i rozmiar, bez klucza koloru. Zwraca bajty na piksel i opisuje
+ * je w q (bez entry), 0: coś innego. */
+static DWORD tex_copy(const DDHAL_BLTDATA *b, TBUP *q)
 {
     LPDDRAWI_DDRAWSURFACE_LCL d = b->lpDDDestSurface, s = b->lpDDSrcSurface;
     const DWORD card = DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM | DDSCAPS_NONLOCALVIDMEM;
     const DWORD bad = DDSCAPS_SYSTEMMEMORY | DDSCAPS_3DDEVICE | DDSCAPS_ZBUFFER | DDSCAPS_OVERLAY | DDSCAPS_EXECUTEBUFFER
                       | DDSCAPS_FLIP | DDSCAPS_PRIMARYSURFACE | DDSCAPS_FRONTBUFFER | DDSCAPS_BACKBUFFER;
     const DDPIXELFORMAT *df, *sf;
-    DWORD w, h, sw, sh, cpp, area, n0[TB_NCOUNT], i;
     DDRAWI_DDRAWSURFACE_GBL *dg, *sg;
-    TRIDEV_RING *ring;
-    ULONG_PTR c;
-    TBRES *home;
-    void *lcl;
-    TBUP q;
-    int r;
+    DWORD w, h, sw, sh, cpp;
 
     g_tb_why = TBW_NONE;
     if (!d || !s || !(d->ddsCaps.dwCaps & DDSCAPS_TEXTURE) || !(d->ddsCaps.dwCaps & card) || (d->ddsCaps.dwCaps & bad)
@@ -2363,6 +2523,33 @@ static int tb_blt(DDHAL_BLTDATA *b)
         || df->dwBBitMask != sf->dwBBitMask || df->dwRGBAlphaBitMask != sf->dwRGBAlphaBitMask
         || (DWORD)dg->lPitch < dg->wWidth * cpp || (DWORD)sg->lPitch < sg->wWidth * cpp)
         return 0;
+    q->entry = 0;
+    q->key = d;
+    q->bits = (BYTE *)dg->fpVidMem;
+    q->pitch = (DWORD)dg->lPitch;
+    q->width = dg->wWidth * cpp;
+    q->height = dg->wHeight;
+    q->at = (DWORD)b->rDest.top * q->pitch + (DWORD)b->rDest.left * cpp;
+    q->bytes = w * cpp;
+    q->rows = h;
+    q->src = (const BYTE *)sg->fpVidMem + b->rSrc.top * sg->lPitch + b->rSrc.left * (LONG)cpp;
+    q->sp = (DWORD)sg->lPitch;
+    return cpp;
+}
+
+/* Wgranie opisane przez tex_copy. 1: zrobione tutaj; wszystko inne, także rzadkie przypadki, zostaje oryginałowi. */
+static int tb_blt(DDHAL_BLTDATA *b, TBUP *q, DWORD cpp)
+{
+    LPDDRAWI_DDRAWSURFACE_LCL d = b->lpDDDestSurface;
+    DWORD area, n0[TB_NCOUNT], i;
+    TRIDEV_RING *ring;
+    ULONG_PTR c;
+    TBRES *home;
+    void *lcl;
+    int r;
+
+    if (!cpp)
+        return 0;
     g_tb_why = TBW_STATE;
     c = tb_ctx(&lcl);
     if (!c || !d->lpSurfMore || d->lpSurfMore->lpDD_lcl != lcl || g_contexts != 1 || !g_tu_ok || g_pending || g_q_d3d
@@ -2382,17 +2569,6 @@ static int tb_blt(DDHAL_BLTDATA *b)
     if (!r)
         goto out;
     tu_start(&g_tu);
-    q.entry = 0;
-    q.key = d;
-    q.bits = (BYTE *)dg->fpVidMem;
-    q.pitch = (DWORD)dg->lPitch;
-    q.width = dg->wWidth * cpp;
-    q.height = dg->wHeight;
-    q.at = (DWORD)b->rDest.top * q.pitch + (DWORD)b->rDest.left * cpp;
-    q.bytes = w * cpp;
-    q.rows = h;
-    q.src = (const BYTE *)sg->fpVidMem + b->rSrc.top * sg->lPitch + b->rSrc.left * (LONG)cpp;
-    q.sp = (DWORD)sg->lPitch;
     home = tb_find(&g_tb, d);
     /* Przenosić wolno tylko teksturę z jednym poziomem w pamięci karty, której wpis zgadza się z powierzchnią. */
     if (!(d->ddsCaps.dwCaps & (DDSCAPS_NONLOCALVIDMEM | DDSCAPS_MIPMAP | DDSCAPS_COMPLEX))) {
@@ -2400,11 +2576,11 @@ static int tb_blt(DDHAL_BLTDATA *b)
         const DWORD *t = e ? (const DWORD *)((const DWORD *)e)[17] : NULL;
         TUSURF ts;
         if (t && !(t[0x0E] & 3) && tup_describe((void *)c, e, &ts) && ts.plain && ts.video && ts.levels == 1
-            && ts.bits[0] == (home ? g_tb.pool + home->page * TB_PAGE : q.bits) && ts.pitch[0] == q.pitch
-            && ts.w[0] == dg->wWidth && ts.h[0] == dg->wHeight)
-            q.entry = e;
+            && ts.bits[0] == (home ? g_tb.pool + home->page * TB_PAGE : q->bits) && ts.pitch[0] == q->pitch
+            && ts.w[0] * cpp == q->width && ts.h[0] == q->height)
+            q->entry = e;
     }
-    if (home && home->entry != q.entry) {   /* wpis zmienił się bez naszej wiedzy: nic nie zakładać */
+    if (home && home->entry != q->entry) {   /* wpis zmienił się bez naszej wiedzy: nic nie zakładać */
         g_tb_why = TBW_ENTRY;
         r = 0;
         goto out;
@@ -2416,7 +2592,7 @@ static int tb_blt(DDHAL_BLTDATA *b)
         n0[i] = g_tb.n[i];
     area = g_tu.list - g_tu.running;
     g_tu_wait = g_tu_copy = 0;
-    r = tb_upload(&g_tb, &g_tu, &k_tup, &k_tb, (void *)c, &q);
+    r = tb_upload(&g_tb, &g_tu, &k_tup, &k_tb, (void *)c, q);
     g_tb_why = r ? TBW_NONE : TBW_UPLOAD;
     g_tb_stamp = g_tu.list;
     if (r) {
@@ -2427,9 +2603,9 @@ static int tb_blt(DDHAL_BLTDATA *b)
         DWORD us = (DWORD)(g_cyc_ms / 1000), wait = g_tu_wait / us, copy = g_tu_copy / us;
 #define TBN(k, s) ((g_tb.n[k] - n0[k] ? 1u : 0u) << (s))
         measure_event(TRIDEV_T_TEXBLT, (r ? 1u : 0u) | TBN(TB_MOVED, 1) | TBN(TB_WAITED, 2) | TBN(TB_EVICTED, 3)
-                      | (q.entry ? 16u : 0u) | g_tb_why << 5 | (area & 0xFFu) << 8 | g_tb.nres << 16,
-                      q.bytes * q.rows, (wait > 0xFFFF ? 0xFFFF : wait) << 16 | (copy > 0xFFFF ? 0xFFFF : copy),
-                      q.bytes / cpp << 16 | q.rows);
+                      | (q->entry ? 16u : 0u) | g_tb_why << 5 | (area & 0xFFu) << 8 | g_tb.nres << 16,
+                      q->bytes * q->rows, (wait > 0xFFFF ? 0xFFFF : wait) << 16 | (copy > 0xFFFF ? 0xFFFF : copy),
+                      q->bytes / cpp << 16 | q->rows);
     }
 out:
     InterlockedExchange((LONG *)&g_dp2_lock, 0);
@@ -2444,7 +2620,7 @@ static void tb_note(LPDDRAWI_DDRAWSURFACE_LCL l)
         tu_range(&g_tu, (const BYTE *)l->lpGbl->fpVidMem, (DWORD)l->lpGbl->lPitch * l->lpGbl->wHeight, g_tu.list);
 }
 
-static DWORD impl_blt(void *data, CB1 orig)
+static DWORD blt_all(void *data, CB1 orig, TBUP *q, DWORD cpp)
 {
     DDHAL_BLTDATA *b = data;
     TRIDEV_RING *ring = measure_ring();
@@ -2453,7 +2629,7 @@ static DWORD impl_blt(void *data, CB1 orig)
 
     if (g_contexts) {
         if (g_groups & NEW_TEXBLT) {
-            if (tb_blt(b))
+            if (tb_blt(b, q, cpp))
                 return DDHAL_DRIVER_HANDLED;
             if (g_tb_why && g_tb_why != TBW_UPLOAD && ring && ring->events)     /* TBW_UPLOAD zapisało już tb_blt */
                 measure_event(TRIDEV_T_TEXBLT, g_tb_why << 5, b->dwFlags, b->dwRectCnt << 16 | (b->IsClipped ? 1u : 0u),
@@ -2496,6 +2672,30 @@ static DWORD impl_blt(void *data, CB1 orig)
         } else {
             g_tu_lost = 1;
         }
+    }
+    return r;
+}
+
+static DWORD impl_blt(void *data, CB1 orig)
+{
+    DDHAL_BLTDATA *b = data;
+    DWORD at = ta_surf(b->lpDDDestSurface), cpp = 0, r;
+    const DDPIXELFORMAT *f;
+    TBUP q;
+
+    if (at || (g_contexts && (g_groups & NEW_TEXBLT)))
+        cpp = tex_copy(b, &q);
+    r = blt_all(data, orig, &q, cpp);
+    if (!at)
+        return r;
+    /* Źródło jest w pamięci systemowej, więc każdy, kto zrobił to Blt, skopiował je procesorem, zanim wrócił. */
+    if (cpp && r == DDHAL_DRIVER_HANDLED && b->ddRVal == DD_OK) {
+        f = surf_format(b->lpDD, b->lpDDDestSurface);
+        ta_refill();
+        ta_put(&g_ta, at, ta_mask(f->dwFlags, f->dwRGBBitCount, f->dwRGBAlphaBitMask), q.src, q.sp, q.bytes, q.rows,
+               !q.at && q.bytes == q.width && q.rows == q.height, g_ta_stream);
+    } else {
+        ta_lose(&g_ta, at);
     }
     return r;
 }
@@ -2688,6 +2888,7 @@ static DWORD impl_lock(void *data, CB1 orig)
     DDHAL_LOCKDATA *l = data;
     DWORD f;
 
+    ta_lose(&g_ta, ta_surf(l->lpDDSurface));   /* co gra tam wpisze, nie wiadomo */
     if (g_contexts) {
         DWORD t0 = 0;
         int had = kick_before(&t0);
@@ -3263,6 +3464,7 @@ int new_init(HMODULE original, BYTE *g)
         g_groups = read_groups();
         g_orig = (BYTE *)original;
         g_G = g;
+        ta_params();
     }
     g_q_live = 0;                           /* .drv zmienia kolejkę przy obiekcie sterownika */
     if (!g_pending)

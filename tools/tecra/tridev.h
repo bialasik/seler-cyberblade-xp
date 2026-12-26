@@ -151,6 +151,9 @@ typedef struct TRIDEV_RING {
 
 #define TRIDEV_T_ALPHAZERO  16u         /* opcja alphazero, tak jak OPAQUE: a = wywołania DrawPrimitives2, b = z nich z dołożonym
                                            testem alfa, c = polecenia rysowania z tym testem, d = wstawki obu opcji */
+#define TRIDEV_T_TEXOPAQUE  17u         /* opcja texopaque, tak jak OPAQUE: a = polecenia rysowania z teksturą bez mieszania,
+                                           od startu Windows: b = wgrania tekstur z samą pełną alfą, c = z przezroczystymi
+                                           tekselami, d = niesprawdzone << 16 | przeczytane MB */
 
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total

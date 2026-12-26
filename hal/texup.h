@@ -36,6 +36,10 @@ typedef struct TUOPS {
     void (*copy)(void *u, uint8_t *d, uint32_t dp, const uint8_t *s, uint32_t sp, uint32_t bytes, uint32_t rows);
     void (*link)(void *u, uintptr_t dst, uintptr_t src);    /* paleta celu taka jak źródła, jak w oryginale */
     void (*touch)(void *u, uintptr_t dst);                  /* TEXBLT zmieni treść tej tekstury; może być NULL */
+    /* Kawałek poziomu level tekstury dst dostanie w tym strumieniu treść s z tekstury src, bez względu na to, kto ją skopiuje.
+     * src 0: zmieni się cała tekstura, nie wiadomo jak. whole: cały poziom. Może być NULL. */
+    void (*wrote)(void *u, uintptr_t dst, uintptr_t src, uint32_t level, const uint8_t *s, uint32_t sp, uint32_t bytes,
+                  uint32_t rows, int whole);
 } TUOPS;
 
 /* Liczniki: kopie nasze, w tym po czekaniu na uruchomioną listę i w trakcie rysowania; oddane oryginałowi, bo cel jest w

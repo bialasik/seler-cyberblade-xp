@@ -2,7 +2,7 @@
 
 25.12.2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046
 
-**Stan: kroki 1, 2 i 3a zrobione i zmierzone na Tecrze** (opcje `z16`, `maxq` i `opaque`; wyniki w p. 2a, 3a i 4a). Domyślnie działają `maxq=2` i `opaque=1`, a `z16` jest wyłączone (zmienia obraz). Tekstury do kroku 3b są policzone (p. 4b): zysk to 1,7–2,1 ms na klatkę. Kroki 3b i 4 czekają. Pomiary i podział czasu klatki są w [33, sekcja D9](33-plan-d3d.md). Tu jest
+**Stan: kroki 1, 2 i 3a zrobione i zmierzone na Tecrze** (opcje `z16`, `maxq` i `opaque`; wyniki w p. 2a, 3a i 4a). Domyślnie działają `maxq=2` i `opaque=1`, a `z16` jest wyłączone (zmienia obraz). Tekstury do kroku 3b są policzone (p. 4b): zysk to 1,7–2,1 ms na klatkę. Krok 3b jest zrobiony jako opcja `texopaque`, domyślnie wyłączona ([46](46-plan-direct3d.md) p. 3d). Krok 4 czeka. Pomiary i podział czasu klatki są w [33, sekcja D9](33-plan-d3d.md). Tu jest
 analiza kodu, który trzeba zmienić, i kroki z niej wynikające. Grę ogranicza układ, a nie procesor, więc plan
 zmniejsza pracę układu (kroki 1 i 3) i opóźnienie obrazu (krok 2).
 
@@ -12,7 +12,7 @@ zmniejsza pracę układu (kroki 1 i 3) i opóźnienie obrazu (krok 2).
 | 1 | zgłaszać tylko 16-bitowy bufor Z | 28,8 / 35,6 / 52,0 ms | 0,03–0,05% innych pikseli | kilkanaście linii |
 | 2 | najwyżej jedna klatka w kolejce | bez zmian; opóźnienie o połowę mniejsze | bez zmian | kilkadziesiąt linii |
 | 3a | bez mieszania, gdy nie ma tekstury, a alfa = 255 | 27,0 / 33,8 / 47,6 ms | bez zmian | nowy plik, parser `DrawPrimitives2` |
-| 3b | to samo dla nieprzezroczystych tekstur | granica 23,2 / 28,3 / 40,7 ms; po policzeniu tekstur −1,7 do −2,1 ms w 16 bpp (p. 4b) | praktycznie bez zmian | śledzenie tekstur |
+| 3b | to samo dla nieprzezroczystych tekstur | granica 23,2 / 28,3 / 40,7 ms; zmierzone −1,3 do −2,4 ms w 16 bpp i −4,8 ms w 32 bpp ([46](46-plan-direct3d.md) p. 3d) | praktycznie bez zmian | śledzenie tekstur |
 | 4 | gra ma pamiętać 16 bpp | 32 → 16 bpp to dziś 1,7 raza krótsza klatka | | poza sterownikiem |
 
 Czasy zmierzone na odtworzonych klatkach (`FRAMEBENCH.EXE`), każdy krok razem z poprzednimi.

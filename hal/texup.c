@@ -243,36 +243,45 @@ void tu_moved(TEXUP *t, uintptr_t e)
 
 typedef struct RECT4 { int32_t l, t, r, b; } RECT4;
 
-/* Jedna kopia. Zwraca TU_COPIED albo powód, dla którego zostaje oryginałowi. */
-static int upload(TEXUP *t, const TUOPS *ops, void *u, uintptr_t de, uintptr_t se, const uint8_t *c)
-{
-    RECT4 r = { (int32_t)D(c, 4), (int32_t)D(c, 5), (int32_t)D(c, 6), (int32_t)D(c, 7) }, q[TU_LEVELS];
-    int32_t x = (int32_t)D(c, 2), y = (int32_t)D(c, 3), px[TU_LEVELS], py[TU_LEVELS];
-    uint32_t skip = 0, n, l, used, at;
+/* Jedno TEXBLT rozłożone na poziomy celu. */
+typedef struct TUMAP {
     TUSURF d, s;
+    RECT4 q[TU_LEVELS];             /* prostokąt w źródle */
+    int32_t x[TU_LEVELS], y[TU_LEVELS];
+    uint32_t n, skip;               /* ile poziomów i od którego w źródle */
+} TUMAP;
 
-    if (!ops->describe(u, de, &d) || !ops->describe(u, se, &s) || !d.plain || !s.plain || !d.video || s.video
-        || d.bpp != s.bpp || !d.levels || !s.levels || x < 0 || y < 0 || r.l < 0 || r.t < 0 || r.l >= r.r || r.t >= r.b)
-        return TU_FORMAT;
+/* 0: rodzaj tekstury albo prostokąt, którego sami nie kopiujemy. */
+static int tu_map(const TUOPS *ops, void *u, uintptr_t de, uintptr_t se, const uint8_t *c, TUMAP *m)
+{
+    RECT4 r = { (int32_t)D(c, 4), (int32_t)D(c, 5), (int32_t)D(c, 6), (int32_t)D(c, 7) };
+    int32_t x = (int32_t)D(c, 2), y = (int32_t)D(c, 3);
+    TUSURF *d = &m->d, *s = &m->s;
+    uint32_t skip = 0, l;
+
+    if (!ops->describe(u, de, d) || !ops->describe(u, se, s) || !d->plain || !s->plain || !d->video || s->video
+        || d->bpp != s->bpp || !d->levels || !s->levels || x < 0 || y < 0 || r.l < 0 || r.t < 0 || r.l >= r.r || r.t >= r.b)
+        return 0;
     /* Cel mniejszy od źródła (gra zmniejszyła szczegółowość): pierwszy poziom źródła o tym rozmiarze. */
-    while (skip < s.levels && (s.w[skip] != d.w[0] || s.h[skip] != d.h[0])) {
+    while (skip < s->levels && (s->w[skip] != d->w[0] || s->h[skip] != d->h[0])) {
         skip++;
         r.l >>= 1;
         r.t >>= 1;
         r.r >>= 1;
         r.b >>= 1;
     }
-    if (skip == s.levels)
-        return TU_FORMAT;
-    n = s.levels - skip < d.levels ? s.levels - skip : d.levels;
-    for (l = 0; l < n; l++) {
-        if (r.l >= r.r || r.t >= r.b || (uint32_t)r.r > s.w[l + skip] || (uint32_t)r.b > s.h[l + skip]
-            || (uint32_t)(x + r.r - r.l) > d.w[l] || (uint32_t)(y + r.b - r.t) > d.h[l]
-            || s.w[l + skip] * s.bpp / 8 > s.pitch[l + skip] || d.w[l] * d.bpp / 8 > d.pitch[l])
-            return TU_FORMAT;
-        q[l] = r;
-        px[l] = x;
-        py[l] = y;
+    if (skip == s->levels)
+        return 0;
+    m->skip = skip;
+    m->n = s->levels - skip < d->levels ? s->levels - skip : d->levels;
+    for (l = 0; l < m->n; l++) {
+        if (r.l >= r.r || r.t >= r.b || (uint32_t)r.r > s->w[l + skip] || (uint32_t)r.b > s->h[l + skip]
+            || (uint32_t)(x + r.r - r.l) > d->w[l] || (uint32_t)(y + r.b - r.t) > d->h[l]
+            || s->w[l + skip] * s->bpp / 8 > s->pitch[l + skip] || d->w[l] * d->bpp / 8 > d->pitch[l])
+            return 0;
+        m->q[l] = r;
+        m->x[l] = x;
+        m->y[l] = y;
         r.l >>= 1;
         r.t >>= 1;
         r.r = ((r.r - 1) >> 1) + 1;
@@ -280,8 +289,38 @@ static int upload(TEXUP *t, const TUOPS *ops, void *u, uintptr_t de, uintptr_t s
         x >>= 1;
         y >>= 1;
     }
+    return 1;
+}
+
+static const uint8_t *map_src(const TUMAP *m, uint32_t l)
+{
+    return m->s.bits[l + m->skip] + (uint32_t)m->q[l].t * m->s.pitch[l + m->skip] + (uint32_t)m->q[l].l * (m->s.bpp / 8);
+}
+
+static void wrote(const TUOPS *ops, void *u, uintptr_t de, uintptr_t se, const TUMAP *m)
+{
+    uint32_t l;
+
+    if (!ops->wrote)
+        return;
+    if (!m) {
+        ops->wrote(u, de, 0, 0, 0, 0, 0, 0, 0);
+        return;
+    }
+    for (l = 0; l < m->n; l++) {
+        uint32_t w = (uint32_t)(m->q[l].r - m->q[l].l), h = (uint32_t)(m->q[l].b - m->q[l].t);
+        ops->wrote(u, de, se, l, map_src(m, l), m->s.pitch[l + m->skip], w * (m->s.bpp / 8), h,
+                   w == m->d.w[l] && h == m->d.h[l]);
+    }
+}
+
+/* Jedna kopia. Zwraca TU_COPIED albo powód, dla którego zostaje oryginałowi. */
+static int upload(TEXUP *t, const TUOPS *ops, void *u, uintptr_t de, uintptr_t se, const TUMAP *m)
+{
+    uint32_t l, used, at = m->d.bpp / 8;
+
     tu_settle(t, ops, u);
-    used = last_use(t, &d, n);
+    used = last_use(t, &m->d, m->n);
     if (used > t->running)          /* bieżąca albo czekająca lista */
         return TU_BUSY;
     if (!ops->idle(u)) {
@@ -293,11 +332,10 @@ static int upload(TEXUP *t, const TUOPS *ops, void *u, uintptr_t de, uintptr_t s
             t->n[TU_WAITED]++;
         }
     }
-    for (l = 0, at = s.bpp / 8; l < n; l++) {
-        uint32_t bytes = (uint32_t)(q[l].r - q[l].l) * at, rows = (uint32_t)(q[l].b - q[l].t);
-        ops->copy(u, d.bits[l] + (uint32_t)py[l] * d.pitch[l] + (uint32_t)px[l] * at, d.pitch[l],
-                  s.bits[l + skip] + (uint32_t)q[l].t * s.pitch[l + skip] + (uint32_t)q[l].l * at, s.pitch[l + skip],
-                  bytes, rows);
+    for (l = 0; l < m->n; l++) {
+        uint32_t bytes = (uint32_t)(m->q[l].r - m->q[l].l) * at, rows = (uint32_t)(m->q[l].b - m->q[l].t);
+        ops->copy(u, m->d.bits[l] + (uint32_t)m->y[l] * m->d.pitch[l] + (uint32_t)m->x[l] * at, m->d.pitch[l],
+                  map_src(m, l), m->s.pitch[l + m->skip], bytes, rows);
         t->bytes += bytes * rows;
     }
     ops->link(u, de, se);
@@ -318,6 +356,7 @@ int tu_stream(TEXUP *t, const TUOPS *ops, void *u, uint8_t *cmd, uint32_t len, u
 {
     uint32_t at = 0, i, j, n, pal[8], npal = 0;
     int texblt = 0;
+    TUMAP m;
 
     t->npatch = 0;
     if (w->flags == ~0u) {
@@ -385,12 +424,14 @@ int tu_stream(TEXUP *t, const TUOPS *ops, void *u, uint8_t *cmd, uint32_t len, u
                     continue;       /* oryginał też nic z tym nie robi */
                 if (ops->touch)
                     ops->touch(u, de);
+                r = tu_map(ops, u, de, se, c, &m);
+                wrote(ops, u, de, se, r ? &m : 0);
                 if (t->npatch == TU_PATCH)
                     r = TU_MANY;
                 else if (palette_set(pal, npal, D(c, 0)) || palette_set(pal, npal, D(c, 1)))
                     r = TU_PALETTE;
                 else
-                    r = upload(t, ops, u, de, se, c);
+                    r = r ? upload(t, ops, u, de, se, &m) : TU_FORMAT;
                 t->n[r]++;
                 if (r == TU_COPIED) {
                     t->patch[t->npatch].p = c + 4;

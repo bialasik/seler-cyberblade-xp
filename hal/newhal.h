@@ -79,7 +79,10 @@ DWORD new_groups(void);
                                    docs/46 etap 2); wymaga texup, blt=1 i lock=1; czytane jak opaque */
 #define NEW_ALPHAZERO 0x10000u  /* alphazero= Direct3D z testem alfa > 0 przy mieszaniu, gdy gra sama testu nie używa (dp2.h, docs/46
                                    etap 3), domyślnie włączone; śpi i jest czytane razem z opaque.
-                                   Do prób: gate=0 wyłącza usypianie obu */
+                                   Do prób: gate=0 wyłącza usypianie opaque, alphazero i texopaque */
+#define NEW_TEXOPAQUE 0x20000u  /* texopaque= Direct3D bez mieszania dla tekstur bez przezroczystych tekseli (texalpha.h, docs/46 etap 4),
+                                   domyślnie wyłączone: obraz zmienia się o najwyżej jeden stopień koloru. Wymaga texup, blt=1
+                                   i lock=1; śpi razem z opaque; czytane przy pierwszym DriverInit i jak opaque */
 /* [new] maxq=N: ile list naraz może mieć układ po Flipie przy D3D, razem z tą, którą rysuje
  * (docs/44, krok 2); domyślnie 2, 0: jak oryginał. Czytane przy pierwszym kontekście D3D. */
 

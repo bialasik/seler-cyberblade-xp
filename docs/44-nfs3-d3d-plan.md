@@ -2,7 +2,7 @@
 
 25 Dec 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · HAL `new` + original 6.50.6046 · [Polish version](../docs-pl/44-plan-nfs3-d3d.md)
 
-**Status: steps 1, 2 and 3a are done and measured on the Tecra** (options `z16`, `maxq` and `opaque`; results in sections 2a, 3a and 4a). `maxq=2` and `opaque=1` are the defaults; `z16` is off (it changes the image). The textures for step 3b are counted (section 4b): the gain is 1.7–2.1 ms per frame. Steps 3b and 4 are open. The measurements and the frame time breakdown are in [33, section D9](33-d3d-plan.md).
+**Status: steps 1, 2 and 3a are done and measured on the Tecra** (options `z16`, `maxq` and `opaque`; results in sections 2a, 3a and 4a). `maxq=2` and `opaque=1` are the defaults; `z16` is off (it changes the image). The textures for step 3b are counted (section 4b): the gain is 1.7–2.1 ms per frame. Step 3b is done as the `texopaque` option, off by default ([46](46-direct3d-plan.md) section 3d). Step 4 is open. The measurements and the frame time breakdown are in [33, section D9](33-d3d-plan.md).
 This document analyses the code that has to change and derives the steps from it. The chip limits the game, not the CPU, so the
 plan reduces the chip's work (steps 1 and 3) and the display latency (step 2).
 
@@ -12,7 +12,7 @@ plan reduces the chip's work (steps 1 and 3) and the display latency (step 2).
 | 1 | report only a 16-bit Z buffer | 28.8 / 35.6 / 52.0 ms | 0.03–0.05% different pixels | a dozen or so lines |
 | 2 | at most one frame in the queue | same; latency halved | unchanged | a few dozen lines |
 | 3a | no blending when there is no texture and alpha = 255 | 27.0 / 33.8 / 47.6 ms | unchanged | new file, `DrawPrimitives2` parser |
-| 3b | the same for opaque textures | limit 23.2 / 28.3 / 40.7 ms; after counting the textures −1.7 to −2.1 ms in 16 bpp (section 4b) | practically unchanged | texture tracking |
+| 3b | the same for opaque textures | limit 23.2 / 28.3 / 40.7 ms; measured −1.3 to −2.4 ms at 16 bpp and −4.8 ms at 32 bpp ([46](46-direct3d-plan.md) section 3d) | practically unchanged | texture tracking |
 | 4 | make the game remember 16 bpp | today 16 bpp frames are 1.7 times shorter than 32 bpp | | outside the driver |
 
 Times were measured on replayed frames (`FRAMEBENCH.EXE`); each step includes the previous ones.

@@ -2,7 +2,7 @@
 # Kompilator krzyżowy MinGW-w64 (i686), bez CRT. Opis: docs/04-building-for-win98.md.
 #
 #   make          buduje build/trid9910.dll i sprawdza go (pe9x.py check)
-#   make test     sprawdza na Macu parser poleceń Direct3D (dp2.c), dogrywanie tekstur (texup.c, texblt.c) i start układu (kick.c)
+#   make test     sprawdza na Macu parser poleceń Direct3D (dp2.c), tekstury (texup.c, texblt.c, texalpha.c) i start układu (kick.c)
 #   make clean
 
 CROSS   ?= i686-w64-mingw32-
@@ -31,12 +31,12 @@ LDFLAGS := -shared -nostdlib -s \
            -Wl,--exclude-all-symbols
 LIBS    := -lkernel32 -luser32 -lgcc
 
-OBJS    := build/proxy.o build/measure.o build/newhal.o build/dp2.o build/texup.o build/texblt.o build/kick.o build/capture.o build/crt.o
+OBJS    := build/proxy.o build/measure.o build/newhal.o build/dp2.o build/texup.o build/texblt.o build/texalpha.o build/kick.o build/capture.o build/crt.o
 DLL     := build/trid9910.dll
 
 all: $(DLL) check
 
-build/%.o: %.c measure.h newhal.h dp2.h texup.h texblt.h kick.h capture.h ../tools/tecra/tridev.h ../tools/tecra/tridcap.h | build
+build/%.o: %.c measure.h newhal.h dp2.h texup.h texblt.h texalpha.h kick.h capture.h ../tools/tecra/tridev.h ../tools/tecra/tridcap.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(DLL): $(OBJS) trid9910.def
@@ -58,8 +58,8 @@ test: | build
 	build/kicktest
 	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. -o build/guardtest tests/guardtest.c dp2.c -lm
 	build/guardtest 1 50000 & a=$$!; build/guardtest 50001 50000 & b=$$!; build/guardtest 100001 50000 && wait $$a && wait $$b
-	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DTB_PAGE=256u -DTB_PAGES=20u -DTB_RES=8u -I. -o build/texuptest tests/texuptest.c texup.c texblt.c dp2.c
-	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DDP2_MAXSTATE=3u -DTU_LOG=8u -DTU_SEEN=8u -DTU_RANGES=2u -DTU_GAP=0u -DTB_PAGE=256u -DTB_PAGES=20u -DTB_RES=8u -I. -o build/texuptest2 tests/texuptest.c texup.c texblt.c dp2.c
+	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DTB_PAGE=256u -DTB_PAGES=20u -DTB_RES=8u -DTA_SETS=8u -DTA_WAYS=2u -I. -o build/texuptest tests/texuptest.c texup.c texblt.c texalpha.c dp2.c
+	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DDP2_MAXSTATE=3u -DTU_LOG=8u -DTU_SEEN=8u -DTU_RANGES=2u -DTU_GAP=0u -DTB_PAGE=256u -DTB_PAGES=20u -DTB_RES=8u -DTA_SETS=8u -DTA_WAYS=2u -I. -o build/texuptest2 tests/texuptest.c texup.c texblt.c texalpha.c dp2.c
 	build/texuptest 1 3000 & a=$$!; build/texuptest2 3001 3000 & b=$$!; build/texuptest2 6001 3000 && wait $$a && wait $$b
 
 clean:

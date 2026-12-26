@@ -2,7 +2,7 @@
 
 26.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/46-direct3d-plan.md)
 
-**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etapy 4–6 czekają.
+**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etapy 5 i 6 czekają.
 
 **Wniosek.** Gry dzielą się na trzy grupy i każdą hamuje co innego. Najwięcej jest do odzyskania tam, gdzie procesor i układ czekają na siebie nawzajem: oryginał
 uruchamia układ dopiero po zbudowaniu całej klatki. W Carmageddonie 2 kosztuje to ok. 9 z 32 ms. W grach ograniczanych przez wypełnianie (Need for Speed III,
@@ -41,7 +41,7 @@ NFS3 z ustawieniami domyślnymi, pozostałe z `z16=1` i `maxq=1`. 3DMark mierzon
 | 1 | Układ rusza w trakcie klatki (`kick`) | gry z `Lock` albo `Blt` co klatkę, gry ograniczane przez procesor | zmierzone: Carmageddon 2 35,0 → 25,7 ms (p. 3a) | bez zmian |
 | 2 | `texup` także dla `Blt` | gry DirectX 5–7 dogrywające tekstury | zmierzone: Half-Life 17,6 → 15,1 ms, z latarką 22,6 → 17,0 ms (p. 3b) | bez zmian |
 | 3 | Test alfa > 0 przy mieszaniu (`alphazero`) | gry z dymem, drzewami, cząstkami | zmierzone: Helicopter −1,0 / −1,6 / −2,8 ms (ok. 3%, p. 3c) | bez zmian ponad szum układu |
-| 4 | Bez mieszania dla nieprzezroczystych tekstur (krok 3b z [44](44-plan-nfs3-d3d.md)) | NFS3 i podobne | NFS3 −1,7 do −2,1 ms (5–9%) | praktycznie bez zmian |
+| 4 | Bez mieszania dla nieprzezroczystych tekstur (`texopaque`, krok 3b z [44](44-plan-nfs3-d3d.md)) | NFS3 i podobne | zmierzone: NFS3 w 16 bpp −1,3 do −2,4 ms (5–9%), w 32 bpp −4,8 ms (10%, p. 3d) | różnica o jeden stopień koloru |
 | 5 | `maxq` także przy wyświetlaniu przez `Blt` | Half-Life i podobne | mniejsze opóźnienie, fps bez zmian | bez zmian |
 | 6 | Tańszy `DrawPrimitives2`: najpierw pomiar, potem decyzja | GTA III, Half-Life | nieznany; górna granica w GTA III to 6–12 ms na klatkę | bez zmian |
 
@@ -179,6 +179,37 @@ Cały zestaw domyślny 3DMarka 2000 z etapami 1–3: **1685 punktów** (25.12.20
 - **Stabilność:** pod `D3DHANG.EXE`, z opcją zawsze czynną (`gate=0`), 55 s intra GTA III i 30 s chodzenia z latarką w Half-Life, 0 postojów.
 - **Niesprawdzone:** przełączenie na DOS w pełnym ekranie przy grze w oknie.
 
+## 3d. Wyniki etapu 4 (26.12.2026)
+
+Opcja `texopaque` w sekcji `[new]` pliku `HAL.INI`, domyślnie wyłączona, bo minimalnie zmienia obraz; `texopaque=1` ją włącza. Kod: `hal/texalpha.c` (które tekstury
+są nieprzezroczyste), `hal/dp2.c` (`DP2_TEX`), testy na Macu: `hal/tests/dp2test.c` i `texuptest.c`.
+
+| Program | Bez opcji | Z opcją |
+| --- | --- | --- |
+| Need for Speed III 1024×768×16, start (po 3 przebiegi) | 28,1 ms (27,6–28,7) | **25,7 ms** (25,5–26,1; −9%) |
+| to samo, jazda | 27,2 ms | **25,9 ms** (−5%) |
+| Need for Speed III 1024×768×32, start / jazda | 47,4 / 46,6 ms | **42,6 / 41,8 ms** (−10%) |
+| `ALPHA0 ot`, warstwy z nieprzezroczystą teksturą 1555 / 8888 | 23,5 / 24,2 ms | 16,4 / 16,7 ms |
+| `ALPHA0 ot`, tekstura 4444 z przezroczystymi tekselami | 25,8 ms | 25,8 ms |
+| 3DMark 2000, sześć testów gier | 32,0 / 44,1 / 102,3 / 35,4 / 38,7 / 43,4 ms | 32,0 / 44,1 / 102,0 / 35,4 / 38,7 / 43,5 ms: ani jednej takiej tekstury |
+| GTA III, Half-Life, Carmageddon 2 | 34,8 / 15,1 / 23,5–25,7 ms | 34,7 / 15,2 / 24,8 ms, opcja śpi przez 93–95% klatek |
+
+- **Skąd wiadomo, że tekstura jest nieprzezroczysta:** HAL czyta alfę w pamięci systemowej, gdy gra wgrywa teksturę przez `Blt` albo `TEXBLT`, i zapamiętuje wynik pod adresem każdego
+  poziomu. `Lock`, wypełnienie, kopia w pamięci karty i zniszczenie powierzchni kasują wynik, a wtedy mieszanie zostaje. Tekstury wpisywane przez grę wprost do pamięci karty
+  (`Lock`) nic więc nie zyskują. Formaty bez alfy są nieprzezroczyste z definicji.
+- **Warunki rysowania:** `SRCALPHA` z `INVSRCALPHA`, alfa wszystkich wierzchołków 255, alfa piksela z tekstury, wierzchołków albo ich iloczynu, bez drugiej tekstury, klucza koloru i ramki (`BORDER`).
+- **Koszt procesora** (zmierzony na Tecrze): 0,1 µs na wywołanie z inną teksturą, 1–4 µs na wywołanie do 34 trójkątów z nieprzezroczystą, 10 µs przy 220. Sprawdzenie 128 KB tekstury trwa
+  0,3–0,4 ms, najwyżej ok. 1% procesora w trakcie gry; tekstury wgrywane w kółko, z których nikt tak nie rysuje, HAL przestaje sprawdzać.
+- **Obraz:** `ALPHA0 o` podmienia tekstury w trakcie klatki na dziewięć sposobów. W 240 losowych klatkach 0,9% pikseli zmieniło się o jeden stopień koloru, a bardziej 215 pikseli wobec 316 między dwoma
+  rysowaniami bez opcji. Powód różnicy: filtr układu zaniża alfę 255 do 253 ([08](08-rejestry-3d.md)), więc z mieszaniem przez „pełną” teksturę przebija odrobina tła. W NFS3 dwa
+  wyścigi z opcją i bez niej różnią się na krawędziach tak samo jak dwa bez opcji, a w chmurach o 1–2 stopnie.
+- **Po wyłączeniu opcji:** 40 obrazów `D3DBENCH` (pełny ekran i okno) identycznych co do bajtu z poprzednim sterownikiem, `BLTTEX` 0 złych pól ze 169 tys. narysowanych.
+- **Testy na Macu:** 200 tys. losowych strumieni poleceń bez błędu, wykryte wszystkie 22 celowo wprowadzone błędy.
+- **Stabilność:** pod `D3DHANG.EXE`, z opcją zawsze czynną (`gate=0`), 55 s intra GTA III i 30 s chodzenia z latarką w Half-Life, 0 postojów.
+- **Zauważone przy okazji, do sprawdzenia:** jedna klatka `ALPHA0 o` (ziarno 2, klatka 24) ma dwie wersje różne o 245 pikseli, zależnie od rozmieszczenia tekstur w pamięci karty. Tak samo jest po
+  wyłączeniu wszystkich opcji Direct3D z tego dokumentu, więc przyczyna leży w układzie, oryginale albo samym teście.
+- **Niesprawdzone:** przełączenie na DOS w pełnym ekranie przy grze w oknie.
+
 ## 4. Sprawdzanie
 
 - **Testy na Macu** (`make -C hal test`): symulacja pierścienia list z etapem 1, te same losowe strumienie co dla `opaque` w etapie 3.
@@ -203,5 +234,5 @@ Warianty klatek 3DMarka i NFS3 odtworzone w `FRAMEBENCH`:
 - `python3 -I tools/tecra/nfs3/m2kgames.py NAZWA [-o opcja=wartość]`: same testy gier 3DMarka 2000, ok. 4 min; `-c` nagrywa klatki z teksturami.
 - `python3 -I tools/tecra/nfs3/carmarun.py NAZWA [-o opcja=wartość]`: Carmageddon 2 Demo od startu do zamknięcia z pomiarem klatki, ok. 1 min.
 - `python3 -I tools/tecra/nfs3/m2kframe.py KATALOG WZÓR -v 0,1,7`: klatka w wariantach dla `FRAMEBENCH.EXE`, z prawdziwymi teksturami (także z `nfsrun.py -t`).
-- `ALPHA0.EXE` (`tools/tecra/bench/alpha0.c`): losowe klatki z mieszaniem, z opcją `alphazero` i bez niej, porównanie obrazu i bufora Z; `t` mierzy czas, `s` włącza szablon.
+- `ALPHA0.EXE` (`tools/tecra/bench/alpha0.c`): losowe klatki z mieszaniem, z opcją `alphazero` (z literą `o`: `texopaque`, z teksturami podmienianymi w klatce) i bez niej, porównanie obrazu i bufora Z; `t` mierzy czas, `s` włącza szablon.
 - `python3 -I tools/tecra/nfs3/framerun.py KATALOG NAZWA [obraz=0,3]`: puszcza je na Tecrze pod strażnikiem i porównuje obrazy z pierwszym wariantem.

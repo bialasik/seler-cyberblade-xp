@@ -2,7 +2,7 @@
 
 26 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL + original 6.50.6046 · [Polish version](../docs-pl/46-plan-direct3d.md)
 
-**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stages 4–6 are waiting.
+**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stages 5 and 6 are waiting.
 
 **Conclusion.** Games fall into three groups, each held back by something different. The most time can be recovered where the CPU and the chip wait for each other: the
 original starts the chip only after the whole frame has been built. In Carmageddon 2 this costs about 9 of 32 ms. In fill-limited games (Need for Speed III,
@@ -41,7 +41,7 @@ NFS3 ran with the default settings, the others with `z16=1` and `maxq=1`. 3DMark
 | 1 | The chip starts during the frame (`kick`) | games with a `Lock` or `Blt` every frame, CPU-limited games | measured: Carmageddon 2 35.0 → 25.7 ms (section 3a) | unchanged |
 | 2 | `texup` for `Blt` as well | DirectX 5–7 games that load textures while running | measured: Half-Life 17.6 → 15.1 ms, with the flashlight 22.6 → 17.0 ms (section 3b) | unchanged |
 | 3 | Alpha test > 0 when blending (`alphazero`) | games with smoke, trees, particles | measured: Helicopter −1.0 / −1.6 / −2.8 ms (about 3%, section 3c) | no change beyond chip noise |
-| 4 | No blending for opaque textures (step 3b of [44](44-nfs3-d3d-plan.md)) | NFS3 and similar | NFS3 −1.7 to −2.1 ms (5–9%) | practically unchanged |
+| 4 | No blending for opaque textures (`texopaque`, step 3b of [44](44-nfs3-d3d-plan.md)) | NFS3 and similar | measured: NFS3 −1.3 to −2.4 ms at 16 bpp (5–9%), −4.8 ms at 32 bpp (10%, section 3d) | one colour step of difference |
 | 5 | `maxq` also when presenting with `Blt` | Half-Life and similar | lower latency, same fps | unchanged |
 | 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | unknown; the upper bound in GTA III is 6–12 ms per frame | unchanged |
 
@@ -179,6 +179,37 @@ The full default set of 3DMark 2000 with stages 1–3: **1685 points** (25 Decem
 - **Stability:** under `D3DHANG.EXE`, with the option always active (`gate=0`), 55 s of the GTA III intro and 30 s of walking with the flashlight in Half-Life, 0 stalls.
 - **Not tested:** switching to full-screen DOS while a windowed game runs.
 
+## 3d. Stage 4 results (26 December 2026)
+
+The `texopaque` option in the `[new]` section of `HAL.INI`, off by default because it changes the image slightly; `texopaque=1` turns it on. Code: `hal/texalpha.c` (which textures
+are opaque), `hal/dp2.c` (`DP2_TEX`), tests on the Mac: `hal/tests/dp2test.c` and `texuptest.c`.
+
+| Program | Without the option | With the option |
+| --- | --- | --- |
+| Need for Speed III 1024×768×16, start (3 runs each) | 28.1 ms (27.6–28.7) | **25.7 ms** (25.5–26.1; −9%) |
+| the same, driving | 27.2 ms | **25.9 ms** (−5%) |
+| Need for Speed III 1024×768×32, start / driving | 47.4 / 46.6 ms | **42.6 / 41.8 ms** (−10%) |
+| `ALPHA0 ot`, layers with an opaque 1555 / 8888 texture | 23.5 / 24.2 ms | 16.4 / 16.7 ms |
+| `ALPHA0 ot`, a 4444 texture with transparent texels | 25.8 ms | 25.8 ms |
+| 3DMark 2000, six game tests | 32.0 / 44.1 / 102.3 / 35.4 / 38.7 / 43.4 ms | 32.0 / 44.1 / 102.0 / 35.4 / 38.7 / 43.5 ms: not one such texture |
+| GTA III, Half-Life, Carmageddon 2 | 34.8 / 15.1 / 23.5–25.7 ms | 34.7 / 15.2 / 24.8 ms, the option sleeps for 93–95% of the frames |
+
+- **How the HAL knows that a texture is opaque:** it reads the alpha in system memory when the game uploads the texture with `Blt` or `TEXBLT`, and stores the result under the address of each
+  level. `Lock`, a colour fill, a copy inside card memory and destroying the surface discard the result, and blending then stays on. Textures that the game writes straight into card memory
+  (`Lock`) therefore gain nothing. Formats without alpha are opaque by definition.
+- **Drawing conditions:** `SRCALPHA` with `INVSRCALPHA`, alpha 255 in all vertices, pixel alpha taken from the texture, the vertices or their product, no second texture, colour key or border (`BORDER`).
+- **CPU cost** (measured on the Tecra): 0.1 µs per call with any other texture, 1–4 µs per call of up to 34 triangles with an opaque one, 10 µs for 220. Checking 128 KB of texture takes
+  0.3–0.4 ms, at most about 1% of the CPU while a game runs; the HAL stops checking textures that are uploaded over and over and never drawn this way.
+- **Image:** `ALPHA0 o` replaces textures during the frame in nine ways. In 240 random frames 0.9% of the pixels changed by one colour step, and 215 pixels by more, against 316 between two
+  drawings without the option. The reason for the difference: the chip's filter lowers alpha 255 to 253 ([08](08-3d-registers.md)), so with blending a little of the background shows through an “opaque” texture. In NFS3 two
+  races with and without the option differ along edges as much as two races without it, and in the clouds by 1–2 steps.
+- **With the option off:** 40 `D3DBENCH` images (full screen and windowed) are byte-identical to the previous driver, `BLTTEX` found 0 wrong fields among 169,000 drawn.
+- **Tests on the Mac:** 200,000 random command streams without an error, all 22 deliberately introduced bugs detected.
+- **Stability:** under `D3DHANG.EXE`, with the option always active (`gate=0`), 55 s of the GTA III intro and 30 s of walking with the flashlight in Half-Life, 0 stalls.
+- **Noticed along the way, to be checked:** one `ALPHA0 o` frame (seed 2, frame 24) has two versions that differ by 245 pixels, depending on where the textures sit in card memory. The same happens with
+  every Direct3D option from this document turned off, so the cause lies in the chip, the original driver or the test itself.
+- **Not tested:** switching to full-screen DOS while a windowed game runs.
+
 ## 4. Verification
 
 - **Tests on the Mac** (`make -C hal test`): a simulated list ring for stage 1, the same random streams as for `opaque` in stage 3.
@@ -203,5 +234,5 @@ Variants of 3DMark and NFS3 frames replayed in `FRAMEBENCH`:
 - `python3 -I tools/tecra/nfs3/m2kgames.py NAME [-o option=value]`: only the game tests of 3DMark 2000, about 4 min; `-c` records frames with textures.
 - `python3 -I tools/tecra/nfs3/carmarun.py NAME [-o option=value]`: Carmageddon 2 Demo from start to exit with frame timing, about 1 min.
 - `python3 -I tools/tecra/nfs3/m2kframe.py DIRECTORY PREFIX -v 0,1,7`: a frame in variants for `FRAMEBENCH.EXE`, with the real textures (also from `nfsrun.py -t`).
-- `ALPHA0.EXE` (`tools/tecra/bench/alpha0.c`): random blended frames with and without the `alphazero` option, comparing the image and the Z buffer; `t` measures time, `s` turns the stencil on.
+- `ALPHA0.EXE` (`tools/tecra/bench/alpha0.c`): random blended frames with and without the `alphazero` option (with the letter `o`: `texopaque`, with textures replaced during the frame), comparing the image and the Z buffer; `t` measures time, `s` turns the stencil on.
 - `python3 -I tools/tecra/nfs3/framerun.py DIRECTORY NAME [obraz=0,3]`: runs them on the Tecra under the watchdog and compares the images with the first variant.
