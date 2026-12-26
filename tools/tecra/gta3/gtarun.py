@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """gtarun.py: GTA III od startu przez intro, z obserwacją postojów układu (docs-pl/45).
 
-  python3 -I tools/tecra/gta3/gtarun.py NAZWA [-s SEK] [-g] [-p PO [-c]] [-m tryb] [-o opcja=wartość ...]
+  python3 -I tools/tecra/gta3/gtarun.py NAZWA [-s SEK] [-g] [-p PO [-c | -e]] [-m tryb] [-o opcja=wartość ...]
 
 Wpisuje opcje do [new] w HAL.INI (i, z -m, tryb HAL-a), uruchamia grę, pomija filmy, wybiera Start new game i przez
 SEK sekund (domyślnie 60) pilnuje układu programem D3DHANG.EXE (tylko odczyt). Potem prosi grę o zamknięcie i przywraca
@@ -9,7 +9,8 @@ HAL.INI. Z -p zamiast pilnowania mierzy klatki programem d3dprof.py przez SEK se
 (scena jest zawsze ta sama, więc przebiegi z różnymi opcjami da się porównać). Intro trwa ponad 75 s, więc bez -g to zawsze film.
 Z -g pomija intro, idzie pieszo ulicą do skraju miasta (ok. 65 s, zawsze tak samo, ale ruch uliczny i przechodnie są losowi), robi zrzut
 i dopiero tam pilnuje układu albo mierzy (wtedy PO to dodatkowe sekundy, np. 0). Z -p i -c zamiast pomiaru zapisuje pamięć
-karty i listy kilku klatek (work/results/gta3/NAZWA.cap, NAZWA-1.fb i zrzut ekranu; dla m2kframe.py i gtaframe.py). Ustawień gry nie zmienia. Wyniki: work/results/gta3/NAZWA.txt (postoje) i NAZWA.bin (listy, dla hanglist.py).
+karty i listy kilku klatek (work/results/gta3/NAZWA.cap, NAZWA-1.fb i zrzut ekranu; dla m2kframe.py i gtaframe.py). Z -p i -e mierzy, w której funkcji
+sterownika jest procesor (eipmap.py). Ustawień gry nie zmienia. Wyniki: work/results/gta3/NAZWA.txt (postoje) i NAZWA.bin (listy, dla hanglist.py).
 """
 import argparse
 import os
@@ -63,6 +64,7 @@ def main():
     a.add_argument("-g", "--game", action="store_true")
     a.add_argument("-p", "--prof", type=float)
     a.add_argument("-c", "--capture", action="store_true")
+    a.add_argument("-e", "--eip", action="store_true")
     a.add_argument("-m", "--mode")
     a.add_argument("-o", "--opt", action="append", default=[])
     a = a.parse_args()
@@ -88,7 +90,11 @@ def main():
                 record(a.name)
                 close()
                 return
-            subprocess.run([sys.executable, "-I", os.path.join(N.HERE, "d3dprof.py"), "gta-" + a.name, str(a.secs)])
+            if a.eip:
+                N.desk(name="gta-" + a.name)
+                subprocess.run([sys.executable, "-I", os.path.join(N.HERE, "eipmap.py"), "gta-" + a.name, "GTA3.EXE", str(a.secs)])
+            else:
+                subprocess.run([sys.executable, "-I", os.path.join(N.HERE, "d3dprof.py"), "gta-" + a.name, str(a.secs)])
             close()
             return
         watch = "start=C:\\TRIDTEST|D3DHANG.EXE %sHANG.TXT %sHANG.BIN %d" % (D, D, a.secs)

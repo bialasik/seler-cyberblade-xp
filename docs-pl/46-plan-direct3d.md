@@ -2,7 +2,7 @@
 
 26.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/46-direct3d-plan.md)
 
-**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etap 5 (`maxq` przy `Blt`, p. 3e) zrobiony i domyślnie włączony. Etap 6 zmierzony (p. 3f): własna pętla trójkątów odłożona. Zacięcia przy dogrywaniu tekstur w GTA III usunięte (p. 3g). `maxq` liczy klatki zamiast list (p. 3h).
+**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etap 5 (`maxq` przy `Blt`, p. 3e) zrobiony i domyślnie włączony. Etap 6 zmierzony (p. 3f i 3i): własna pętla trójkątów odpada, bo oryginał jest już przy granicy zapisu do AGP. Zacięcia przy dogrywaniu tekstur w GTA III usunięte (p. 3g). `maxq` liczy klatki zamiast list (p. 3h).
 
 **Wniosek.** Gry dzielą się na trzy grupy i każdą hamuje co innego. Najwięcej jest do odzyskania tam, gdzie procesor i układ czekają na siebie nawzajem: oryginał
 uruchamia układ dopiero po zbudowaniu całej klatki. W Carmageddonie 2 kosztuje to ok. 9 z 32 ms. W grach ograniczanych przez wypełnianie (Need for Speed III,
@@ -43,7 +43,7 @@ NFS3 z ustawieniami domyślnymi, pozostałe z `z16=1` i `maxq=1`. 3DMark mierzon
 | 3 | Test alfa > 0 przy mieszaniu (`alphazero`) | gry z dymem, drzewami, cząstkami | zmierzone: Helicopter −1,0 / −1,6 / −2,8 ms (ok. 3%, p. 3c) | bez zmian ponad szum układu |
 | 4 | Bez mieszania dla nieprzezroczystych tekstur (`texopaque`, krok 3b z [44](44-plan-nfs3-d3d.md)) | NFS3 i podobne | zmierzone: NFS3 w 16 bpp −1,3 do −2,4 ms (5–9%), w 32 bpp −4,8 ms (10%, p. 3d) | różnica o jeden stopień koloru |
 | 5 | `maxq` także przy wyświetlaniu przez `Blt` | Half-Life i podobne | zmierzone w `BLTLAG`: 126 → 51 ms, gdy hamuje układ, 51 → 27–34 ms, gdy procesor; fps bez zmian (p. 3e) | bez zmian |
-| 6 | Tańszy `DrawPrimitives2`: najpierw pomiar, potem decyzja | GTA III, Half-Life | szacunek dla intra GTA III na moście: średnio ok. 2% (p. 3f); odłożone | bez zmian |
+| 6 | Tańszy `DrawPrimitives2`: najpierw pomiar, potem decyzja | GTA III, Half-Life | własna pętla trójkątów odpada (p. 3i); zostaje kopiowanie palet, ok. 3% w GTA III (szacunek) | bez zmian |
 
 Etapy 1 i 2 można wgrać razem, bo oba wymagają restartu Windows. 3DMark zyska głównie na etapie 3, czyli ok. 3–4% w Helicopterze i prawie nic w Adventure.
 
@@ -326,7 +326,7 @@ Miejsca różnią się o kilka kroków, a sceny po poprawce są cięższe, więc
 - **Palety:** 334 wgrania po 6,8 µs, ok. 2,3 ms na klatkę. Tylko 5% powtarza poprzednią, więc pomijanie powtórzeń nic nie da.
 - **Wniosek:** po stronie układu nie ma tu taniego zysku.
 
-**Powrót do etapu 6.** W mieście `Flip` nie czeka, więc klatkę ogranicza procesor: gra 35 ms, `DrawPrimitives2` 15,8 ms (31%). Własna pętla dwa razy szybsza od oryginału dałaby tu ok. 15% (szacunek), a nie 2% jak na moście w p. 3f.
+**Powrót do etapu 6.** W mieście `Flip` nie czeka, więc klatkę ogranicza procesor: gra 35 ms, `DrawPrimitives2` 15,8 ms (31%). Szacowałem, że własna pętla dwa razy szybsza od oryginału dałaby tu ok. 15%. Próba i profil w p. 3i pokazały, że to nieprawda: pętla jest tylko trzecią częścią tych 15,8 ms i nie da się jej wyraźnie przyspieszyć.
 
 **Sprawdzone po poprawce:**
 - **Testy na Macu:** 6000 losowych gier z klatkami z 1–3 list, wykryte wszystkie 11 celowo wprowadzonych błędów.
@@ -335,6 +335,40 @@ Miejsca różnią się o kilka kroków, a sceny po poprawce są cięższe, więc
 - **Obraz:** 40 obrazów `D3DBENCH` identycznych co do bajtu, `BLTTEX` 0 złych pól.
 - **Bez zmian:** opóźnienia w `BLTLAG`, Half-Life 15,1 i 15,6 ms, Need for Speed III 25,6 ms, Carmageddon 2 27,9 ms przy 223 wywołaniach rysowania (na linii wcześniejszych przebiegów), 3DMark 2000: sześć testów gier bez regresji, a najcięższe lekko szybsze (Helicopter High 9,78 → 10,07 fps, Adventure High 23,02 → 23,18).
 - **Przełączanie na pulpit:** Need for Speed III wraca z pulpitu poprawnie z wyścigu i z pauzy. Raz Tecra zawiesiła się przy przywracaniu tej gry, gdy przez błąd w kolejności pomiarów działały naraz trzy gry, a Carmageddon 2 zakończył się błędem. Przyczyna nieustalona; z jedną grą się nie powtórzyło (trzy próby). Niesprawdzone: DOS w pełnym ekranie przy grze w oknie.
+
+## 3i. Próbna pętla trójkątów i profil procesora (26.12.2026)
+
+**Wniosek: własna pętla trójkątów odpada.** Oryginał zapisuje trójkąty prawie tak szybko, jak przyjmuje je pamięć AGP. Warunek z etapu 6 (co najmniej 30% szybciej) nie jest spełniony.
+
+**Próba.** `TRIBENCH.EXE` puszcza przez procedurę oryginału (0xB00F8F20) i przez naszą pętlę (`tools/tecra/bench/tri.c`) te same rysowania z zapisanych klatek (`mktri.py`). Słowa idą do nieużywanego bufora listy, układ nic nie dostaje. Nasza pętla
+daje listę zgodną z zapisem słowo w słowo: 41 789 trójkątów z GTA III, Need for Speed III i 3DMarka 2000. W próbie na losowych wierzchołkach 84 z 576 zestawów formatu wychodzą inaczej niż w oryginale, pierwszy bez Z i bez tekstury; nie badano dlaczego.
+
+| Klatka z miasta, 19 513 trójkątów | Wierzchołki w pamięci podręcznej | Wierzchołki poza nią |
+| --- | --- | --- |
+| Oryginał | **3,3 ms** | 9,2 ms |
+| Własna pętla, zwykła | 4,3 ms | 7,3 ms |
+| Własna pętla, wierzchołki pobierane blokami z wyprzedzeniem | 4,5 ms | 6,3 ms |
+| Własna pętla, obrót wierzchołków (o 14% krótsza lista) | 3,3 ms | 7,5 ms |
+| Sam zapis tylu słów do AGP, bez żadnej pracy | 3,0 ms | 3,0 ms |
+
+W grze bliżej jest do pierwszej kolumny, bo `guard` czyta wszystkie wierzchołki tuż przed pętlą.
+
+**Profil procesora.** `EIPPROF.EXE` co 1 ms zapisuje, gdzie jest główny wątek gry (`gtarun.py -g -p 0 -s 15 -e`, zestawienie `eipmap.py`). GTA III na skraju miasta, 11 855 próbek, milisekundy przeliczone z klatki 51,6 ms:
+
+| Gdzie | Udział | Ok. ms na klatkę |
+| --- | --- | --- |
+| `D3D8.DLL`: przekształcanie wierzchołków, już na SSE | 38,6% | 19,9 |
+| Gra | 24,2% | 12,5 |
+| Oryginalny HAL | 22,7% | 11,7 |
+| – w tym pętla trójkątów z zapisem wierzchołków | 10,7% | 5,5 |
+| – w tym samo kopiowanie palet (jedna instrukcja `rep movsl`) | **6,0%** | **3,1** |
+| Nasz HAL | 6,9% | 3,5 |
+| – w tym `guard` | 3,3% | 1,7 |
+| Dźwięk, system, DirectDraw | 7,8% | 4,0 |
+
+- **Palety (pewne):** oryginał wysyła całą paletę, 256 wpisów, prawie przy każdej zmianie tekstury. W zapisanej klatce z miasta to ok. 575 palet. Każda leży w pamięci osobno, więc procesor przy każdej linii czeka na pamięć.
+- **Ile da się odzyskać (pomiar poza grą):** paleta spoza pamięci podręcznej kosztuje 7,1 µs, a po wcześniejszym pobraniu całej (`prefetchnta`) 3,4 µs razem z tym pobraniem. W GTA III dałoby to ok. 3% krótszą klatkę (szacunek). Obraz się nie zmienia. W zapisanych klatkach Need for Speed III i 3DMarka 2000 palet nie ma.
+- **`guard`:** większość czasu to najpewniej czekanie na wierzchołki z pamięci. Pobieranie z wyprzedzeniem może dać jeszcze ok. 1% (szacunek).
 
 ## 4. Sprawdzanie
 

@@ -2,7 +2,7 @@
 
 26 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL + original 6.50.6046 · [Polish version](../docs-pl/46-plan-direct3d.md)
 
-**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stage 5 (`maxq` with `Blt`, section 3e) is done and on by default. Stage 6 has been measured (section 3f): our own triangle loop is postponed. The hitches from texture uploads in GTA III are fixed (section 3g). `maxq` counts frames instead of lists (section 3h).
+**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stage 5 (`maxq` with `Blt`, section 3e) is done and on by default. Stage 6 has been measured (sections 3f and 3i): our own triangle loop is dropped, because the original already runs close to the AGP write limit. The hitches from texture uploads in GTA III are fixed (section 3g). `maxq` counts frames instead of lists (section 3h).
 
 **Conclusion.** Games fall into three groups, each held back by something different. The most time can be recovered where the CPU and the chip wait for each other: the
 original starts the chip only after the whole frame has been built. In Carmageddon 2 this costs about 9 of 32 ms. In fill-limited games (Need for Speed III,
@@ -43,7 +43,7 @@ NFS3 ran with the default settings, the others with `z16=1` and `maxq=1`. 3DMark
 | 3 | Alpha test > 0 when blending (`alphazero`) | games with smoke, trees, particles | measured: Helicopter −1.0 / −1.6 / −2.8 ms (about 3%, section 3c) | no change beyond chip noise |
 | 4 | No blending for opaque textures (`texopaque`, step 3b of [44](44-nfs3-d3d-plan.md)) | NFS3 and similar | measured: NFS3 −1.3 to −2.4 ms at 16 bpp (5–9%), −4.8 ms at 32 bpp (10%, section 3d) | one colour step of difference |
 | 5 | `maxq` also when presenting with `Blt` | Half-Life and similar | measured in `BLTLAG`: 126 → 51 ms when chip-limited, 51 → 27–34 ms when CPU-limited; same fps (section 3e) | unchanged |
-| 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | estimate for the bridge scene of the GTA III intro: about 2% on average (section 3f); postponed | unchanged |
+| 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | our own triangle loop is dropped (section 3i); what remains is copying palettes, about 3% in GTA III (estimate) | unchanged |
 
 Stages 1 and 2 can be deployed together, since both need a Windows restart. 3DMark gains mainly from stage 3: about 3–4% in Helicopter and almost nothing in Adventure.
 
@@ -326,7 +326,7 @@ The spots differ by a few steps and the scenes after the fix are heavier, so onl
 - **Palettes:** 334 uploads of 6.8 µs, about 2.3 ms per frame. Only 5% repeat the previous one, so skipping repeats gains nothing.
 - **Conclusion:** there is no cheap gain on the chip side here.
 
-**Back to stage 6.** In the city `Flip` does not wait, so the CPU limits the frame: the game takes 35 ms and `DrawPrimitives2` 15.8 ms (31%). Our own loop twice as fast as the original would give about 15% here (estimate), not 2% as on the bridge in section 3f.
+**Back to stage 6.** In the city `Flip` does not wait, so the CPU limits the frame: the game takes 35 ms and `DrawPrimitives2` 15.8 ms (31%). I estimated that our own loop twice as fast as the original would give about 15% here. The trial and the profile in section 3i showed that this is wrong: the loop is only a third of those 15.8 ms and cannot be made clearly faster.
 
 **Checked after the fix:**
 - **Tests on the Mac:** 6000 random games with frames of 1–3 lists; all 11 deliberately introduced bugs were caught.
@@ -335,6 +335,40 @@ The spots differ by a few steps and the scenes after the fix are heavier, so onl
 - **Image:** 40 `D3DBENCH` images identical to the byte, `BLTTEX` 0 wrong fields.
 - **Unchanged:** the latencies in `BLTLAG`, Half-Life 15.1 and 15.6 ms, Need for Speed III 25.6 ms, Carmageddon 2 27.9 ms at 223 drawing calls (on the line of the earlier runs), 3DMark 2000: six game tests without a regression, the heaviest slightly faster (Helicopter High 9.78 → 10.07 fps, Adventure High 23.02 → 23.18).
 - **Switching to the desktop:** Need for Speed III comes back from the desktop correctly, both from the race and from the pause screen. The Tecra hung once while restoring this game, when a mistake in the order of the measurements had three games running at once and Carmageddon 2 had crashed. The cause is not established; with one game it did not happen again (three tries). Not tested: full-screen DOS with a windowed game.
+
+## 3i. A trial triangle loop and a CPU profile (26 December 2026)
+
+**Conclusion: our own triangle loop is dropped.** The original writes triangles almost as fast as AGP memory accepts them. The condition set for stage 6 (at least 30% faster) is not met.
+
+**Trial.** `TRIBENCH.EXE` runs the same draws from recorded frames (`mktri.py`) through the original routine (0xB00F8F20) and through our loop (`tools/tecra/bench/tri.c`). The words go into an unused list buffer, and the chip gets nothing. Our loop
+produces a list that matches the recording word for word: 41,789 triangles from GTA III, Need for Speed III and 3DMark 2000. In the test with random vertices, 84 of 576 format combinations differ from the original, the first one without Z and without a texture; the reason was not investigated.
+
+| City frame, 19,513 triangles | Vertices in the cache | Vertices not in the cache |
+| --- | --- | --- |
+| Original | **3.3 ms** | 9.2 ms |
+| Our loop, plain | 4.3 ms | 7.3 ms |
+| Our loop, vertices prefetched in blocks | 4.5 ms | 6.3 ms |
+| Our loop, rotated vertices (list 14% shorter) | 3.3 ms | 7.5 ms |
+| Only writing that many words to AGP, no other work | 3.0 ms | 3.0 ms |
+
+The game is closer to the first column, because `guard` reads all the vertices just before the loop.
+
+**CPU profile.** `EIPPROF.EXE` records every 1 ms where the game's main thread is (`gtarun.py -g -p 0 -s 15 -e`, summarised by `eipmap.py`). GTA III at the edge of the city, 11,855 samples, milliseconds scaled from a 51.6 ms frame:
+
+| Where | Share | Approx. ms per frame |
+| --- | --- | --- |
+| `D3D8.DLL`: vertex transformation, already using SSE | 38.6% | 19.9 |
+| The game | 24.2% | 12.5 |
+| Original HAL | 22.7% | 11.7 |
+| – of which the triangle loop, including vertex writes | 10.7% | 5.5 |
+| – of which just copying palettes (a single `rep movsl` instruction) | **6.0%** | **3.1** |
+| Our HAL | 6.9% | 3.5 |
+| – of which `guard` | 3.3% | 1.7 |
+| Sound, system, DirectDraw | 7.8% | 4.0 |
+
+- **Palettes (certain):** the original sends the whole 256-entry palette on almost every texture change. The recorded city frame has about 575 palettes. Each one sits in its own place in memory, so the CPU waits for memory on every cache line.
+- **What can be recovered (measured outside the game):** a palette that is not in the cache costs 7.1 µs; fetching the whole palette first (`prefetchnta`) brings that down to 3.4 µs, including the fetch. In GTA III this would make the frame about 3% shorter (estimate). The image does not change. The recorded frames of Need for Speed III and 3DMark 2000 contain no palettes.
+- **`guard`:** most of its time is probably spent waiting for vertices from memory. Prefetching may give about another 1% (estimate).
 
 ## 4. Verification
 
