@@ -59,7 +59,7 @@ test: | build
 	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. -o build/guardtest tests/guardtest.c dp2.c -lm
 	build/guardtest 1 50000 & a=$$!; build/guardtest 50001 50000 & b=$$!; build/guardtest 100001 50000 && wait $$a && wait $$b
 	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DTB_PAGE=256u -DTB_PAGES=20u -DTB_RES=8u -DTA_SETS=8u -DTA_WAYS=2u -I. -o build/texuptest tests/texuptest.c texup.c texblt.c texalpha.c dp2.c
-	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DDP2_MAXSTATE=3u -DTU_LOG=8u -DTU_SEEN=8u -DTU_RANGES=2u -DTU_GAP=0u -DTB_PAGE=256u -DTB_PAGES=20u -DTB_RES=8u -DTA_SETS=8u -DTA_WAYS=2u -I. -o build/texuptest2 tests/texuptest.c texup.c texblt.c texalpha.c dp2.c
+	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DDP2_MAXSTATE=3u -DTU_LOG=8u -DTU_SEEN=8u -DTU_RANGES=2u -DTU_GAP=0u -DTU_PALS=2u -DTB_PAGE=256u -DTB_PAGES=20u -DTB_RES=8u -DTA_SETS=8u -DTA_WAYS=2u -I. -o build/texuptest2 tests/texuptest.c texup.c texblt.c texalpha.c dp2.c
 	build/texuptest 1 3000 & a=$$!; build/texuptest2 3001 3000 & b=$$!; build/texuptest2 6001 3000 && wait $$a && wait $$b
 
 clean:

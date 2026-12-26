@@ -112,6 +112,8 @@ czy widzi teksturę w kolejności gry. Test wykrywa 43 z 44 celowo wprowadzonych
 | Czekanie na układ | – | 496 ms | 0 |
 | Postoje układu, 60 s intro | nie mierzone | 0 | 0 |
 
+W samej rozgrywce zacięcia wracały do 26.12.2026: jedna kopia oddana oryginałowi pociągała następne ([46](46-plan-direct3d.md) p. 3g). Po poprawce oryginał robi 1 z 328 kopii.
+
 NFS3 1024×768×16 z `texup=2`: start wyścigu 27,8 ms, jazda 25,6 ms (bez zmian w granicach szumu). 3DMark 2000: 1662 punkty (bez opcji też 1662).
 
 **Wartość domyślna** (decyzja użytkownika z 25.12.2026): `texup=2`. Porównanie dziesięciu przebiegów 3DMarka 2000:

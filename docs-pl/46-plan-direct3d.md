@@ -2,7 +2,7 @@
 
 26.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/46-direct3d-plan.md)
 
-**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etap 5 (`maxq` przy `Blt`, p. 3e) zrobiony i domyślnie włączony. Etap 6 zmierzony (p. 3f): własna pętla trójkątów odłożona, najpierw dogrywanie tekstur w użyciu.
+**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etap 5 (`maxq` przy `Blt`, p. 3e) zrobiony i domyślnie włączony. Etap 6 zmierzony (p. 3f): własna pętla trójkątów odłożona. Zacięcia przy dogrywaniu tekstur w GTA III usunięte (p. 3g).
 
 **Wniosek.** Gry dzielą się na trzy grupy i każdą hamuje co innego. Najwięcej jest do odzyskania tam, gdzie procesor i układ czekają na siebie nawzajem: oryginał
 uruchamia układ dopiero po zbudowaniu całej klatki. W Carmageddonie 2 kosztuje to ok. 9 z 32 ms. W grach ograniczanych przez wypełnianie (Need for Speed III,
@@ -242,7 +242,7 @@ czeka, aż gra zbuduje następną klatkę, nawet gdy układ dawno skończył, a 
 - **Obraz:** 40 obrazów `D3DBENCH` identycznych co do bajtu, `BLTTEX` 0 złych pól ze 173 tys. narysowanych, `ALPHA0` na poziomie szumu układu.
 - **Testy na Macu:** 2000 losowych gier pokazujących klatki przez `Blt` bez błędu, wykryte wszystkie 12 celowo wprowadzonych błędów. Przypadku z Clipperem symulacja nie zna, sprawdza go `BLTLAG c`.
 - **Stabilność:** pod `D3DHANG.EXE` 30 s chodzenia z latarką w Half-Life (wersja sprzed poprawki na Clipper, której gra nie używa) i 40 s intra GTA III, 0 postojów.
-- **Niesprawdzone:** 3DMark 2000 (pokazuje klatki przez Flip) i przełączenie na DOS w pełnym ekranie przy grze w oknie.
+- **3DMark 2000** (pokazuje klatki przez Flip) sprawdzony później, bez zmian (p. 3g). Niesprawdzone: przełączenie na DOS w pełnym ekranie przy grze w oknie.
 
 ## 3f. Pomiar do etapu 6 (26.12.2026)
 
@@ -256,14 +256,39 @@ GTA III 640×480×16, `gtarun.py`, ustawienia z Tecry (`maxq=1`, wszystkie opcje
 | `DrawPrimitives2` na klatkę: wywołania, polecenia | 22, 56 KB | 240, 108 KB |
 
 - **W rozgrywce częściej hamuje układ niż procesor** (pewne dla tej sceny). Wcześniejszy wniosek „GTA III hamuje procesor” pochodził z intra. Co tak obciąża układ, nie wiadomo; trzeba nagrać klatkę.
-- **Zacięcia po ok. 50 ms (pewne):** w 15 z 356 klatek gra podmienia teksturę, której używa jeszcze czekająca lista. `texup` oddaje taką kopię oryginałowi, a on zatrzymuje cały układ. Te klatki trwają średnio 114 ms,
-  a 13 z nich przypada na 3 sekundy. Etap 2 rozwiązał to samo dla `Blt`, przenosząc teksturę w wolne miejsce; `TEXBLT` tego nie ma.
+- **Zacięcia po ok. 50 ms (pewne):** w 15 z 356 klatek `texup` oddaje kopię tekstury oryginałowi, a on zatrzymuje cały układ. Te klatki trwają średnio 114 ms, a 13 z nich przypada na 3 sekundy.
+  Pierwsze wyjaśnienie, że gra podmienia tekstury w użyciu, było błędne: to nowe tekstury, a winny był nasz `texup` (p. 3g).
 - **Koszt rysowania:** ok. 60 ns na bajt poleceń w GTA III, czyli ok. 0,4 µs na trójkąt listy indeksowanej, a stały koszt wywołania jest bliski zera (dopasowanie do zdarzeń). W Half-Life 6 µs na wywołanie i 40 ns na bajt.
 - **Nasze opcje:** 3 µs na wywołanie, ok. 0,7 ms na klatkę rozgrywki (porównanie z wyłączonymi wszystkimi poza `guard`).
 - **Ile da własna pętla trójkątów:** gdyby skróciła `DrawPrimitives2` o połowę, klatka ograniczana przez procesor byłaby krótsza o ok. 6 ms (10%), ale takich klatek jest 22%, więc średnio wychodzi ok. 2% (szacunek).
   Pętli próbnej nie mierzono. Wymagałaby zastąpienia największej funkcji oryginału.
 
-**Wniosek:** własna pętla odłożona. Najpierw `texup` dla tekstur w użyciu, potem nagranie klatki rozgrywki i sprawdzenie, na co idzie czas układu.
+**Wniosek:** własna pętla odłożona. Najpierw zacięcia przy dogrywaniu tekstur (p. 3g), potem nagranie klatki rozgrywki i sprawdzenie, na co idzie czas układu.
+
+## 3g. Zacięcia przy dogrywaniu tekstur w GTA III (26.12.2026)
+
+**Przyczyna (pewna): łańcuch w `texup`.** Kopia oddana oryginałowi zmienia listę w środku strumienia. `tu_done` nie wiedział wtedy, co jest w której liście, i uznawał, że nowa używa całej pamięci karty. Kopia w następnej
+klatce też wypadała więc „w użyciu”, szła do oryginału, znów zmieniała listę i tak dalej, dopóki gra w każdej klatce coś wgrywała. Wystarczyło jedno zdarzenie na początku.
+
+**Poprawka (`split` w `hal/texup.c`):** po takiej zmianie nowa lista może używać tylko tego, co poprzednia miała od swojego początku: tekstur ustawionych wcześniej i tych ze strumienia. Zapisy starej listy przechodzą więc na nową.
+Gdy w tym strumieniu śledzenie się urwało, zostaje stara, ostrożna zasada. Druga poprawka: `texup` pamięta 64 zmiany palety w strumieniu zamiast 8. GTA III wysyła paletę z każdą teksturą, więc po dziewiątej reszta szła do oryginału.
+
+GTA III 640×480×16, 20 s rozgrywki od końca intra, ustawienia jak w p. 3f:
+
+| | Przed | Po |
+| --- | --- | --- |
+| Kopie oddane oryginałowi | 168 z 325 | 1 z 328 |
+| Klatki z `DrawPrimitives2` dłuższym niż 10 ms | 17 | 4 |
+| Suma tych czekań | 828 ms | 126 ms |
+| Klatki dłuższe niż 100 ms | 15 | 2 |
+| Klatka średnio | 57,2 ms | 56,0 ms |
+
+- **Co zostało:** 2–4 czekania po 17–42 ms na 20 s. W sprawdzonych przypadkach gra tworzy teksturę w pamięci, którą przed chwilą zwolniła, a układ jeszcze z niej rysuje. Przeniesienie jak w `texblt` by to usunęło; przy takiej liczbie nie warto.
+- **Bloki stanów** (`STATESET`) nadal znaczą „lista używa wszystkiego” (pewne z kodu). Żadna z mierzonych gier tego nie pokazała.
+- **Testy na Macu:** 9000 losowych gier bez złej tekstury. Gra z nową teksturą w każdej klatce i jednym zgubieniem śledzenia co 100 klatek: 300 z 300 kopii u oryginału przed poprawką, 5 po niej. Wykryte wszystkie 10 celowo wprowadzonych błędów.
+- **Stabilność:** GTA III 55 s intra pod `D3DHANG.EXE`, 0 postojów.
+- **Obraz:** 40 obrazów `D3DBENCH` identycznych co do bajtu, `BLTTEX` 0 złych pól. `ALPHA0` na poziomie szumu układu (sprawdzone przed zmianą limitu palet).
+- **Inne gry bez zmian:** Half-Life 15,1 ms, Need for Speed III 25,9 ms (obie przed zmianą limitu palet), Carmageddon 2 21,4 ms, sześć testów gier z 3DMarka 2000 z różnicami do 0,2% (ten przebieg obejmuje też etap 5).
 
 ## 4. Sprawdzanie
 

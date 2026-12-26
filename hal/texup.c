@@ -42,11 +42,13 @@ void tu_reset(TEXUP *t, uint32_t mode)
         t->n[i] = 0;
 }
 
-/* Bieżąca lista może używać wszystkiego, więc dziennika do tego miejsca nie trzeba już rozliczać. */
+/* Bieżąca lista może używać wszystkiego, więc dziennika do tego miejsca nie trzeba już rozliczać. Ustawione tekstury trzeba
+ * zapisać od nowa: gdy oryginał zmieni listę w środku strumienia, przejdą na następną (tu_done). */
 static void tu_any(TEXUP *t)
 {
     t->floor = t->list;
     t->done = t->head;
+    t->bound = t->list - 1;
 }
 
 /* Do bieżącej listy trafia operacja 2D. */
@@ -209,7 +211,6 @@ void tu_start(TEXUP *t)
     if (t->active)
         return;
     t->active = 1;
-    t->bound = t->list;
     tu_any(t);
 }
 
@@ -344,7 +345,7 @@ static int upload(TEXUP *t, const TUOPS *ops, void *u, uintptr_t de, uintptr_t s
 
 static int palette_set(const uint32_t *pal, uint32_t n, uint32_t handle)
 {
-    if (n > 8)
+    if (n > TU_PALS)
         return 1;
     while (n--)
         if (pal[n] == handle)
@@ -354,7 +355,7 @@ static int palette_set(const uint32_t *pal, uint32_t n, uint32_t handle)
 
 int tu_stream(TEXUP *t, const TUOPS *ops, void *u, uint8_t *cmd, uint32_t len, uint32_t stride, DP2WALK *w)
 {
-    uint32_t at = 0, i, j, n, pal[8], npal = 0;
+    uint32_t at = 0, i, j, n, pal[TU_PALS], npal = 0;
     int texblt = 0;
     TUMAP m;
 
@@ -447,7 +448,7 @@ int tu_stream(TEXUP *t, const TUOPS *ops, void *u, uint8_t *cmd, uint32_t len, u
             break;
         case OP_SETPALETTE:         /* {paleta, flagi, powierzchnia}; oryginał wykona to dopiero po naszych kopiach */
             for (i = 0; i < n; i++, npal++)
-                if (npal < 8)
+                if (npal < TU_PALS)
                     pal[npal] = D(p + 4, i * 3 + 2);
             break;
         }
@@ -457,12 +458,34 @@ int tu_stream(TEXUP *t, const TUOPS *ops, void *u, uint8_t *cmd, uint32_t len, u
     return texblt;
 }
 
+/* Oryginał zmienił listę w środku strumienia, na przykład przed kopią, którą mu oddaliśmy. Nie wiadomo, w którym miejscu,
+ * ale nowe listy mogą używać tylko tego, co poprzednia miała od swojego początku: tekstur ustawionych wcześniej i tych
+ * z tego strumienia. Wszystko to przechodzi na najnowszą. Uznanie, że używa ona wszystkiego, oddawałoby oryginałowi także
+ * następną kopię, ta znów zmieniałaby listę i tak w każdej klatce. */
+static void split(TEXUP *t, uint32_t list)
+{
+    uint32_t from = t->first[t->list & 15], n = list - t->list, i;
+
+    if (t->bound != t->list) {      /* w tym strumieniu było tu_any: zapis nie jest pełny */
+        tu_lists(t, list, 1);
+        return;
+    }
+    tu_lists(t, list, 0);
+    for (i = 0; i < 16; i++)
+        if ((int32_t)(t->first[i] - from) > 0)
+            t->first[i] = from;
+    if ((int32_t)(t->done - from) > 0)
+        t->done = from;             /* rozliczone na poprzednią liczą się jeszcze raz */
+    for (i = 0; i < n && i < 16; i++)
+        t->mixed[(list - i) & 15] = list - i;       /* kolejności operacji 2D i trójkątów też nie znamy */
+}
+
 void tu_done(TEXUP *t, uint32_t list)
 {
     while (t->npatch) {
         t->npatch--;
         D(t->patch[t->npatch].p, 0) = t->patch[t->npatch].src;
     }
-    if (list != t->list)            /* oryginał zmienił listę w środku: nie wiadomo, co jest w której */
-        tu_lists(t, list, 1);
+    if (list != t->list)
+        split(t, list);
 }

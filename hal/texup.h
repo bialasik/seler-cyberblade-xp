@@ -16,6 +16,7 @@
 #define TU_SEEN   1024u             /* wpisy o teksturach; potęga dwójki */
 #define TU_RANGES 4u                /* kawałki pamięci jednej tekstury */
 #define TU_GAP    1024u             /* przerwa między poziomami, która nie zaczyna nowego kawałka */
+#define TU_PALS   64u               /* najwięcej SETPALETTE w strumieniu; po nich wszystkie kopie zostają oryginałowi */
 #endif
 #define TU_PATCH  64u               /* najwięcej kopii wyjętych z jednego strumienia */
 

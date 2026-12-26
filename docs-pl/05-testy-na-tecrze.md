@@ -52,6 +52,8 @@ python3 -I tools/tecra/desk.py only=GRA.EXE key=13 still=20,3     # klawisz tylk
   zrzutu. Czas wczytywania się zmienia i seria kliknięć na ślepo potrafi trafić w „Exit”.
 - Klawisze idą przez VxD (`KEYINJ.VXD`), więc widzą je też gry z DirectInput. Bufor pokazany w grze na pełnym
   ekranie zna tylko tryb `new`. W pozostałych trybach zrzut robi GDI i może pokazać inny bufor, a `still` nie działa.
+- **Gry Direct3D z Flipem:** zrzut zawsze czyta pierwszy bufor, bo adres pokazywanego trafia do ukrytego 0x2F10. Gdy układ właśnie w nim
+  rysuje, na zrzucie jest niedokończona klatka, choć na ekranie jej nie ma (26.12.2026, Carmageddon 2: 1 z 6 zrzutów).
 - Reszta kroków jest opisana na początku `tools/tecra/desk/desk.c`.
 
 ### Tryb MS-DOS: `dos.py`

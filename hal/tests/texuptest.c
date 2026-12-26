@@ -376,6 +376,51 @@ static void ranges_test(void)
     }
 }
 
+/* Gra jak GTA III: w każdej klatce powstaje nowa tekstura i dostaje treść przez TEXBLT, a układ jest klatkę z tyłu. Jedno
+ * zgubienie śledzenia może kosztować kopię albo dwie, ale nie każdą następną: kopia oryginału zmienia listę w środku strumienia. */
+static void chain_test(void)
+{
+    static DP2WALK walk;
+    static uint32_t in[64], back[64];
+    uint32_t frame, i, late = 0;
+
+    g_seed = 0; g_rnd = 1; g_mode = 2;
+    memset(g_s, 0, sizeof g_s); memset(g_tex, 0, sizeof g_tex); memset(g_vid, 0, VID); memset(g_sh, 0, VID);
+    g_cur = g_kick = 0; g_run = -1; g_rt = 0;
+    tu_reset(&t, 2); g_no = t.list; ta_reset(&g_a); tb_reset(&g_b, g_vid + VID, g_ram, 0, t.list);
+    for (i = 1; i < NS; i++) {
+        SURF *q = &g_s[i];
+        if (i != 1 && i < 16) continue;
+        q->used = q->plain = 1; q->video = i > 1; q->bpp = 16; q->levels = 1; q->w[0] = q->h[0] = 16; q->pitch[0] = 32; q->size = 512;
+        q->home = q->base = i > 1 ? g_vid + (i - 16) * 2048 : g_sys[1];
+    }
+    for (frame = 0; frame < 300; frame++) {
+        uint32_t h = 16 + frame % (NS - 16), *p = in, was = t.n[TU_BUSY];
+        sync_lists(&(int){ 0 }); tu_settle(&t, &k_ops, NULL); t.gen++;             /* CreateSurfaceEx */
+        for (i = 0; i < 512; i++) g_sys[1][i] = (uint8_t)rnd(256);
+        *p++ = 25 | 1u << 16; *p++ = 0; *p++ = 16 + (frame + NS - 17) % (NS - 16);  /* poprzednia tekstura */
+        *p++ = 38 | 1u << 16; *p++ = h; *p++ = 1; *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 0; *p++ = 16; *p++ = 16; *p++ = 0;
+        *p++ = 25 | 1u << 16; *p++ = 0; *p++ = h;
+        i = (uint32_t)(p - in) * 4;
+        memcpy(back, in, i);
+        tu_lists(&t, g_no, frame % 100 == 50); t.running = RUNNING;
+        dp2_walk((uint8_t *)in, i, 28, &walk);
+        tu_stream(&t, &k_ops, NULL, (uint8_t *)in, i, 28, &walk);
+        put(DRAW, 0, 0, 0);         /* lista nie jest pusta, więc oryginał zmieni ją przed swoją kopią */
+        original((uint8_t *)in, (uint8_t *)back, i);
+        draw();
+        tu_done(&t, g_no);
+        late += t.n[TU_BUSY] - was;
+        put(DRAW, 0, 0, 0);
+        close_list();
+        while ((g_cur - g_kick + NB) % NB > 1) kick();                              /* układ klatkę z tyłu */
+    }
+    finish();
+    if (memcmp(g_vid, g_sh, VID)) DIE("inna pamięć karty na końcu");
+    if (late > 8) DIE("łańcuch: %u z %u kopii oddanych oryginałowi", late, frame);
+    printf("texup: nowa tekstura co klatkę: oddanych %u z %u\n", late, frame);
+}
+
 int main(int argc, char **argv)
 {
     static DP2WALK walk;
@@ -385,7 +430,7 @@ int main(int argc, char **argv)
     (void)buf2;
     alarm(100);
     g_vid = malloc(VID + POOL); g_sh = malloc(VID);
-    g_rnd = first; ranges_test();
+    g_rnd = first; ranges_test(); if (TU_LOG > 64) chain_test();
     for (g_seed = first; g_seed < first + rounds; g_seed++) {
         int calls, seen, mid, lost = 0, quiet, skip, early, blts, locks;
         g_rnd = g_seed * 2654435761u;
@@ -420,7 +465,7 @@ int main(int argc, char **argv)
             case 0: case 1: case 2: OPC(25, 1); P32(rnd(5) ? 0 : 1 + rnd(2)); P32(rnd(8) ? 12 + rnd(NS - 12) : 0); break;
             case 3: case 4: case 5: OPC(18, 1); p += 2; break;
             case 6: OPC(8, 1); P32(rnd(2) ? 1 : 27); P32(12 + rnd(NS - 12)); break;
-            case 7: if (rnd(3)) break; OPC(30, 1); P32(rnd(5)); P32(0); P32(1 + rnd(NS - 1)); break;
+            case 7: if (rnd(3)) break; h = rnd(4) ? 1 : 1 + rnd(6); OPC(30, h); while (h--) { P32(rnd(5)); P32(0); P32(1 + rnd(NS - 1)); } break;
             case 8: case 9:
                 if (calls < quiet) break;
                 h = 1 + rnd(2);

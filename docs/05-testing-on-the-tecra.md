@@ -46,6 +46,7 @@ python3 -I tools/tecra/desk.py only=GAME.EXE key=13 still=20,3     # a key for t
 - **`only=PROGRAM.EXE`** lets the mouse and keys through only while that program is in the foreground. Without it, keys meant for a game that failed to start end up on the desktop.
 - **Game menus** are not Windows windows, so they are clicked at a point (`at=X,Y`), each time after looking at the screenshot. Loading times vary, and a blind series of clicks can end up on "Exit".
 - Keys go through a VxD (`KEYINJ.VXD`), so DirectInput games see them too. Only `new` mode knows which buffer a full-screen game is showing. In the other modes GDI takes the screenshot and may show another buffer, and `still` does not work.
+- **Direct3D games that use Flip:** the screenshot always reads the first buffer, because the address of the one on screen goes to the hidden 0x2F10. If the chip is drawing into that buffer, the screenshot has an unfinished frame that is not on the screen (26 Dec 2026, Carmageddon 2: 1 of 6 screenshots).
 - The remaining steps are described at the top of `tools/tecra/desk/desk.c`.
 
 ### MS-DOS mode: `dos.py`

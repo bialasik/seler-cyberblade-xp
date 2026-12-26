@@ -2,7 +2,7 @@
 
 26 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL + original 6.50.6046 · [Polish version](../docs-pl/46-plan-direct3d.md)
 
-**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stage 5 (`maxq` with `Blt`, section 3e) is done and on by default. Stage 6 has been measured (section 3f): our own triangle loop is postponed, uploads to textures in use come first.
+**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stage 5 (`maxq` with `Blt`, section 3e) is done and on by default. Stage 6 has been measured (section 3f): our own triangle loop is postponed. The hitches from texture uploads in GTA III are fixed (section 3g).
 
 **Conclusion.** Games fall into three groups, each held back by something different. The most time can be recovered where the CPU and the chip wait for each other: the
 original starts the chip only after the whole frame has been built. In Carmageddon 2 this costs about 9 of 32 ms. In fill-limited games (Need for Speed III,
@@ -242,7 +242,7 @@ waits until the game has built the next frame, even if the chip finished long ag
 - **Image:** 40 `D3DBENCH` images byte-identical, `BLTTEX` 0 wrong fields among 173,000 drawn, `ALPHA0` at the level of chip noise.
 - **Tests on the Mac:** 2000 random games presenting with `Blt` without an error, all 12 deliberately introduced bugs detected. The simulation does not cover the Clipper case; `BLTLAG c` checks it.
 - **Stability:** under `D3DHANG.EXE` 30 s of walking with the flashlight in Half-Life (the version before the Clipper fix, which the game does not use) and 40 s of the GTA III intro, 0 stalls.
-- **Not tested:** 3DMark 2000 (it presents with Flip) and switching to full-screen DOS while a windowed game runs.
+- **3DMark 2000** (it presents with Flip) was checked later and is unchanged (section 3g). Not tested: switching to full-screen DOS while a windowed game runs.
 
 ## 3f. Measurement for stage 6 (26 December 2026)
 
@@ -256,14 +256,39 @@ GTA III 640×480×16, `gtarun.py`, the settings used on the Tecra (`maxq=1`, all
 | `DrawPrimitives2` per frame: calls, commands | 22, 56 KB | 240, 108 KB |
 
 - **In gameplay the chip is the limit more often than the CPU** (certain for this scene). The earlier conclusion that GTA III is CPU-limited came from the intro. What loads the chip so heavily is not known; a frame has to be recorded.
-- **Hitches of about 50 ms (certain):** in 15 of 356 frames the game replaces a texture that a waiting list still uses. `texup` leaves such a copy to the original, which stops the whole chip. These frames take 114 ms on average,
-  and 13 of them fall within 3 seconds. Stage 2 solved the same problem for `Blt` by moving the texture to a free place; `TEXBLT` does not have that.
+- **Hitches of about 50 ms (certain):** in 15 of 356 frames `texup` leaves a texture copy to the original, which stops the whole chip. These frames take 114 ms on average, and 13 of them fall within 3 seconds.
+  The first explanation, that the game replaces textures in use, was wrong: these are new textures, and our own `texup` was at fault (section 3g).
 - **Cost of drawing:** about 60 ns per byte of commands in GTA III, or about 0.4 µs per triangle of an indexed list, with a fixed cost per call close to zero (fitted to events). In Half-Life 6 µs per call and 40 ns per byte.
 - **Our options:** 3 µs per call, about 0.7 ms per gameplay frame (compared with everything except `guard` turned off).
 - **What our own triangle loop would give:** if it halved `DrawPrimitives2`, a CPU-limited frame would be about 6 ms (10%) shorter, but only 22% of the frames are like that, so the average gain is about 2% (estimate).
   No trial loop was measured. It would mean replacing the largest function of the original.
 
-**Conclusion:** our own loop is postponed. First `texup` for textures in use, then record a gameplay frame and find out where the chip's time goes.
+**Conclusion:** our own loop is postponed. First the hitches from texture uploads (section 3g), then record a gameplay frame and find out where the chip's time goes.
+
+## 3g. Hitches from texture uploads in GTA III (26 December 2026)
+
+**Cause (certain): a chain in `texup`.** A copy left to the original changes the list in the middle of the stream. `tu_done` could not tell what was in which list, so it assumed that the new one used all of video memory. The copy in the
+next frame therefore also counted as "in use", went to the original, changed the list again, and so on for as long as the game uploaded something every frame. One event at the start was enough.
+
+**Fix (`split` in `hal/texup.c`):** after such a change the new list can only use what the previous one had since its beginning: textures set earlier and those from the stream. The records of the old list therefore move to the new one.
+If tracking was lost within that stream, the old cautious rule stays. Second fix: `texup` remembers 64 palette changes per stream instead of 8. GTA III sends a palette with every texture, so after the ninth the rest went to the original.
+
+GTA III 640×480×16, 20 s of gameplay from the end of the intro, settings as in section 3f:
+
+| | Before | After |
+| --- | --- | --- |
+| Copies left to the original | 168 of 325 | 1 of 328 |
+| Frames with a `DrawPrimitives2` longer than 10 ms | 17 | 4 |
+| Total of those waits | 828 ms | 126 ms |
+| Frames longer than 100 ms | 15 | 2 |
+| Average frame | 57.2 ms | 56.0 ms |
+
+- **What is left:** 2–4 waits of 17–42 ms in 20 s. In the cases checked, the game creates a texture in memory it has just freed while the chip is still drawing from it. Moving the texture as `texblt` does would remove this; at this rate it is not worth it.
+- **State blocks** (`STATESET`) still mean "the list uses everything" (certain from the code). None of the measured games showed this.
+- **Tests on the Mac:** 9000 random games without a wrong texture. A game with a new texture every frame and tracking lost once per 100 frames: 300 of 300 copies left to the original before the fix, 5 after it. All 10 deliberately introduced bugs were caught.
+- **Stability:** 55 s of the GTA III intro under `D3DHANG.EXE`, 0 stalls.
+- **Image:** 40 `D3DBENCH` images identical to the byte, `BLTTEX` 0 wrong fields. `ALPHA0` at the chip's noise level (checked before the palette limit was changed).
+- **Other games unchanged:** Half-Life 15.1 ms, Need for Speed III 25.9 ms (both before the palette limit was changed), Carmageddon 2 21.4 ms, the six 3DMark 2000 game tests within 0.2% (this run also covers stage 5).
 
 ## 4. Verification
 

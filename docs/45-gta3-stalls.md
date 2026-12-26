@@ -111,6 +111,8 @@ it sees the texture in the game's order. The test catches 43 of 44 deliberately 
 | Waiting for the chip | – | 496 ms | 0 |
 | Chip stalls, 60 s of the intro | not measured | 0 | 0 |
 
+In gameplay itself the hitches kept coming back until 26 Dec 2026: one copy left to the original dragged the next ones along ([46](46-direct3d-plan.md) section 3g). After the fix the original makes 1 of 328 copies.
+
 NFS3 1024×768×16 with `texup=2`: race start 27.8 ms, driving 25.6 ms (unchanged within noise). 3DMark 2000: 1662 points (also 1662 without the option).
 
 **Default value** (user decision, 25 Dec 2026): `texup=2`. Comparison of ten 3DMark 2000 runs:

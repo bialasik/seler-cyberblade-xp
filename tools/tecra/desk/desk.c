@@ -341,11 +341,11 @@ static int shot(void)
     bmp = CreateDIBSection(src, (BITMAPINFO *)&b, DIB_RGB_COLORS, (void **)&px, NULL, 0);
     if (!bmp || !z)
         return 0;
-    if (at && scr.bpp == 16 && at + total * 2 <= scr.h->fb_size) {
-        const volatile DWORD *s = (const volatile DWORD *)(scr.h->fb + at);
+    if (scr.h && scr.h->fb) {
         LARGE_INTEGER a, c, q;
 
-        /* Nasz wątek przed wszystkimi, więc gra nie zamieni buforów w połowie odczytu. */
+        /* Nasz wątek przed wszystkimi, więc gra nie zamieni buforów w połowie odczytu. Czekanie: aż wejdzie w życie zamiana,
+         * którą gra już zleciła. Dopiero potem wiadomo, który bufor jest na ekranie; 0 to zwykły ekran, czyta go GDI. */
         SetPriorityClass(GetCurrentProcess(), REALTIME_PRIORITY_CLASS);
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         QueryPerformanceFrequency(&q);
@@ -353,19 +353,24 @@ static int shot(void)
         do
             QueryPerformanceCounter(&c);
         while (c.QuadPart - a.QuadPart < q.QuadPart / 15);
-        if ((n = visible()) != 0 && n + total * 2 <= scr.h->fb_size)
-            s = (const volatile DWORD *)(scr.h->fb + n), at = n;
+        at = visible();
+    }
+    if (at && scr.bpp == 16 && at + total * 2 <= scr.h->fb_size) {
+        const volatile DWORD *s = (const volatile DWORD *)(scr.h->fb + at);
         for (i = 0; i < total / 2; i++)
             ((DWORD *)px)[i] = s[i];
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-        SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
         say("zrzut bufora %06lx", at);
     } else {
         HGDIOBJ old = SelectObject(dst, bmp);
         BitBlt(dst, 0, 0, scr.w, scr.y, src, 0, 0, SRCCOPY);
         GdiFlush();
         SelectObject(dst, old);
+        /* Przy kontekście D3D adres pokazywanego bufora idzie do ukrytego 0x2F10, a 0x216C ma zgaszony bit 26. */
+        if (scr.h && scr.h->mmio && !(*(volatile DWORD *)(scr.h->mmio + 0x216C) & 0x04000000u))
+            say("zrzut pierwszego bufora: gra Direct3D może w nim właśnie rysować");
     }
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
     z[0] = 'D' | 'S' << 8, z[1] = 'K' | '1' << 8, z[2] = (WORD)scr.w, z[3] = (WORD)scr.y;
     for (i = 0; i < total; ) {
         for (n = 1; i + n < total && px[i + n] == px[i] && n < 0x7FFF; n++)
