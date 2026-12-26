@@ -339,6 +339,7 @@ Driver state is held in flag words, selected meanings (certain from code, names 
 | Bit | Meaning |
 | --- | --- |
 | +0x56 bit 0 | Windows in background (full-screen DOS): do not touch chip |
+| +0x56 bit 10 | DOS owns the VGA memory (also set briefly before bit 0): the HAL's `DrawPrimitives2` and `Blt` return success without drawing, Lock returns `DDERR_WASSTILLDRAWING` |
 | +0x56 bit 2 | INT 10h and INT 2Fh hooks installed |
 | +0x56 bit 19 | 2D command list ready and in use |
 | +0x5A bit 6 | D3D context with the write queue (set by the HAL's ContextCreate, cleared by ContextDestroy when the context table is empty); while set, a `.drv` mode set clears SR99 bit 0 and the gamma ramp has no effect in hi-color (docs/09) |

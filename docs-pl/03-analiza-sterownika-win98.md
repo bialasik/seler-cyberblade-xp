@@ -358,6 +358,7 @@ Stan sterownika trzymany w słowach flag, wybór (pewne z kodu, nazwy moje):
 | Bit | Znaczenie |
 | --- | --- |
 | +0x56 bit 0 | Windows w tle (pełnoekranowy DOS): nie dotykać układu |
+| +0x56 bit 10 | DOS ma pamięć VGA (zapala się też na chwilę przed bitem 0): `DrawPrimitives2` i `Blt` HAL-a zwracają sukces bez rysowania, Lock zwraca `DDERR_WASSTILLDRAWING` |
 | +0x56 bit 2 | przechwycenia INT 10h i INT 2Fh są założone |
 | +0x56 bit 19 | lista komend 2D gotowa i używana |
 | +0x5A bit 6 | kontekst D3D przy kolejce zapisów (zapala ContextCreate HAL-a, gasi ContextDestroy przy pustej tablicy kontekstów); przy nim zmiana trybu w `.drv` gasi SR99 bit 0 i rampa gammy nie działa w hi-color (docs/09) |

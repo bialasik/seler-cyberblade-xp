@@ -117,7 +117,7 @@ Opponents in Carmageddon 2 are random, so scenes differ and only runs with a sim
 - **Image:** 20 `D3DBENCH` tests, full screen and windowed, are byte-identical; `W2DTEST` found 0 wrong pixels.
 - **Stability:** 60 s of the GTA III intro under `D3DHANG.EXE` with 0 stalls (still without the gate, so with starts in every frame); `GDISTRES` with windowed `D3DBENCH` for 89 s,
   0 wrong pixels; in Carmageddon 2 driving, switching to the desktop and back.
-- **Not tested:** switching to full-screen DOS while a windowed game runs.
+- **Switching to full-screen DOS:** tested later for all stages (section 3k).
 - **Half-Life** has small `Blt` calls in only about 40% of frames, so the gate sleeps. Stage 2 removed those waits (2.9 ms per frame on average, section 3b).
 
 ## 3b. Stage 2 results (26 December 2026)
@@ -145,7 +145,7 @@ test on the Mac: `hal/tests/texuptest.c`.
   477 checked frames, 0 errors.
 - **Stability:** under `D3DHANG.EXE`, 50 s of walking with the flashlight in Half-Life and 55 s of the GTA III intro, 0 stalls; windowed `BLTTEX` with `GDISTRES` for 65 s, 0 wrong pixels;
   in Carmageddon 2 driving, switching to the desktop and back.
-- **Not tested:** switching to full-screen DOS while a windowed game runs.
+- **Switching to full-screen DOS:** tested later for all stages (section 3k).
 - **The dashed lines on Half-Life walls are not caused by the option (certain).** Up close, vertical, bright, dashed lines one pixel wide sometimes appear at equal distances. The same view, loaded
   from a saved game, has them in the same places with `kick`, `texblt`, `opaque`, `texup`, `z16`, `guard` and `maxq` all set to 0. Probable cause: the game draws a wall twice (texture, then light), and where
   Z changes by one step the second pass fails the Z test.
@@ -177,7 +177,7 @@ The full default set of 3DMark 2000 with stages 1–3 and `maxq=1`: **1685 point
   are at noise level too. 20 `D3DBENCH` tests, full screen and windowed, are byte-identical; `W2DTEST` found 0 wrong pixels in 45 frames.
 - **Tests on the Mac:** 200,000 random command streams without an error, all 13 deliberately introduced bugs detected.
 - **Stability:** under `D3DHANG.EXE`, with the option always active (`gate=0`), 55 s of the GTA III intro and 30 s of walking with the flashlight in Half-Life, 0 stalls.
-- **Not tested:** switching to full-screen DOS while a windowed game runs.
+- **Switching to full-screen DOS:** tested later for all stages (section 3k).
 
 ## 3d. Stage 4 results (26 December 2026)
 
@@ -208,7 +208,7 @@ are opaque), `hal/dp2.c` (`DP2_TEX`), tests on the Mac: `hal/tests/dp2test.c` an
 - **Stability:** under `D3DHANG.EXE`, with the option always active (`gate=0`), 55 s of the GTA III intro and 30 s of walking with the flashlight in Half-Life, 0 stalls.
 - **Noticed along the way, to be checked:** one `ALPHA0 o` frame (seed 2, frame 24) has two versions that differ by 245 pixels, depending on where the textures sit in card memory. The same happens with
   every Direct3D option from this document turned off, so the cause lies in the chip, the original driver or the test itself.
-- **Not tested:** switching to full-screen DOS while a windowed game runs.
+- **Switching to full-screen DOS:** tested later for all stages (section 3k).
 
 ## 3e. Stage 5 results (26 December 2026)
 
@@ -242,7 +242,7 @@ waits until the game has built the next frame, even if the chip finished long ag
 - **Image:** 40 `D3DBENCH` images byte-identical, `BLTTEX` 0 wrong fields among 173,000 drawn, `ALPHA0` at the level of chip noise.
 - **Tests on the Mac:** 2000 random games presenting with `Blt` without an error, all 12 deliberately introduced bugs detected. The simulation does not cover the Clipper case; `BLTLAG c` checks it.
 - **Stability:** under `D3DHANG.EXE` 30 s of walking with the flashlight in Half-Life (the version before the Clipper fix, which the game does not use) and 40 s of the GTA III intro, 0 stalls.
-- **3DMark 2000** (it presents with Flip) was checked later and is unchanged (section 3g). Not tested: switching to full-screen DOS while a windowed game runs.
+- **3DMark 2000** (it presents with Flip) was checked later and is unchanged (section 3g). Switching to full-screen DOS was also tested later (section 3k).
 
 ## 3f. Measurement for stage 6 (26 December 2026)
 
@@ -398,6 +398,22 @@ The Pentium III skips `prefetch` when the page is not in the TLB (likely: after 
 - **Why so little (likely):** in the game, just reading about 300 palettes took 1.0–1.1 ms, about 3.3 µs per palette. Meanwhile the chip reads the list and textures from the same memory, so the CPU reads take longer than in the trial and use up nearly the whole gain.
 - **What follows:** the 6% of the frame spent copying palettes (section 3i) is mostly busy memory. It cannot be recovered without sending fewer palettes, and the same palette as the previous one occurs in only 2% of cases.
 - **`guard`:** for the same reason, fetching vertices ahead probably gains nothing either (not tested).
+
+## 3k. Switching to full-screen DOS (26 December 2026)
+
+Tested on the Tecra with all options on (`kick`, `texblt`, `texup`, `alphazero`, `opaque`, `texopaque`, `maxq=1`): neither the chip nor Windows hung, and the program keeps drawing correctly after coming back. Two small picture flaws around the switch are the same with the original driver.
+
+**Test.** `tools/tecra/dosswitch.py` starts `BLTTEX.EXE` with the option `l` (textures uploaded in the middle of the frame, every sixth frame and the first four after coming back are checked) and meanwhile opens the full-screen DOS program `FSDOS.COM`, in text mode or in mode 13h with continuous writes to VGA memory. Afterwards `BLTTEX` restores its lost surfaces, as a game does, and keeps drawing.
+
+| Driver | Switches, windowed | Switches, full screen | Hangs | Picture errors after coming back |
+| --- | --- | --- | --- | --- |
+| Ours | 34 | 17 | 0 | 0 from the second frame on |
+| Original (`mode=orig`) | 21 | 11 | 0 | 0 from the second frame on |
+
+- **An unfinished frame just before the switch (certain, the same in the original):** before DOS gets the screen, Windows hands it the VGA memory for 20–700 ms (G+0x56 bit 10). `DrawPrimitives2` and `Blt` of the original then return success but draw nothing. In 7 switches this hit 2 checked frames with our driver and 2 with the original. A texture upload made at that moment is lost too, but right afterwards the game loses all its surfaces anyway.
+- **A black first frame after coming back in full screen (certain, the same in the original):** 9 of 10 checked returns with our driver and 6 of 6 with the original. From the second frame on the picture is right, and it does not happen in a window. Calling `SetRenderTarget` again after restoring the surfaces does not help; the cause is unknown.
+- **The time to come back** is the same with both drivers: about 0.05 s in a window, 1.8 or 3.2 s in full screen, counted from the moment DOS gives up the screen.
+- **Not tested:** a real game instead of the test program, and the option `e1` ([06](06-new-hal-mode.md)), off by default.
 
 ## 4. Verification
 

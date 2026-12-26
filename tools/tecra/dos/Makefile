@@ -6,7 +6,7 @@ CFLAGS := -m16 -march=i586 -Os -std=gnu11 -Wall -Wextra -Wno-address-of-packed-m
 	-fno-strict-aliasing -mpreferred-stack-boundary=2 -mgeneral-regs-only
 
 .PHONY: all clean
-all: $(B)/DAGENT.COM $(B)/DMOUSE.COM $(B)/DOSRUN.BAT $(B)/DOSBACK.BAT
+all: $(B)/DAGENT.COM $(B)/DMOUSE.COM $(B)/FSDOS.COM $(B)/DOSRUN.BAT $(B)/DOSBACK.BAT
 
 $(B)/%.o: %.c Makefile
 	@mkdir -p $(B)
@@ -24,6 +24,10 @@ $(B)/DAGENT.COM: $(B)/start.o $(B)/dagent.o com.ld
 $(B)/DMOUSE.COM: $(B)/dmouse.o com.ld
 	$(CROSS)ld --image-base 0 -T com.ld -o $(B)/dmouse.exe $<
 	$(CROSS)objcopy -O binary -j .com $(B)/dmouse.exe $@
+
+$(B)/FSDOS.COM: $(B)/fsdos.o com.ld
+	$(CROSS)ld --image-base 0 -T com.ld -o $(B)/fsdos.exe $<
+	$(CROSS)objcopy -O binary -j .com $(B)/fsdos.exe $@
 
 $(B)/DOSRUN.BAT: dosrun.bat
 $(B)/DOSBACK.BAT: dosback.bat

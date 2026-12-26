@@ -117,7 +117,7 @@ Przeciwnicy w Carmageddonie 2 są losowi, więc sceny się różnią i porównyw
 - **Obraz:** 20 testów `D3DBENCH` na pełnym ekranie i w oknie identyczne co do bajtu; `W2DTEST` 0 złych pikseli.
 - **Stabilność:** 60 s intra GTA III pod `D3DHANG.EXE` 0 postojów (jeszcze bez bramki, czyli ze startami w każdej klatce); `GDISTRES` z `D3DBENCH` w oknie przez 89 s,
   0 złych pikseli; w Carmageddonie 2 jazda, przejście na pulpit i powrót.
-- **Niesprawdzone:** przełączenie na DOS w pełnym ekranie przy grze w oknie.
+- **Przejście na pełnoekranowy DOS:** sprawdzone później dla wszystkich etapów (p. 3k).
 - **Half-Life** ma małe `Blt` tylko w ok. 40% klatek, więc bramka śpi. Te czekania (średnio 2,9 ms na klatkę) usunął etap 2 (p. 3b).
 
 ## 3b. Wyniki etapu 2 (26.12.2026)
@@ -145,7 +145,7 @@ test na Macu: `hal/tests/texuptest.c`.
   477 sprawdzonych klatek, 0 błędów.
 - **Stabilność:** pod `D3DHANG.EXE` 50 s chodzenia z latarką w Half-Life i 55 s intra GTA III, 0 postojów; `BLTTEX` w oknie przy `GDISTRES` przez 65 s, 0 złych pikseli;
   w Carmageddonie 2 jazda, przejście na pulpit i powrót.
-- **Niesprawdzone:** przełączenie na DOS w pełnym ekranie przy grze w oknie.
+- **Przejście na pełnoekranowy DOS:** sprawdzone później dla wszystkich etapów (p. 3k).
 - **Przerywane linie na ścianach Half-Life nie są skutkiem opcji (pewne).** Z bliska widać czasem pionowe, jasne, przerywane linie szerokości jednego piksela, w równych odstępach. Ten sam widok, wczytany
   z zapisu gry, ma je w tych samych miejscach także przy `kick`, `texblt`, `opaque`, `texup`, `z16`, `guard` i `maxq` równych 0. Prawdopodobna przyczyna: gra rysuje ścianę dwa razy (tekstura, potem światło), a tam,
   gdzie Z przeskakuje o stopień, drugi przebieg przegrywa test Z.
@@ -177,7 +177,7 @@ Cały zestaw domyślny 3DMarka 2000 z etapami 1–3 przy `maxq=1`: **1685 punkt�
   są na poziomie szumu. 20 testów `D3DBENCH` na pełnym ekranie i w oknie identycznych co do bajtu, `W2DTEST` 0 złych pikseli w 45 klatkach.
 - **Testy na Macu:** 200 tys. losowych strumieni poleceń bez błędu, wykryte wszystkie 13 celowo wprowadzonych błędów.
 - **Stabilność:** pod `D3DHANG.EXE`, z opcją zawsze czynną (`gate=0`), 55 s intra GTA III i 30 s chodzenia z latarką w Half-Life, 0 postojów.
-- **Niesprawdzone:** przełączenie na DOS w pełnym ekranie przy grze w oknie.
+- **Przejście na pełnoekranowy DOS:** sprawdzone później dla wszystkich etapów (p. 3k).
 
 ## 3d. Wyniki etapu 4 (26.12.2026)
 
@@ -208,7 +208,7 @@ są nieprzezroczyste), `hal/dp2.c` (`DP2_TEX`), testy na Macu: `hal/tests/dp2tes
 - **Stabilność:** pod `D3DHANG.EXE`, z opcją zawsze czynną (`gate=0`), 55 s intra GTA III i 30 s chodzenia z latarką w Half-Life, 0 postojów.
 - **Zauważone przy okazji, do sprawdzenia:** jedna klatka `ALPHA0 o` (ziarno 2, klatka 24) ma dwie wersje różne o 245 pikseli, zależnie od rozmieszczenia tekstur w pamięci karty. Tak samo jest po
   wyłączeniu wszystkich opcji Direct3D z tego dokumentu, więc przyczyna leży w układzie, oryginale albo samym teście.
-- **Niesprawdzone:** przełączenie na DOS w pełnym ekranie przy grze w oknie.
+- **Przejście na pełnoekranowy DOS:** sprawdzone później dla wszystkich etapów (p. 3k).
 
 ## 3e. Wyniki etapu 5 (26.12.2026)
 
@@ -242,7 +242,7 @@ czeka, aż gra zbuduje następną klatkę, nawet gdy układ dawno skończył, a 
 - **Obraz:** 40 obrazów `D3DBENCH` identycznych co do bajtu, `BLTTEX` 0 złych pól ze 173 tys. narysowanych, `ALPHA0` na poziomie szumu układu.
 - **Testy na Macu:** 2000 losowych gier pokazujących klatki przez `Blt` bez błędu, wykryte wszystkie 12 celowo wprowadzonych błędów. Przypadku z Clipperem symulacja nie zna, sprawdza go `BLTLAG c`.
 - **Stabilność:** pod `D3DHANG.EXE` 30 s chodzenia z latarką w Half-Life (wersja sprzed poprawki na Clipper, której gra nie używa) i 40 s intra GTA III, 0 postojów.
-- **3DMark 2000** (pokazuje klatki przez Flip) sprawdzony później, bez zmian (p. 3g). Niesprawdzone: przełączenie na DOS w pełnym ekranie przy grze w oknie.
+- **3DMark 2000** (pokazuje klatki przez Flip) sprawdzony później, bez zmian (p. 3g), tak samo przejście na pełnoekranowy DOS (p. 3k).
 
 ## 3f. Pomiar do etapu 6 (26.12.2026)
 
@@ -398,6 +398,22 @@ Pentium III pomija `prefetch`, gdy strony nie ma w TLB (prawdopodobne: po jednym
 - **Dlaczego tak mało (prawdopodobne):** samo wczytanie ok. 300 palet zajmowało w grze 1,0–1,1 ms, ok. 3,3 µs na paletę. Układ czyta w tym czasie listę i tekstury z tej samej pamięci, więc odczyty procesora trwają dłużej niż w próbie i zjadają prawie cały zysk.
 - **Co z tego wynika:** 6% klatki na kopiowanie palet (p. 3i) to głównie zajęta pamięć. Bez zmniejszenia liczby wysyłanych palet nie da się go odzyskać, a ta sama paleta co poprzednio trafia się tylko w 2% przypadków.
 - **`guard`:** z tego samego powodu pobieranie wierzchołków z wyprzedzeniem raczej też nic nie da (niesprawdzone).
+
+## 3k. Przejście na pełnoekranowy DOS (26.12.2026)
+
+Sprawdzone na Tecrze ze wszystkimi opcjami włączonymi (`kick`, `texblt`, `texup`, `alphazero`, `opaque`, `texopaque`, `maxq=1`): układ ani Windows ani razu się nie zawiesiły, a po powrocie program rysuje dalej poprawnie. Dwie drobne wady obrazu przy przejściu ma tak samo oryginalny sterownik.
+
+**Próba.** `tools/tecra/dosswitch.py` uruchamia `BLTTEX.EXE` z opcją `l` (tekstury wgrywane w trakcie klatki, sprawdzana jest co szósta klatka i pierwsze cztery po powrocie) i w tym czasie otwiera pełnoekranowy program DOS `FSDOS.COM`, w trybie tekstowym albo 13h z ciągłym zapisem do pamięci VGA. `BLTTEX` odtwarza potem utracone powierzchnie, jak gra, i rysuje dalej.
+
+| Sterownik | Przejścia przy oknie | Przejścia przy pełnym ekranie | Zawieszenia | Błędy obrazu po powrocie |
+| --- | --- | --- | --- | --- |
+| Nasz | 34 | 17 | 0 | 0 od drugiej klatki |
+| Oryginał (`mode=orig`) | 21 | 11 | 0 | 0 od drugiej klatki |
+
+- **Niedorysowana klatka tuż przed przejściem (pewne, tak samo w oryginale):** zanim DOS dostanie ekran, Windows na 20–700 ms oddaje mu pamięć VGA (G+0x56 bit 10). `DrawPrimitives2` i `Blt` oryginału zwracają wtedy sukces, ale nic nie rysują. W 7 przejściach trafiło to na 2 sprawdzane klatki z naszym sterownikiem i na 2 z oryginałem. Przepada też wgranie tekstury z tej chwili, ale zaraz potem gra i tak traci wszystkie powierzchnie.
+- **Czarna pierwsza klatka po powrocie w pełnym ekranie (pewne, tak samo w oryginale):** 9 z 10 sprawdzonych powrotów z naszym sterownikiem i 6 z 6 z oryginałem. Od drugiej klatki obraz jest dobry, a w oknie to nie występuje. Ponowne `SetRenderTarget` po odtworzeniu powierzchni nie pomaga; przyczyna nieznana.
+- **Czas powrotu** jest ten sam z obydwoma sterownikami: ok. 0,05 s w oknie, 1,8 albo 3,2 s w pełnym ekranie, licząc od oddania ekranu przez DOS.
+- **Niesprawdzone:** prawdziwa gra zamiast programu testowego i opcja `e1` ([06](06-tryb-new.md)), domyślnie wyłączona.
 
 ## 4. Sprawdzanie
 

@@ -116,6 +116,8 @@ python3 -I tools/tecra/dos.py kill quit=90                         # zakończ pr
   PMODE/W) nie są sprawdzone. Pamięć XMS po `kill` DOS/4GW i DOS/32A oddają same (sprawdzone w emulatorze z HimemX).
 - **Dźwięk.** Karta Yamaha nie jest w tym trybie ustawiona, więc gry uruchamiać bez dźwięku (Doom: `-nosound`).
 - **Program, który wyłączy przerwania i stanie,** zatrzymuje też agenta. Zostaje przycisk zasilania.
+- **Pełnoekranowy DOS w trakcie Direct3D.** `python3 -I tools/tecra/dosswitch.py -g -n 7 -d 1 -s 45` siedem razy otwiera
+  na ekranie `FSDOS.COM`, gdy `BLTTEX.EXE` rysuje i sprawdza obraz; `-m orig` robi to samo z oryginalnym HAL-em ([46](46-plan-direct3d.md), p. 3k).
 - **Bez Tecry.** `tools/tecra/dos/emu.py` uruchamia DAGENT-a w QEMU na Macu i przekazuje te same kroki do `dos.py`.
   Układu CyberBlade XP tam nie ma, więc nadaje się do sprawdzania narzędzi, uruchamiania gier i wywołań Glide
   (`make -C glide/dos fake`), a nie obrazu z silnika 3D.

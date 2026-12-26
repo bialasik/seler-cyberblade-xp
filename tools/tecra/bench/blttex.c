@@ -10,13 +10,17 @@
  *   t   czas klatki w układzie jak w Half-Life: 3 tekstury 128x128 wgrywane w środku klatki i używane w każdej klatce;
  *       obok to samo bez wgrywania i z wgrywaniem przed klatką;
  *   k   tekstury z obiektem przycinania: lista z jednym prostokątem na całą teksturę (tak podaje Blt Half-Life) albo z dwoma;
- *   w   w oknie na pulpicie zamiast pełnego ekranu 640x480x16.
+ *   w   w oknie na pulpicie zamiast pełnego ekranu 640x480x16;
+ *   l   po utracie powierzchni (pełnoekranowy DOS, tools/tecra/dosswitch.py) czeka, odtwarza je i gra dalej, jak robią to
+ *       gry; zapisuje, kiedy ekran miał DOS, a układ stał. Bez l utrata kończy program z błędem.
  *
  * Kod wyjścia: 0 = bez pomyłek, 1 = złe piksele, inaczej numer kroku z błędem. Bez CRT. Kod własny.
  */
 #include "bench.h"
 #include <ddraw.h>
+#include <ddrawi.h>
 #include <d3d.h>
+#include "gpureset.h"
 
 #define W 640
 #define H 480
@@ -28,7 +32,7 @@ typedef struct TLV { float x, y, z, rhw; DWORD color; float u, v; } TLV;
 #define FVF (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1)
 
 static HWND g_hwnd;
-static int g_windowed, g_clipped, g_step;
+static int g_windowed, g_clipped, g_step, g_again;
 static HRESULT g_hr;
 static LPDIRECTDRAW7 g_dd;
 static LPDIRECT3D7 g_d3d;
@@ -41,7 +45,18 @@ static struct { LPDIRECTDRAWSURFACE7 s; DWORD size; WORD c[64]; } g_t[NT];
 static LPDIRECTDRAWSURFACE7 g_sys[4];       /* 32, 64, 128, 256 */
 static WORD g_want[W / CELL * (H / CELL)][64];
 static BYTE g_drawn[W / CELL * (H / CELL)];
-static DWORD g_rnd, g_bad, g_locks, g_lockbad, g_full, g_part, g_new, g_copies;
+static volatile LONG g_beat;                /* rośnie z każdą klatką */
+static volatile int g_dos;                  /* opcja l: w tej klatce DOS miał pamięć VGA (dos()) */
+static DWORD g_rnd, g_skipped, g_black, g_lost, g_bad, g_locks, g_lockbad, g_full, g_part, g_new, g_copies;
+
+/* Gdy G+0x56 ma bit 10 (pamięć VGA u DOS-a) albo 0, DrawPrimitives2 i Blt zwracają sukces, ale nic nie robią, także
+ * w oryginale. Klatka, w której to się zdarzyło, nie ma się zgadzać; nie jest błędem. */
+static int dos(void)
+{
+    if (g_again && gpu && gpu_lost())
+        g_dos = 1;
+    return g_dos;
+}
 
 static DWORD rnd(DWORD n)
 {
@@ -112,7 +127,9 @@ static int update(int t, DWORD bx0, DWORD by0, DWORD bx1, DWORD by1)
             row[x] = g_t[t].c[y / b * 8 + x / b];
     }
     IDirectDrawSurface7_Unlock(s, NULL);
+    dos();
     CHECK(51, IDirectDrawSurface7_Blt(g_t[t].s, &r, s, &r, DDBLT_WAIT, NULL));
+    dos();
     return 0;
 }
 
@@ -247,6 +264,7 @@ static int cell(int j, int t, int second)
     }
     CopyMemory(g_want[j], g_t[t].c, sizeof g_want[j]);
     g_drawn[j] = 1;
+    dos();
     return quad((float)(j % (W / CELL) * CELL), (float)(j / (W / CELL) * CELL), CELL, CELL, 1.0f, 0xFFFFFFFFu);
 }
 
@@ -256,11 +274,34 @@ static int near565(WORD a, WORD b)
     return r >= -1 && r <= 1 && g >= -2 && g <= 2 && l >= -1 && l <= 1;
 }
 
+static DWORD g_start;                       /* opcja l: początek gry */
+
+/* Początek klatki: po oddaniu pamięci VGA tekstury od nowa, bo ich wgrania też mogły przepaść. */
+static int dos_over(void)
+{
+    int i;
+
+    while (dos()) {
+        if (*(volatile DWORD *)(gpu->g_flat + TRIDICD_G_FLAGS56) & 1)
+            return 0;                       /* DOS ma cały ekran: następne wywołanie zgłosi utratę */
+        if (gpu_lost()) {
+            Sleep(5);
+            continue;
+        }
+        g_dos = 0;
+        for (i = 0; i < NT; i++)
+            if (update(i, 0, 0, 8, 8) < 0)
+                return -1;
+    }
+    return 0;
+}
+
 static int verify(DWORD frame)
 {
     DDSURFACEDESC2 d;
-    int j, i, bad;
+    int j, i, bad, fields = 0, again = 0, skip = dos();
 
+retry:
     ZeroMemory(&d, sizeof d);
     d.dwSize = sizeof d;
     CHECK(61, IDirectDrawSurface7_Lock(g_back, NULL, &d, DDLOCK_WAIT | DDLOCK_READONLY, NULL));
@@ -271,13 +312,32 @@ static int verify(DWORD frame)
             DWORD x = (DWORD)(j % (W / CELL) * CELL + i % 8 * 4 + 2), y = (DWORD)(j / (W / CELL) * CELL + i / 8 * 4 + 2);
             WORD p = ((WORD *)((BYTE *)d.lpSurface + y * d.lPitch))[x];
             if (!near565(p, g_want[j][i])) {
-                if (!bad++ && g_bad < 20)
+                if (!bad++ && !skip && (frame || !g_lost) && g_bad < 20 && !again && (!g_again || !fields))
                     out("klatka %lu pole %d blok %d: jest %04x, ma byc %04x\r\n", frame, j, i, p, g_want[j][i]);
             }
         }
-        g_bad += bad != 0;
+        fields += bad != 0;
     }
     IDirectDrawSurface7_Unlock(g_back, NULL);
+    if (skip) {
+        g_skipped++;
+        out("%6lu ms: klatka %lu, pamiec VGA u DOS-a, niedorysowanych pol %d\r\n", GetTickCount() - g_start, frame, fields);
+        return 0;
+    }
+    if (fields && !frame && g_lost && !g_windowed) {
+        g_black++;                          /* w pełnym ekranie pierwsza klatka po powrocie jest czarna, także w oryginale */
+        return 0;
+    }
+    if (!again)
+        g_bad += (DWORD)fields;
+    if (g_again && (fields || again)) {     /* zgubione czy spóźnione? */
+        out("%6lu ms: klatka %lu, zlych pol %d%s\r\n", GetTickCount() - g_start, frame, fields, again ? " po 200 ms" : "");
+        if (!again++) {
+            fields = 0;
+            Sleep(200);
+            goto retry;
+        }
+    }
     return 0;
 }
 
@@ -304,6 +364,9 @@ static int game(DWORD secs)
 
     while (us(now() - t0) / 1000 < secs * 1000) {
         int per = 1 + (int)rnd(12), check = rnd(6) == 0, work = (int)rnd(8);
+        check |= g_again && frames < 4;     /* pierwsze klatki po powrocie zawsze */
+        if (dos_over() < 0)
+            return -1;
         ZeroMemory(g_drawn, sizeof g_drawn);
         CHECK(64, IDirect3DDevice7_BeginScene(g_dev));
         if (heavy(work) < 0)
@@ -344,7 +407,10 @@ static int game(DWORD secs)
         }
         if (present() < 0)
             return -1;
+        g_beat++;
         frames++;
+        if (dos())
+            continue;
         if (!rnd(40) && lock_check((int)rnd(NT), (int)rnd(2)) < 0)
             return -1;
         if (!rnd(60) && copy_check((int)rnd(NT)) < 0)
@@ -359,6 +425,8 @@ static int game(DWORD secs)
             g_new++;
         }
     }
+    if (dos_over() < 0)
+        return -1;
     for (t = 0; t < NT; t++)
         if (lock_check(t, 0) < 0)
             return -1;
@@ -421,6 +489,103 @@ static int timing(DWORD secs)
         out("%s: %lu.%02lu ms na klatke (%lu klatek)\r\n", names[when], total / n / 1000, total / n % 1000 / 10, n);
     }
     return 0;
+}
+
+/* ---------- opcja l ---------- */
+
+static DWORD g_present;
+
+/* Co 20 ms: kiedy ekran ma DOS (G+0x56) i czy program w tym czasie rysuje; tylko odczyt. */
+static DWORD WINAPI watch(LPVOID p)
+{
+    DWORD was = 0, t0 = 0, stall = GetTickCount();
+    LONG beat = g_beat, at = 0;
+
+    (void)p;
+    (void)gpu_reset;                        /* tylko patrzymy */
+    for (;; Sleep(20)) {
+        DWORD f, t = GetTickCount();
+        if (!gpu && !gpu_open())
+            continue;
+        f = *(volatile DWORD *)(gpu->g_flat + TRIDICD_G_FLAGS56) & TRIDICD_F56_LOST;
+        if (f != was) {
+            if (!was)
+                t0 = t, at = g_beat;
+            out("%6lu ms: flagi ekranu %03lx -> %03lx", t - g_start, was, f);
+            if (!f)
+                out(", DOS mial ekran %lu ms, klatek w tym czasie %ld", t - t0, g_beat - at);
+            out("\r\n");
+            was = f;
+            stall = t;                      /* pod DOS-em stał też ten wątek */
+        }
+        if (beat != g_beat || f)
+            beat = g_beat, stall = t;
+        else if (t - stall > 3000 && !gpu_lost()) {
+            out("%6lu ms: brak klatek od 3 s, 2120 %08lx 2370 %08lx 2800 %08lx, uklad stoi: %d\r\n", t - g_start,
+                gpu_rd(TRIDICD_R_STATUS), gpu_rd(TRIDICD_R_LIST), gpu_rd(TRIDICD_R_ENGINE), gpu_stuck());
+            stall = t;
+        }
+    }
+    return 0;
+}
+
+/* Powierzchnie przepadły: poczekać, aż DirectDraw je odda, odtworzyć i wgrać tekstury od nowa. Urządzenie zostaje. */
+static DWORD vram(LPDIRECTDRAWSURFACE7 s)
+{
+    LPDDRAWI_DDRAWSURFACE_INT i = (LPDDRAWI_DDRAWSURFACE_INT)s;
+    return i && i->lpLcl ? (DWORD)i->lpLcl->lpGbl->fpVidMem : 0;
+}
+
+static int recover(void)
+{
+    DWORD t0 = GetTickCount();
+    HRESULT why = g_hr, hr;
+    int i;
+
+    IDirect3DDevice7_EndScene(g_dev);
+    out("%6lu ms: ekran %08lx, bufor %08lx\r\n", t0 - g_start, vram(g_primary), vram(g_back));
+    out("%6lu ms: krok %d, hr %08lx\r\n", t0 - g_start, g_step, (DWORD)why);
+    while (FAILED(hr = IDirectDraw7_TestCooperativeLevel(g_dd)) || FAILED(hr = IDirectDraw7_RestoreAllSurfaces(g_dd))) {
+        if (GetTickCount() - t0 > 60000) {
+            out("nie wraca: %08lx\r\n", (DWORD)hr);
+            return -1;
+        }
+        if (!g_windowed && hr == DDERR_NOEXCLUSIVEMODE && gpu && !gpu_lost()) {     /* jak kliknięcie gry na pasku zadań */
+            ShowWindow(g_hwnd, SW_RESTORE);
+            SetForegroundWindow(g_hwnd);
+        }
+        pump();
+        Sleep(50);
+    }
+    g_lost++;
+    IDirect3DDevice7_SetTexture(g_dev, 0, NULL);
+    IDirect3DDevice7_SetTexture(g_dev, 1, NULL);
+    for (i = 0; i < NT; i++)
+        if (update(i, 0, 0, 8, 8) < 0)
+            return -1;
+    out("%6lu ms: powierzchnie wrocily po %lu ms, ekran %08lx, bufor %08lx\r\n", GetTickCount() - g_start, GetTickCount() - t0,
+        vram(g_primary), vram(g_back));
+    return 0;
+}
+
+static int game_again(DWORD secs)
+{
+    int r;
+
+    g_start = GetTickCount();
+    CreateThread(NULL, 0, watch, NULL, 0, &g_present);
+    for (;;) {                              /* po powrocie zawsze jeszcze 3 s gry, także gdy czas minął pod DOS-em */
+        DWORD used = (GetTickCount() - g_start) / 1000;
+        r = game(used + 3 < secs ? secs - used : 3);
+        if (r >= 0 || g_lost >= 100)
+            break;
+        while (recover() < 0)
+            if ((g_hr != DDERR_SURFACELOST && g_hr != DDERR_SURFACEBUSY) || GetTickCount() - g_start > secs * 1000 + 60000)
+                return -1;
+    }
+    out("utraconych powierzchni %lu razy, klatek z pamiecia VGA u DOS-a %lu, pustych pierwszych klatek %lu\r\n",
+        g_lost, g_skipped, g_black);
+    return r;
 }
 
 static int init(void)
@@ -526,6 +691,7 @@ void WinMainCRTStartup(void)
                 timed |= *a == 't';
                 g_windowed |= *a == 'w';
                 g_clipped |= *a == 'k';
+                g_again |= *a == 'l';
             }
         }
     }
@@ -535,7 +701,7 @@ void WinMainCRTStartup(void)
     out("BLTTEX: %s, %s, %lu s, ziarno %lu\r\n", timed ? "czas" : "kontrola obrazu", g_windowed ? "okno" : "pelny ekran", secs, seed);
     r = init();
     if (!r)
-        r = timed ? timing(secs) : game(secs);
+        r = timed ? timing(secs) : g_again ? game_again(secs) : game(secs);
     if (r < 0)
         out("BLAD: krok %d, hr %08lx\r\n", g_step, (DWORD)g_hr);
     if (g_dev) {
