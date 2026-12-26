@@ -163,7 +163,7 @@ The `alphazero` option in the `[new]` section of `HAL.INI`, on by default; `alph
 | GTA III, Carmageddon 2 | | unchanged, the option sleeps for 92–93% of the calls |
 | Need for Speed III, Half-Life | 27.6 / 15.1 ms | unchanged: NFS3 turns the alpha test on itself, in Half-Life the option found nothing to change |
 
-The full default set of 3DMark 2000 with stages 1–3 and `maxq=1`: **1685 points** (before stage 1: 1662). Version v0.2.4 with default settings (`maxq=2`) and `z16=1`: **1692 points** (26 December 2026, v0.2.3: 1668).
+The full default set of 3DMark 2000 with stages 1–3 and `maxq=1`: **1685 points** (before stage 1: 1662). Version v0.2.4 with default settings (`maxq=2`) and `z16=1`: **1692 points** (26 December 2026, v0.2.3: 1668), v0.2.5: 1693.
 
 - **Conditions:** `SRCALPHA` blending with `INVSRCALPHA` or `ONE`, a texture, no alpha test from the game, and Z writes, stencil and edge antialiasing off. Three states go in before the triangles
   (reference 0, function `GREATER`, enable), and the game's values come back after them.

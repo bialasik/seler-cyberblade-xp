@@ -163,7 +163,7 @@ Opcja `alphazero` w sekcji `[new]` pliku `HAL.INI`, domyślnie włączona; `alph
 | GTA III, Carmageddon 2 | | bez zmian, opcja śpi przez 92–93% wywołań |
 | Need for Speed III, Half-Life | 27,6 / 15,1 ms | bez zmian: NFS3 sama włącza test alfa, w Half-Life opcja nie znalazła nic do zmiany |
 
-Cały zestaw domyślny 3DMarka 2000 z etapami 1–3 przy `maxq=1`: **1685 punktów** (przed etapem 1: 1662). Wersja v0.2.4 z ustawieniami domyślnymi (`maxq=2`) i `z16=1`: **1692 punkty** (26.12.2026, v0.2.3: 1668).
+Cały zestaw domyślny 3DMarka 2000 z etapami 1–3 przy `maxq=1`: **1685 punktów** (przed etapem 1: 1662). Wersja v0.2.4 z ustawieniami domyślnymi (`maxq=2`) i `z16=1`: **1692 punkty** (26.12.2026, v0.2.3: 1668), v0.2.5: 1693.
 
 - **Warunki:** mieszanie `SRCALPHA` z `INVSRCALPHA` albo `ONE`, tekstura, brak testu alfa z gry, zapis Z, szablon i wygładzanie krawędzi wyłączone. Przed trójkątami wchodzą trzy stany (próg 0, funkcja
   `GREATER`, włączenie), po nich wracają wartości z gry.

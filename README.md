@@ -47,7 +47,7 @@ The full-screen OpenGL tests used triple buffering (`flipbufs=3`) and `lazyfinis
 | [Tibia 7.6](docs/11-tibia.md) (DirectDraw with a windowed Direct3D context) | in game on a local YurOTS server, maximised window, 1024×768 16 bpp desktop, **3D engine stretch** on (`scale3d=1`) | **47.9 FPS** |
 | [Tibia 7.6](docs/11-tibia.md) | same place, default settings (`scale3d=0`) | **30.8 FPS** |
 | [Quake II Demo 3.14](docs/07-opengl.md) | `q2demo1.dm2`, 640×480, windowed, two passes | **51.3 fps** |
-| [3DMark 2000 Pro](docs/46-direct3d-plan.md) | Build 340, 1024×768, 16-bit color and Z, triple buffering, default settings and `z16=1` | **1,692 points** |
+| [3DMark 2000 Pro](docs/46-direct3d-plan.md) | Build 340, 1024×768, 16-bit color and Z, triple buffering, default settings and `z16=1` | **1,693 points** |
 
 In the [DirectDraw test](docs/06-new-hal-mode.md) with 1 ms of CPU work per frame,
 the new HAL cut frame time in half, from **3.33 ms** with the original driver to **1.66 ms**.
@@ -73,8 +73,8 @@ The default settings also cut the input lag in full-screen Direct3D games that a
 from about five frames to three. In a test program that shows its frames with `Blt`, as Half-Life does,
 the lag went from 126 to 76 ms at 25 ms per frame. For games that use `Flip` the figure is calculated from the number
 of waiting frames. Need for Speed III goes back to 32-bit colour at every start, so choose 1024×768×16
-in its graphics menu to get these speeds. GTA III was tested in the intro and in the first 20 seconds of
-play after it, not in longer play in the city.
+in its graphics menu to get these speeds. GTA III was tested in the intro and on a short walk to
+the edge of the city, where it runs at about 19 fps at 640×480×16, not in longer play.
 
 ### Games for 3dfx Voodoo cards
 
@@ -103,12 +103,19 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.2.5**: Fixes a slowdown in Direct3D games with very long frames when `maxq=1` is entered by hand
+  in `HAL.INI`. The driver counted command lists instead of frames, so the CPU waited until the chip had
+  drawn almost the whole frame it had just received. At the edge of the city in GTA III, 640×480×16, the
+  frame rate goes from 13.8 to 19.4 fps. The default `maxq=2` did not have this problem, and its
+  3DMark 2000 score stays the same (1,693 points, 1,692 before). OpenGL and Glide are the same as in v0.2.4. Correction to v0.2.4: its notes said
+  that the texture hitches in GTA III were measured in play, but that was a later part of the intro
+  ([docs/46](docs/46-direct3d-plan.md)).
 - **v0.2.4**: Several Direct3D games are faster with default settings. Half-Life: Uplink goes from 57 to
   66 fps (from 44 to 59 fps with the flashlight on), and Carmageddon 2 from 29 to 39 fps. The chip now starts
   drawing while the game is still building the frame (`kick`), textures are loaded without
   stopping the chip (`texblt`, and `texup` is now on by default), and fully transparent pixels are
-  skipped (`alphazero`). The short hitches when GTA III loads textures are almost gone, in play as well
-  as in the intro. **Lower input lag** now also works in games that show their frames with `Blt`, such
+  skipped (`alphazero`). The short hitches when GTA III loads textures are almost gone, now also in the
+  later part of the intro. **Lower input lag** now also works in games that show their frames with `Blt`, such
   as Half-Life. The 3DMark 2000 score goes from 1,668 to 1,692 points. A new option, off by default, makes Need for Speed III about 5–10% faster and changes some
   pixels by one colour level (`texopaque=1`). The image is otherwise unchanged. OpenGL and Glide are the same as in
   v0.2.3 ([docs/46](docs/46-direct3d-plan.md), [settings](#directdraw-and-direct3d)).
