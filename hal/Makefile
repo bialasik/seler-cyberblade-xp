@@ -2,7 +2,7 @@
 # Kompilator krzyżowy MinGW-w64 (i686), bez CRT. Opis: docs/04-building-for-win98.md.
 #
 #   make          buduje build/trid9910.dll i sprawdza go (pe9x.py check)
-#   make test     sprawdza na Macu parser poleceń Direct3D (dp2.c), tekstury (texup.c, texblt.c, texalpha.c) i start układu (kick.c)
+#   make -j8 test sprawdza na Macu parser poleceń Direct3D (dp2.c), tekstury (texup.c, texblt.c, texalpha.c) i start układu (kick.c)
 #   make clean
 
 CROSS   ?= i686-w64-mingw32-
@@ -51,18 +51,30 @@ check: $(DLL)
 build:
 	mkdir -p build
 
-test: | build
-	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. -o build/dp2test tests/dp2test.c dp2.c -lm
+# Każdy test osobno, żeby `make -j8 test` puszczał je równolegle.
+TESTCC := cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I.
+TEXUPS := tests/texuptest.c texup.c texblt.c texalpha.c dp2.c
+TBSMALL := -DTB_PAGE=256u -DTB_PAGES=20u -DTB_RES=8u -DTA_SETS=8u -DTA_WAYS=2u
+
+test: test-dp2 test-kick test-guard test-texup test-texup2
+
+test-dp2: | build
+	$(TESTCC) -o build/dp2test tests/dp2test.c dp2.c -lm
 	build/dp2test
-	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. -o build/kicktest tests/kicktest.c kick.c
+test-kick: | build
+	$(TESTCC) -o build/kicktest tests/kicktest.c kick.c
 	build/kicktest
-	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. -o build/guardtest tests/guardtest.c dp2.c -lm
+test-guard: | build
+	$(TESTCC) -o build/guardtest tests/guardtest.c dp2.c -lm
 	build/guardtest 1 50000 & a=$$!; build/guardtest 50001 50000 & b=$$!; build/guardtest 100001 50000 && wait $$a && wait $$b
-	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DTB_PAGE=256u -DTB_PAGES=20u -DTB_RES=8u -DTA_SETS=8u -DTA_WAYS=2u -I. -o build/texuptest tests/texuptest.c texup.c texblt.c texalpha.c dp2.c
-	cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -DDP2_MAXSTATE=3u -DTU_LOG=8u -DTU_SEEN=8u -DTU_RANGES=2u -DTU_GAP=0u -DTU_PALS=2u -DTB_PAGE=256u -DTB_PAGES=20u -DTB_RES=8u -DTA_SETS=8u -DTA_WAYS=2u -I. -o build/texuptest2 tests/texuptest.c texup.c texblt.c texalpha.c dp2.c
-	build/texuptest 1 3000 & a=$$!; build/texuptest2 3001 3000 & b=$$!; build/texuptest2 6001 3000 && wait $$a && wait $$b
+test-texup: | build
+	$(TESTCC) $(TBSMALL) -o build/texuptest $(TEXUPS)
+	build/texuptest 1 3000
+test-texup2: | build
+	$(TESTCC) -DDP2_MAXSTATE=3u -DTU_LOG=8u -DTU_SEEN=8u -DTU_RANGES=2u -DTU_GAP=0u -DTU_PALS=2u $(TBSMALL) -o build/texuptest2 $(TEXUPS)
+	build/texuptest2 3001 3000 & a=$$!; build/texuptest2 6001 3000 && wait $$a
 
 clean:
 	rm -rf build
 
-.PHONY: all check test clean
+.PHONY: all check test test-dp2 test-kick test-guard test-texup test-texup2 clean

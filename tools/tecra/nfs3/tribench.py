@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tribench.py: koszt zapisu trójkątów w oryginale i we własnej pętli, na Tecrze (docs-pl/46, etap 6).
 
-  python3 -I tools/tecra/nfs3/tribench.py DANE.TRI [DANE.TRI ...]      dane z mktri.py
+  python3 -I tools/tecra/nfs3/tribench.py DANE.TRI [DANE.TRI ...]      dane z mktri.py; "-": tylko koszt palet
 
 Pulpit Tecry stoi przez 1-2 sekundy na plik. Układ niczego nie rysuje: słowa idą do nieużywanego bufora listy. Wyniki obok
 danych, z rozszerzeniem .txt.
@@ -21,14 +21,17 @@ def main():
     N.agent("PUT", D + "TRIBENCH.EXE", data=open(EXE, "rb").read(), timeout=30)
     try:
         for path in sys.argv[1:]:
-            N.agent("PUT", D + "TB.TRI", data=open(path, "rb").read(), timeout=60)
-            r = N.agent("RUN", 60000, 0, D[:-1], D + "TRIBENCH.EXE " + D + "TB.TXT " + D + "TB.TRI", timeout=80)
+            if path != "-":
+                N.agent("PUT", D + "TB.TRI", data=open(path, "rb").read(), timeout=60)
+            r = N.agent("RUN", 60000, 0, D[:-1], D + "TRIBENCH.EXE " + D + "TB.TXT " + (path if path == "-" else D + "TB.TRI"), timeout=80)
             txt = N.agent("GET", D + "TB.TXT", timeout=30).decode("latin-1").replace("\r", "")
             N.agent("DEL", D + "TB.TXT")
-            open(os.path.splitext(path)[0] + ".txt", "w").write(txt)
+            if path != "-":
+                open(os.path.splitext(path)[0] + ".txt", "w").write(txt)
             print("=== %s %s\n%s" % (os.path.basename(path), r[:4].hex() if isinstance(r, bytes) else r, txt), flush=True)
     finally:
-        N.agent("DEL", D + "TB.TRI")
+        if any(p != "-" for p in sys.argv[1:]):
+            N.agent("DEL", D + "TB.TRI")
 
 
 if __name__ == "__main__":

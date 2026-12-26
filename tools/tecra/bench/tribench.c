@@ -301,6 +301,77 @@ static void palettes(void)
     g_sink = s;
 }
 
+/* Całe strumienie, jak w GTA III: guard czyta wierzchołki, potem palety strumienia pobiera się z wyprzedzeniem (albo nie), a na
+ * końcu oryginał na zmianę wysyła paletę i trójkąty. Czas na paletę, razem z całą resztą. */
+#define NHINT 7
+#define NBATCH 7
+#define SV 900u                             /* bajty wierzchołków na paletę, tak jak na skraju miasta w GTA III */
+static const char *const k_hint[NHINT] = { "bez", "nta", "t0", "nta po dotknieciu", "t0 po dotknieciu", "t1 po dotknieciu", "sam odczyt" };
+static const DWORD k_batch[NBATCH] = { 1, 4, 16, 48, 96, 160, 256 };
+static DWORD g_stream[NHINT][NBATCH];
+static WORD g_order[NPAL];
+static BYTE g_sv[NPAL * SV];
+
+/* Pentium III pomija pobranie, gdy strony nie ma w TLB: najpierw zwykły odczyt z każdej strony palety. */
+#define TOUCH() (s += ((volatile DWORD *)q)[0] + ((volatile DWORD *)q)[255])
+#define FETCH(h) do { DWORD k_; for (k_ = 0; k_ < 256; k_ += 8) __asm__ __volatile__(h " (%0)" :: "r"(q + k_)); } while (0)
+static void streams(void)
+{
+    DWORD p, h, b, i, j, k, n, s = 0;
+
+    for (i = 0; i < NPAL; i++)
+        g_order[i] = (WORD)i;
+    for (i = NPAL - 1; i; i--) {
+        WORD x = g_order[i];
+        g_order[i] = g_order[j = rnd() % (i + 1)], g_order[j] = x;
+    }
+    for (h = 0; h < NHINT; h++)
+        for (b = 0; b < NBATCH; b++)
+            g_stream[h][b] = ~0u;
+    for (p = 0; p < 4; p++)
+        for (b = 0; b < NBATCH; b++)
+            for (h = 0; h < NHINT; h++) {
+                unsigned long long t0;
+                for (i = 0; i < sizeof g_evict; i += 32)
+                    s += g_evict[i];
+                t0 = rdtsc();
+                for (i = 0; i < NPAL; i += n) {
+                    n = NPAL - i < k_batch[b] ? NPAL - i : k_batch[b];
+                    for (j = 0; j < n * SV; j += 32)
+                        s += g_sv[i * SV + j];
+                    for (k = 0; k < n; k++) {
+                        const DWORD *q = g_pal[g_order[i + k]];
+                        switch (h) {
+                        case 1: FETCH("prefetchnta"); break;
+                        case 2: FETCH("prefetcht0"); break;
+                        case 3: TOUCH(); FETCH("prefetchnta"); break;
+                        case 4: TOUCH(); FETCH("prefetcht0"); break;
+                        case 5: TOUCH(); FETCH("prefetcht1"); break;
+                        case 6:
+                            for (j = 0; j < 256; j += 8)
+                                s += ((volatile DWORD *)q)[j];
+                            break;
+                        }
+                    }
+                    for (k = 0; k < n; k++) {
+                        const DWORD *q = g_pal[g_order[i + k]], *f;
+                        DWORD *o = g_buf + ((i + k) & 127) * 1024, *d, c;
+                        for (j = 0; j < 256; j += 16, o += 19) {
+                            o[0] = REG(0x2CBC), o[1] = j, o[2] = BURST(0x2CC0, 16);
+                            f = q + j, d = o + 3, c = 16;
+                            __asm__ __volatile__("rep movsl" : "+S"(f), "+D"(d), "+c"(c) :: "memory");
+                        }
+                        f = (DWORD *)(g_sv + (i + k) * SV), d = o, c = SV / 4;
+                        __asm__ __volatile__("rep movsl" : "+S"(f), "+D"(d), "+c"(c) :: "memory");
+                    }
+                }
+                i = (DWORD)((rdtsc() - t0) * 100 / g_cyc_us / NPAL);
+                if (i < g_stream[h][b])
+                    g_stream[h][b] = i;
+            }
+    g_sink = s;
+}
+
 static void execute(const char *tests)
 {
     DWORD m, p, v, i, j, pos;
@@ -312,6 +383,7 @@ static void execute(const char *tests)
     G(RVA_LISTS) = 1;
     formats();
     palettes();
+    streams();
     for (i = 0; i < NM * NV * MAXD; i++)
         ((DWORD *)g_best)[i] = ~0u;
     for (m = 0; m < NM; m++)
@@ -380,6 +452,18 @@ static void report(void)
     out("paleta 256 wpisow do AGP:");
     for (v = 0; v < NP; v++)
         out("%s %lu,%02lu us %s", v ? "," : "", g_paltime[v] / 100, g_paltime[v] % 100, k_pal[v]);
+    out("\r\nstrumien (odczyt wierzcholkow, pobranie palet, wyslanie palet i trojkatow), us na palete:\r\n palet w strumieniu");
+    for (k = 0; k < NBATCH; k++)
+        out(" %6lu", k_batch[k]);
+    for (v = 0; v < NHINT; v++) {
+        out("\r\n %-18s", k_hint[v]);
+        for (k = 0; k < NBATCH; k++)
+            out(" %3lu,%02lu", g_stream[v][k] / 100, g_stream[v][k] % 100);
+    }
+    if (!g_n) {
+        out("\r\n");
+        return;
+    }
     out("\r\nrysowan %lu, trojkatow %lu\r\n", g_n, g_tris);
     for (m = 0; m < NM; m++) {
         out("\r\n%s\r\n", k_mode[m]);
@@ -446,7 +530,7 @@ void WinMainCRTStartup(void)
     if (!res || !in || bench_open(res))
         ExitProcess(2);
     SetUnhandledExceptionFilter(crash);
-    code = load(in) ? run(in) : 20;
+    code = (in[0] == '-' && !in[1]) || load(in) ? run(in) : 20;     /* "-": tylko palety */
     if (!code && g_bad)
         code = 21;
     out("kod %ld\r\n", (LONG)code);

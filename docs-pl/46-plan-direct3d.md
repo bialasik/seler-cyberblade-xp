@@ -2,7 +2,7 @@
 
 26.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/46-direct3d-plan.md)
 
-**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etap 5 (`maxq` przy `Blt`, p. 3e) zrobiony i domyślnie włączony. Etap 6 zmierzony (p. 3f i 3i): własna pętla trójkątów odpada, bo oryginał jest już przy granicy zapisu do AGP. Zacięcia przy dogrywaniu tekstur w GTA III usunięte (p. 3g). `maxq` liczy klatki zamiast list (p. 3h).
+**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etap 5 (`maxq` przy `Blt`, p. 3e) zrobiony i domyślnie włączony. Etap 6 zmierzony (p. 3f i 3i): własna pętla trójkątów odpada, bo oryginał jest już przy granicy zapisu do AGP. Zacięcia przy dogrywaniu tekstur w GTA III usunięte (p. 3g). `maxq` liczy klatki zamiast list (p. 3h). Wczytywanie palet z wyprzedzeniem sprawdzone i odrzucone (p. 3j).
 
 **Wniosek.** Gry dzielą się na trzy grupy i każdą hamuje co innego. Najwięcej jest do odzyskania tam, gdzie procesor i układ czekają na siebie nawzajem: oryginał
 uruchamia układ dopiero po zbudowaniu całej klatki. W Carmageddonie 2 kosztuje to ok. 9 z 32 ms. W grach ograniczanych przez wypełnianie (Need for Speed III,
@@ -43,7 +43,7 @@ NFS3 z ustawieniami domyślnymi, pozostałe z `z16=1` i `maxq=1`. 3DMark mierzon
 | 3 | Test alfa > 0 przy mieszaniu (`alphazero`) | gry z dymem, drzewami, cząstkami | zmierzone: Helicopter −1,0 / −1,6 / −2,8 ms (ok. 3%, p. 3c) | bez zmian ponad szum układu |
 | 4 | Bez mieszania dla nieprzezroczystych tekstur (`texopaque`, krok 3b z [44](44-plan-nfs3-d3d.md)) | NFS3 i podobne | zmierzone: NFS3 w 16 bpp −1,3 do −2,4 ms (5–9%), w 32 bpp −4,8 ms (10%, p. 3d) | różnica o jeden stopień koloru |
 | 5 | `maxq` także przy wyświetlaniu przez `Blt` | Half-Life i podobne | zmierzone w `BLTLAG`: 126 → 51 ms, gdy hamuje układ, 51 → 27–34 ms, gdy procesor; fps bez zmian (p. 3e) | bez zmian |
-| 6 | Tańszy `DrawPrimitives2`: najpierw pomiar, potem decyzja | GTA III, Half-Life | własna pętla trójkątów odpada (p. 3i); zostaje kopiowanie palet, ok. 3% w GTA III (szacunek) | bez zmian |
+| 6 | Tańszy `DrawPrimitives2`: najpierw pomiar, potem decyzja | GTA III, Half-Life | własna pętla trójkątów odpada (p. 3i); wczytywanie palet z wyprzedzeniem też, bo daje ok. 0,4% (p. 3j) | bez zmian |
 
 Etapy 1 i 2 można wgrać razem, bo oba wymagają restartu Windows. 3DMark zyska głównie na etapie 3, czyli ok. 3–4% w Helicopterze i prawie nic w Adventure.
 
@@ -367,8 +367,37 @@ W grze bliżej jest do pierwszej kolumny, bo `guard` czyta wszystkie wierzchołk
 | Dźwięk, system, DirectDraw | 7,8% | 4,0 |
 
 - **Palety (pewne):** oryginał wysyła całą paletę, 256 wpisów, prawie przy każdej zmianie tekstury. W zapisanej klatce z miasta to ok. 575 palet. Każda leży w pamięci osobno, więc procesor przy każdej linii czeka na pamięć.
-- **Ile da się odzyskać (pomiar poza grą):** paleta spoza pamięci podręcznej kosztuje 7,1 µs, a po wcześniejszym pobraniu całej (`prefetchnta`) 3,4 µs razem z tym pobraniem. W GTA III dałoby to ok. 3% krótszą klatkę (szacunek). Obraz się nie zmienia. W zapisanych klatkach Need for Speed III i 3DMarka 2000 palet nie ma.
-- **`guard`:** większość czasu to najpewniej czekanie na wierzchołki z pamięci. Pobieranie z wyprzedzeniem może dać jeszcze ok. 1% (szacunek).
+- **Ile da się odzyskać (pomiar poza grą):** paleta spoza pamięci podręcznej kosztuje 7,1 µs, a po wcześniejszym pobraniu całej (`prefetchnta`) 3,4 µs razem z tym pobraniem. To wynik dla palet leżących jedna za drugą; w grze nie dało to prawie nic (p. 3j). Obraz się nie zmienia. W zapisanych klatkach Need for Speed III i 3DMarka 2000 palet nie ma.
+- **`guard`:** większość czasu to najpewniej czekanie na wierzchołki z pamięci. Pobieranie z wyprzedzeniem raczej nic nie da (p. 3j).
+
+## 3j. Palety wczytywane z wyprzedzeniem: odrzucone (26.12.2026)
+
+**Wniosek: w GTA III to 0,18 ± 0,09 ms na klatkę, ok. 0,4%, a nie szacowane 2–3%. Opcja nie weszła do HAL-a.**
+
+**Próba.** Zanim HAL oddał strumień `DrawPrimitives2` oryginałowi, czytał po jednym słowie z każdej linii palet, które ten strumień ustawia. Poleceń ani list to nie zmienia, więc obraz zostaje ten sam.
+
+**Poza grą wyglądało to dobrze.** `TRIBENCH.EXE` (z argumentem `-` mierzy same palety) puszcza całe strumienie: losowa kolejność palet, najpierw odczyt wierzchołków jak w `guard`, na końcu na zmianę paleta i trójkąty (900 bajtów wierzchołków na paletę, mniej więcej jak na skraju miasta w GTA III). Czas na paletę razem z całą resztą, w µs:
+
+| Palet w strumieniu | 1 | 4 | 16 | 48 | 96 | 160 | 256 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Oryginał | 10,0 | 9,8 | 10,1 | 10,1 | 10,3 | 10,9 | 12,6 |
+| `prefetcht0` | 9,5 | 9,3 | 9,7 | 9,8 | 10,0 | 10,9 | 12,7 |
+| `prefetcht0` po odczycie z każdej strony | 6,9 | 7,0 | 7,7 | 7,8 | 8,2 | 10,7 | 13,8 |
+| Zwykły odczyt każdej linii | 6,7 | 6,5 | 7,4 | 7,5 | 8,1 | 11,0 | 14,2 |
+
+Pentium III pomija `prefetch`, gdy strony nie ma w TLB (prawdopodobne: po jednym odczycie z każdej strony ta sama instrukcja zaczyna działać). Przyda się przy każdej następnej próbie z `prefetch`.
+
+**W grze.** GTA III na skraju miasta, dwa przebiegi po 24 s. Dwa osobne przebiegi, z opcją i bez niej, nie dają się porównać, bo ruch na ulicy jest losowy (77 i 139 wywołań na klatkę). Dlatego opcja była przełączana co 100–250 ms w trakcie jednego przebiegu, a czasy wywołań wyrównane regresją na bajty poleceń i wierzchołki.
+
+| | Różnica z opcją |
+| --- | --- |
+| Pierwszy przebieg, 363 klatki | −0,20 ± 0,13 ms na klatkę |
+| Drugi przebieg, 284 klatki | −0,18 ± 0,12 ms na klatkę |
+| Razem | **−0,18 ± 0,09 ms** z ok. 50 ms |
+
+- **Dlaczego tak mało (prawdopodobne):** samo wczytanie ok. 300 palet zajmowało w grze 1,0–1,1 ms, ok. 3,3 µs na paletę. Układ czyta w tym czasie listę i tekstury z tej samej pamięci, więc odczyty procesora trwają dłużej niż w próbie i zjadają prawie cały zysk.
+- **Co z tego wynika:** 6% klatki na kopiowanie palet (p. 3i) to głównie zajęta pamięć. Bez zmniejszenia liczby wysyłanych palet nie da się go odzyskać, a ta sama paleta co poprzednio trafia się tylko w 2% przypadków.
+- **`guard`:** z tego samego powodu pobieranie wierzchołków z wyprzedzeniem raczej też nic nie da (niesprawdzone).
 
 ## 4. Sprawdzanie
 

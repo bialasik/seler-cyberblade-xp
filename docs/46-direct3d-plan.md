@@ -2,7 +2,7 @@
 
 26 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL + original 6.50.6046 · [Polish version](../docs-pl/46-plan-direct3d.md)
 
-**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stage 5 (`maxq` with `Blt`, section 3e) is done and on by default. Stage 6 has been measured (sections 3f and 3i): our own triangle loop is dropped, because the original already runs close to the AGP write limit. The hitches from texture uploads in GTA III are fixed (section 3g). `maxq` counts frames instead of lists (section 3h).
+**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stage 5 (`maxq` with `Blt`, section 3e) is done and on by default. Stage 6 has been measured (sections 3f and 3i): our own triangle loop is dropped, because the original already runs close to the AGP write limit. The hitches from texture uploads in GTA III are fixed (section 3g). `maxq` counts frames instead of lists (section 3h). Reading palettes ahead was tested and rejected (section 3j).
 
 **Conclusion.** Games fall into three groups, each held back by something different. The most time can be recovered where the CPU and the chip wait for each other: the
 original starts the chip only after the whole frame has been built. In Carmageddon 2 this costs about 9 of 32 ms. In fill-limited games (Need for Speed III,
@@ -43,7 +43,7 @@ NFS3 ran with the default settings, the others with `z16=1` and `maxq=1`. 3DMark
 | 3 | Alpha test > 0 when blending (`alphazero`) | games with smoke, trees, particles | measured: Helicopter −1.0 / −1.6 / −2.8 ms (about 3%, section 3c) | no change beyond chip noise |
 | 4 | No blending for opaque textures (`texopaque`, step 3b of [44](44-nfs3-d3d-plan.md)) | NFS3 and similar | measured: NFS3 −1.3 to −2.4 ms at 16 bpp (5–9%), −4.8 ms at 32 bpp (10%, section 3d) | one colour step of difference |
 | 5 | `maxq` also when presenting with `Blt` | Half-Life and similar | measured in `BLTLAG`: 126 → 51 ms when chip-limited, 51 → 27–34 ms when CPU-limited; same fps (section 3e) | unchanged |
-| 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | our own triangle loop is dropped (section 3i); what remains is copying palettes, about 3% in GTA III (estimate) | unchanged |
+| 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | our own triangle loop is dropped (section 3i); so is reading palettes ahead, which gains about 0.4% (section 3j) | unchanged |
 
 Stages 1 and 2 can be deployed together, since both need a Windows restart. 3DMark gains mainly from stage 3: about 3–4% in Helicopter and almost nothing in Adventure.
 
@@ -367,8 +367,37 @@ The game is closer to the first column, because `guard` reads all the vertices j
 | Sound, system, DirectDraw | 7.8% | 4.0 |
 
 - **Palettes (certain):** the original sends the whole 256-entry palette on almost every texture change. The recorded city frame has about 575 palettes. Each one sits in its own place in memory, so the CPU waits for memory on every cache line.
-- **What can be recovered (measured outside the game):** a palette that is not in the cache costs 7.1 µs; fetching the whole palette first (`prefetchnta`) brings that down to 3.4 µs, including the fetch. In GTA III this would make the frame about 3% shorter (estimate). The image does not change. The recorded frames of Need for Speed III and 3DMark 2000 contain no palettes.
-- **`guard`:** most of its time is probably spent waiting for vertices from memory. Prefetching may give about another 1% (estimate).
+- **What can be recovered (measured outside the game):** a palette that is not in the cache costs 7.1 µs; fetching the whole palette first (`prefetchnta`) brings that down to 3.4 µs, including the fetch. This holds for palettes lying one after another; in the game it gained almost nothing (section 3j). The image does not change. The recorded frames of Need for Speed III and 3DMark 2000 contain no palettes.
+- **`guard`:** most of its time is probably spent waiting for vertices from memory. Prefetching probably gains nothing (section 3j).
+
+## 3j. Reading palettes ahead: rejected (26 December 2026)
+
+**Conclusion: in GTA III it saves 0.18 ± 0.09 ms per frame, about 0.4%, not the estimated 2–3%. The option did not go into the HAL.**
+
+**Trial.** Before the HAL handed a `DrawPrimitives2` stream to the original, it read one word from every cache line of the palettes that the stream sets. Neither the commands nor the lists change, so the image stays the same.
+
+**Outside the game it looked good.** `TRIBENCH.EXE` (with the argument `-` it measures only palettes) runs whole streams: palettes in random order, first a read of the vertices as in `guard`, then palettes and triangles in turn (900 bytes of vertices per palette, roughly as at the edge of the city in GTA III). Time per palette including all the rest, in µs:
+
+| Palettes in the stream | 1 | 4 | 16 | 48 | 96 | 160 | 256 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Original | 10.0 | 9.8 | 10.1 | 10.1 | 10.3 | 10.9 | 12.6 |
+| `prefetcht0` | 9.5 | 9.3 | 9.7 | 9.8 | 10.0 | 10.9 | 12.7 |
+| `prefetcht0` after a read from every page | 6.9 | 7.0 | 7.7 | 7.8 | 8.2 | 10.7 | 13.8 |
+| Plain read of every line | 6.7 | 6.5 | 7.4 | 7.5 | 8.1 | 11.0 | 14.2 |
+
+The Pentium III skips `prefetch` when the page is not in the TLB (likely: after one read from each page the same instruction starts to work). This matters for any later trial with `prefetch`.
+
+**In the game.** GTA III at the edge of the city, two runs of 24 s. Two separate runs, with and without the option, cannot be compared, because the street traffic is random (77 and 139 calls per frame). The option was therefore switched every 100–250 ms within a single run, and the call times were adjusted with a regression on command bytes and vertices.
+
+| | Difference with the option |
+| --- | --- |
+| First run, 363 frames | −0.20 ± 0.13 ms per frame |
+| Second run, 284 frames | −0.18 ± 0.12 ms per frame |
+| Together | **−0.18 ± 0.09 ms** out of about 50 ms |
+
+- **Why so little (likely):** in the game, just reading about 300 palettes took 1.0–1.1 ms, about 3.3 µs per palette. Meanwhile the chip reads the list and textures from the same memory, so the CPU reads take longer than in the trial and use up nearly the whole gain.
+- **What follows:** the 6% of the frame spent copying palettes (section 3i) is mostly busy memory. It cannot be recovered without sending fewer palettes, and the same palette as the previous one occurs in only 2% of cases.
+- **`guard`:** for the same reason, fetching vertices ahead probably gains nothing either (not tested).
 
 ## 4. Verification
 
