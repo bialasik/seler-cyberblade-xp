@@ -4,7 +4,9 @@
  * Na końcu porównuje czas klatki z opcją i bez niej: przy Lock co klatkę ma być krótszy, bez synchronizacji taki sam, bo bramka
  * ma nie obudzić opcji ani wtedy, ani przy Lock, który nie musi czekać, ani przy rzadkich synchronizacjach.
  * present(): gry, które pokazują klatkę przez Blt (kick_present). Kopia w liście niesie numer klatki, więc wiadomo, kiedy klatka
- * pojawiła się na ekranie. */
+ * pojawiła się na ekranie.
+ * flips(): długie klatki, które oryginał dzieli na dwie listy. Kolejka ma mieć najwyżej maxq klatek, a procesor nie ma czekać na klatkę,
+ * którą układ dopiero dostał. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,8 +77,9 @@ static void lock(KICK *k)
 
 static void k_close(void) { if (g_locked) DIE("zamknięcie przy Lock"); m_close(); }
 static void k_start(void) { if (g_locked) DIE("start przy Lock"); m_start(); }
-static uint32_t k_closed(void) { return (g_cur + g_nb - g_first) % g_nb; }
-static const KICKOPS k_ops = { k_allowed, k_ready, k_ring, k_close, k_start, k_closed };
+static uint32_t k_lists(uint32_t from) { return from < 100 || from >= 100 + g_nb ? ~0u : (g_cur + g_nb - (from - 100)) % g_nb; }
+static uint32_t k_closed(void) { return k_lists(100 + g_first); }
+static const KICKOPS k_ops = { k_allowed, k_ready, k_ring, k_close, k_start, k_lists };
 
 static uint32_t kick(KICK *k, int closed)
 {
@@ -117,7 +120,7 @@ static uint64_t play(int on, int sync, uint32_t heavy, int vsync, uint32_t gap, 
         g_locked = 0;
         if (sync == 1 || sync == 2) lock(k);
         put(64, 1); m_close();                                      /* Flip zamyka listę */
-        while ((g_cur + g_nb - g_first) % g_nb > 1) m_start();      /* maxq=2 */
+        kick_end(k, &k_ops); kick_trim(k, &k_ops, 2);
         if (vsync) g_flip = (g_gpu > g_t ? g_gpu : g_t) / (16600 * US) * (16600 * US) + 16600 * US;
         kick_frame(k);
         kick(k, 1);
@@ -170,12 +173,10 @@ static uint64_t present(uint32_t maxq, int on, int sync, uint32_t cpu, uint32_t 
         k_ring(&r); kick_note(k, &r, KICK_2D, had, (uint32_t)(g_t - t));
         kick_frame(k);
         g_locked = !rnd(50);
-        uint32_t left = g_first, split = k->split;
+        uint32_t left = g_first;
         kick_present(k, &k_ops, maxq);
         if (!on && k->started) DIE("start przy wyłączonej opcji");
         if ((g_locked || !maxq) && (g_first != left || k->show)) DIE("zmiana kolejki przy Lock albo maxq=0");
-        left = k_closed();
-        if (maxq && !g_locked && left > maxq - 1 + split) DIE("maxq=%u, a czekają %u listy", maxq, left);
         ahead = f + 1 - g_shown;            /* klatki, których układ jeszcze nie pokazał */
         if (maxq && !g_locked && ahead > maxq + 1) DIE("maxq=%u, a w kolejce %u klatek", maxq, ahead);
         g_locked = 0;
@@ -219,6 +220,73 @@ static void presents(void)
     }
 }
 
+/* Gra z Flipem, w której każda klatka ma parts list (ostatnia krótka), a z jitter od jednej do parts. Zwraca µs. */
+static uint64_t flips(uint32_t maxq, int on, uint32_t parts, uint32_t cpu, uint32_t gpu, int jitter, KICK *k)
+{
+    enum { N = 200 };
+    static uint32_t op[N];
+    uint32_t f, c;
+    uint64_t start;
+
+    memset(g_l, 0, sizeof g_l);
+    g_cur = g_first = g_op = g_ran = 0; g_gpu = g_flip = g_waited = 0; g_locked = 0; g_reads = 0; g_shown = 0;
+    g_t = start = (uint64_t)rnd(1u << 16) << 16;
+    kick_reset(k, (uint32_t)on, 256, 500 * US, 100 * US, 300 * US);
+    for (f = 0; f < N; f++) {
+        uint32_t mine = jitter ? cpu / 2 + rnd(cpu) : cpu, work = jitter ? gpu / 2 + rnd(gpu) : gpu, old, was;
+        uint32_t p = jitter ? 1 + rnd(parts) : parts, calls = 20 * p, bytes = p == 1 ? 200 : (SIZE * (p - 1) + SIZE / 16) / calls & ~7u;
+        op[f] = g_op;
+        for (c = 0; c < calls; c++) {
+            KICKRING r;
+            k_ring(&r); int had = !kick_empty(&r);
+            if (g_first != g_cur && g_t >= g_gpu) m_start();
+            put(bytes, work / calls);
+            k_ring(&r); kick_note(k, &r, KICK_DRAW, had, 0);
+            kick(k, 0);
+            g_t += mine / calls * US;
+        }
+        put(64, 1); m_close();
+        old = maxq && f + 1 >= maxq ? op[f + 1 - maxq] : 0;             /* pierwsza lista najstarszej dozwolonej klatki */
+        was = g_ran;
+        uint32_t n = k_closed();
+        kick_end(k, &k_ops); kick_trim(k, &k_ops, maxq);
+        if (!maxq && g_ran != was) DIE("maxq=0 zmienia kolejkę");
+        if (maxq && f + 1 >= maxq && g_ran <= old) DIE("maxq=%u, a klatka %u jeszcze czeka", maxq, f + 1 - maxq);
+        if (f <= maxq) n = k_closed();                                  /* pierwszej klatki po starcie nie da się policzyć */
+        if (n != k_closed() && was > old) DIE("procesor czekał na klatkę, która już ruszyła");
+        if (n != k_closed() && g_l[(g_first + g_nb - 1) % g_nb].first > old) DIE("ruszyła lista, która mogła poczekać");
+        kick_frame(k);
+        kick(k, 1);
+    }
+    start = g_t - start;
+    drain();
+    if (g_ran != g_op) DIE("nie wszystko narysowane: %u z %u", g_ran, g_op);
+    return start / US;
+}
+
+static void long_frames(void)
+{
+    uint64_t t[3][3] = { { 0 } };
+    uint32_t p, q;
+    static KICK k;
+
+    for (g_seed = 1; g_seed <= 1500; g_seed++) {
+        uint32_t s = g_seed * 2654435761u;
+        for (q = 0; q < 3; q++) {
+            g_rnd = s; g_nb = 4; g_off = rnd(2) ? 0xB0000000u : 0; p = 1 + rnd(3);
+            uint32_t ms = 10000 + rnd(30000), other = ms - rnd(ms / 4);
+            t[p - 1][q] += rnd(2) ? flips(q, (int)rnd(2), p, ms, other, 0, &k) : flips(q, (int)rnd(2), p, other, ms, 0, &k);
+        }
+        g_rnd = s ^ 0x5A5A5A5A; g_nb = 3 + rnd(2);
+        flips(rnd(5), (int)rnd(2), 1 + rnd(g_nb - 1), 2000 + rnd(30000), 2000 + rnd(30000), 1, &k);
+    }
+    for (p = 0; p < 3; p++) {
+        printf("Flip, klatka z list: %u; czas klatki przy maxq=1 %+.1f%%, przy maxq=2 %+.1f%%\n", p + 1, 100. * t[p][1] / t[p][0] - 100,
+               100. * t[p][2] / t[p][0] - 100);
+        if (t[p][1] > t[p][0] * 1.02 || t[p][2] > t[p][0] * 1.01) DIE("maxq spowalnia długie klatki");
+    }
+}
+
 int main(void)
 {
     static KICK k;
@@ -236,6 +304,7 @@ int main(void)
         }
     }
     presents();
+    long_frames();
     g_seed = 0; g_nb = 4;                                           /* śmieci w danych oryginału: nic nie robić */
     memset(g_l, 0, sizeof g_l); g_cur = g_first = 0; g_gpu = g_flip = 0; g_t = 1u << 30;
     kick_reset(&k, 1, 256, US, US, US); k.awake = 1;

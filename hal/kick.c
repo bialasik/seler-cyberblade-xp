@@ -8,7 +8,8 @@ void kick_reset(KICK *k, uint32_t on, uint32_t min, uint32_t gap, uint32_t poll,
     k->gap = gap;
     k->poll = poll;
     k->worth = worth;
-    k->t = k->wait = k->started = k->busy = k->awake = k->frames = k->syncs = k->drawn = k->sync = k->show = k->split = 0;
+    k->t = k->wait = k->started = k->busy = k->awake = k->frames = k->syncs = k->drawn = k->sync = k->show = k->from = 0;
+    k->parts[0] = k->parts[1] = k->parts[2] = k->parts[3] = 1;
 }
 
 void kick_note(KICK *k, const KICKRING *r, int kind, int had, uint32_t cycles)
@@ -61,7 +62,6 @@ uint32_t kick_try(KICK *k, const KICKOPS *ops, int closed, uint32_t now)
         ops->close();
         ops->ring(&r);              /* przy dwóch buforach zamknięcie samo uruchamia listę */
         k->show = 0;
-        k->split = 1;
     }
     if (r.first != r.cur)
         ops->start();
@@ -70,14 +70,37 @@ uint32_t kick_try(KICK *k, const KICKOPS *ops, int closed, uint32_t now)
     return bytes;
 }
 
+void kick_end(KICK *k, const KICKOPS *ops)
+{
+    KICKRING r;
+    uint32_t n = k->from ? ops->lists(k->from) : 1;     /* po pełnym obrocie pierścienia wyjdzie mniej: tylko krótsza kolejka */
+
+    ops->ring(&r);
+    k->from = r.cur;
+    k->parts[3] = k->parts[2];
+    k->parts[2] = k->parts[1];
+    k->parts[1] = k->parts[0];
+    k->parts[0] = n == ~0u ? 1 : n;
+}
+
+void kick_trim(KICK *k, const KICKOPS *ops, uint32_t maxq)
+{
+    KICKRING r;
+    uint32_t n, i, left = 0;
+
+    ops->ring(&r);
+    if (!maxq || (n = ops->lists(r.first)) == ~0u)
+        return;
+    for (i = 0; i < maxq && i < 4; i++)
+        left += k->parts[i];
+    for (; n && n >= left; n--)     /* z dozwolonych klatek rusza tylko pierwsza lista najstarszej */
+        ops->start();
+}
+
 void kick_present(KICK *k, const KICKOPS *ops, uint32_t maxq)
 {
-    uint32_t n, left = maxq - 1 + k->split;     /* reszta klatki, którą układ już rysuje, może poczekać */
-
-    k->show = k->split = 0;
-    if (!maxq || !ops->allowed() || (n = ops->closed()) == ~0u)
-        return;
-    for (; n > left; n--)
-        ops->start();
-    k->show = 1;
+    kick_end(k, ops);
+    k->show = maxq && ops->allowed();
+    if (k->show)
+        kick_trim(k, ops, maxq);
 }

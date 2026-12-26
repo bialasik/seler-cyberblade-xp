@@ -112,7 +112,7 @@ czy widzi teksturę w kolejności gry. Test wykrywa 43 z 44 celowo wprowadzonych
 | Czekanie na układ | – | 496 ms | 0 |
 | Postoje układu, 60 s intro | nie mierzone | 0 | 0 |
 
-W samej rozgrywce zacięcia wracały do 26.12.2026: jedna kopia oddana oryginałowi pociągała następne ([46](46-plan-direct3d.md) p. 3g). Po poprawce oryginał robi 1 z 328 kopii.
+W dalszej części intra (konwój na moście) zacięcia wracały do 26.12.2026: jedna kopia oddana oryginałowi pociągała następne ([46](46-plan-direct3d.md) p. 3g). Po poprawce oryginał robi 1 z 328 kopii.
 
 NFS3 1024×768×16 z `texup=2`: start wyścigu 27,8 ms, jazda 25,6 ms (bez zmian w granicach szumu). 3DMark 2000: 1662 punkty (bez opcji też 1662).
 
@@ -137,7 +137,7 @@ Pozostałe testy różnią się o najwyżej 0,1 fps. Nie wiadomo, czy 3DMark w o
 | Wierzchołki na klatkę | 32–39 tys. |
 | Układ zajęty | 88–96%, ale kolejka pusta |
 
-Grę ogranicza procesor, inaczej niż NFS3 (tak jest w intrze; w rozgrywce częściej hamuje układ, [46](46-plan-direct3d.md) p. 3f). `opaque` nie znalazła tu nic do zmiany, więc krok 3b nic by tej grze nie dał, a jego koszt musi być bliski zera
+Grę ogranicza procesor, inaczej niż NFS3 (tak jest w pierwszych 42 s intra; pomiary w samej grze: [46](46-plan-direct3d.md) p. 3h). `opaque` nie znalazła tu nic do zmiany, więc krok 3b nic by tej grze nie dał, a jego koszt musi być bliski zera
 ([44](44-plan-nfs3-d3d.md) p. 4c).
 
 ## 6. Narzędzia

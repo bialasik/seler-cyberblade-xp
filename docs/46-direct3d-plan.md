@@ -2,7 +2,7 @@
 
 26 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL + original 6.50.6046 · [Polish version](../docs-pl/46-plan-direct3d.md)
 
-**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stage 5 (`maxq` with `Blt`, section 3e) is done and on by default. Stage 6 has been measured (section 3f): our own triangle loop is postponed. The hitches from texture uploads in GTA III are fixed (section 3g).
+**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stage 5 (`maxq` with `Blt`, section 3e) is done and on by default. Stage 6 has been measured (section 3f): our own triangle loop is postponed. The hitches from texture uploads in GTA III are fixed (section 3g). `maxq` counts frames instead of lists (section 3h).
 
 **Conclusion.** Games fall into three groups, each held back by something different. The most time can be recovered where the CPU and the chip wait for each other: the
 original starts the chip only after the whole frame has been built. In Carmageddon 2 this costs about 9 of 32 ms. In fill-limited games (Need for Speed III,
@@ -15,7 +15,7 @@ original starts the chip only after the whole frame has been built. In Carmagedd
 | Need for Speed III, 1024×768×16, DirectX 5 | 34.2 ms at the start, 32.0 driving | chip, busy 99.5% | Flip 20.6–23.7 ms, `DrawPrimitives2` 1.8–2.9 |
 | 3DMark 2000 Helicopter, three levels, DirectX 7 | 33 / 46 / 105 ms | chip, 99–100% | Flip 21 / 27 / 62, `DrawPrimitives2` 2.0 / 3.3 / 9.6 |
 | 3DMark 2000 Adventure, three levels | 35 / 39 / 43 ms | chip; in High the CPU is close behind | Flip 25 / 18 / 9, `DrawPrimitives2` 1.4 / 3.1 / 5.6 |
-| GTA III, 640×480×16, DirectX 8 | intro 34 ms (30 fps cap), 39–43 in heavier scenes; gameplay 57 | intro: CPU; gameplay: the chip more often (section 3f) | `DrawPrimitives2` 6.5–7.1, 12.7 in heavier scenes |
+| GTA III, 640×480×16, DirectX 8 | intro 34 ms (30 fps cap), 39–57 in heavier scenes; gameplay 50 on the road, 48 in the city (section 3h) | depends on the scene: CPU and chip are close to each other | `DrawPrimitives2` 6.5–7.1, 12.7 in heavier scenes |
 | Carmageddon 2 Demo, 640×480×16, DirectX 5 | 31.6 ms | **waiting**: the chip works only 28% of the time | one `Blt` 9.6, five `Lock` 1.4, `DrawPrimitives2` 1.5 |
 | Half-Life: Uplink, 640×480×16, DirectX 6 | median 14.0 ms (72 fps game cap) | game cap | usually about 1; nine small `Blt` in 6 s took 2–38 ms each |
 
@@ -43,7 +43,7 @@ NFS3 ran with the default settings, the others with `z16=1` and `maxq=1`. 3DMark
 | 3 | Alpha test > 0 when blending (`alphazero`) | games with smoke, trees, particles | measured: Helicopter −1.0 / −1.6 / −2.8 ms (about 3%, section 3c) | no change beyond chip noise |
 | 4 | No blending for opaque textures (`texopaque`, step 3b of [44](44-nfs3-d3d-plan.md)) | NFS3 and similar | measured: NFS3 −1.3 to −2.4 ms at 16 bpp (5–9%), −4.8 ms at 32 bpp (10%, section 3d) | one colour step of difference |
 | 5 | `maxq` also when presenting with `Blt` | Half-Life and similar | measured in `BLTLAG`: 126 → 51 ms when chip-limited, 51 → 27–34 ms when CPU-limited; same fps (section 3e) | unchanged |
-| 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | estimate for GTA III gameplay: about 2% on average (section 3f); postponed | unchanged |
+| 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | estimate for the bridge scene of the GTA III intro: about 2% on average (section 3f); postponed | unchanged |
 
 Stages 1 and 2 can be deployed together, since both need a Windows restart. 3DMark gains mainly from stage 3: about 3–4% in Helicopter and almost nothing in Adventure.
 
@@ -246,24 +246,26 @@ waits until the game has built the next frame, even if the chip finished long ag
 
 ## 3f. Measurement for stage 6 (26 December 2026)
 
-GTA III 640×480×16, `gtarun.py`, the settings used on the Tecra (`maxq=1`, all options on). Intro: 42 s. Gameplay: 20 s from the end of the intro, the character standing still (one place, night).
+GTA III 640×480×16, `gtarun.py`, the settings used on the Tecra (`maxq=1`, all options on). Both parts are the intro: its first 42 s and the next 20 s (the convoy on the bridge).
 
-| | Intro | Gameplay |
+**Correction (26 December 2026):** the second part used to be described here as "gameplay, the character standing still". That was concluded without checking the screen, and it was wrong: screenshots from the 51st and the 75th second still show the film. Real gameplay is measured in section 3h.
+
+| | Intro, 0–42 s | Intro, bridge |
 | --- | --- | --- |
 | Average frame | 36.4 ms (the game's 30 fps limit) | **57.2 ms** (17.5 fps) |
 | Frames in which `Flip` does not wait for the chip | 77% | **22%** |
 | `DrawPrimitives2` in those frames | 4.1 of 35.0 ms (12%) | 11.7 of 59.5 ms (20%) |
 | `DrawPrimitives2` per frame: calls, commands | 22, 56 KB | 240, 108 KB |
 
-- **In gameplay the chip is the limit more often than the CPU** (certain for this scene). The earlier conclusion that GTA III is CPU-limited came from the intro. What loads the chip so heavily is not known; a frame has to be recorded.
+- **On the bridge `Flip` usually waits for the chip** (certain). This does not mean that the chip itself is the limit: with `maxq=1` our own queue counter caused part of that wait (section 3h).
 - **Hitches of about 50 ms (certain):** in 15 of 356 frames `texup` leaves a texture copy to the original, which stops the whole chip. These frames take 114 ms on average, and 13 of them fall within 3 seconds.
   The first explanation, that the game replaces textures in use, was wrong: these are new textures, and our own `texup` was at fault (section 3g).
 - **Cost of drawing:** about 60 ns per byte of commands in GTA III, or about 0.4 µs per triangle of an indexed list, with a fixed cost per call close to zero (fitted to events). In Half-Life 6 µs per call and 40 ns per byte.
-- **Our options:** 3 µs per call, about 0.7 ms per gameplay frame (compared with everything except `guard` turned off).
+- **Our options:** 3 µs per call, about 0.7 ms per frame in the bridge scene (compared with everything except `guard` turned off).
 - **What our own triangle loop would give:** if it halved `DrawPrimitives2`, a CPU-limited frame would be about 6 ms (10%) shorter, but only 22% of the frames are like that, so the average gain is about 2% (estimate).
   No trial loop was measured. It would mean replacing the largest function of the original.
 
-**Conclusion:** our own loop is postponed. First the hitches from texture uploads (section 3g), then record a gameplay frame and find out where the chip's time goes.
+**Conclusion:** our own loop is postponed. First the hitches from texture uploads (section 3g), then record a frame from the game and find out where the chip's time goes (section 3h).
 
 ## 3g. Hitches from texture uploads in GTA III (26 December 2026)
 
@@ -273,7 +275,7 @@ next frame therefore also counted as "in use", went to the original, changed the
 **Fix (`split` in `hal/texup.c`):** after such a change the new list can only use what the previous one had since its beginning: textures set earlier and those from the stream. The records of the old list therefore move to the new one.
 If tracking was lost within that stream, the old cautious rule stays. Second fix: `texup` remembers 64 palette changes per stream instead of 8. GTA III sends a palette with every texture, so after the ninth the rest went to the original.
 
-GTA III 640×480×16, 20 s of gameplay from the end of the intro, settings as in section 3f:
+GTA III 640×480×16, 20 s of the intro on the bridge, settings as in section 3f:
 
 | | Before | After |
 | --- | --- | --- |
@@ -289,6 +291,50 @@ GTA III 640×480×16, 20 s of gameplay from the end of the intro, settings as in
 - **Stability:** 55 s of the GTA III intro under `D3DHANG.EXE`, 0 stalls.
 - **Image:** 40 `D3DBENCH` images identical to the byte, `BLTTEX` 0 wrong fields. `ALPHA0` at the chip's noise level (checked before the palette limit was changed).
 - **Other games unchanged:** Half-Life 15.1 ms, Need for Speed III 25.9 ms (both before the palette limit was changed), Carmageddon 2 21.4 ms, the six 3DMark 2000 game tests within 0.2% (this run also covers stage 5).
+
+## 3h. A GTA III frame, and a queue counted in frames (26 December 2026)
+
+`gtarun.py -g` skips the intro and walks to the edge of the city, so this is the real game (every run takes a screenshot). 640×480×16, the settings used on the Tecra.
+
+**Bug (certain): `maxq` counted lists, not frames.** The original also closes a list in the middle of a frame, when less than about 512 KB of the 3 MB buffer is left. A frame in the city has 2.6 MB of commands, so it splits into a large part and a tail of about 6 KB. With `maxq=1`,
+`Flip` started the tail at once, and before that it waited for the chip to draw the whole large part. The CPU and the chip worked one after the other instead of in parallel. With the default `maxq=2` one list was allowed to wait, so with two lists per frame the bug did not show.
+
+**Fix (`kick_end` and `kick_trim` in `hal/kick.c`):** after `Flip`, and after a `Blt` to the screen, the driver counts how many lists the frame was split into. It waits only until the first list of the oldest allowed frame starts.
+
+| GTA III at the edge of the city | Before, `maxq=1` | Before, `maxq=2` | After, `maxq=1` | After, `maxq=2` |
+| --- | --- | --- | --- | --- |
+| Average frame | **72.6 ms** (13.8 fps) | 48.2 ms (20.7 fps) | **51.6 ms** (19.4 fps) | 51.8 ms (19.3 fps) |
+| Wait in `Flip` | 31 ms | 0 | 0 | 0 |
+| Chip busy | 53% | 78% | 76% | 74% |
+| Commands per frame | 134 KB | 147 KB | 159 KB | 156 KB |
+
+The spots differ by a few steps and the scenes after the fix are heavier, so only the "after" columns are strictly comparable.
+
+**Where the chip's time goes.** A frame from the road (`gtarun.py -c`, 16,551 triangles, 503 thousand list words, 2.7 million pixels, or nine screens) replayed in variants by `framerun.py`:
+
+| Variant | Chip time |
+| --- | --- |
+| whole frame | 41.3 ms |
+| 1×1 scissor (list and triangles only) | 12.4 ms |
+| without blended triangles | 21.3 ms |
+| without textures | 31.7 ms |
+| without blending (same triangles) | 37.8 ms |
+| rotated vertices (shorter list) | 41.0 ms |
+
+- **Most of it is pixels,** about 29 of 41 ms, at a rate close to the measured maximum of the chip with a Z buffer.
+- **The blending is needed:** the palettes of almost all blended textures contain transparency, so `texopaque` would gain nothing here.
+- **Palettes:** 334 uploads of 6.8 µs, about 2.3 ms per frame. Only 5% repeat the previous one, so skipping repeats gains nothing.
+- **Conclusion:** there is no cheap gain on the chip side here.
+
+**Back to stage 6.** In the city `Flip` does not wait, so the CPU limits the frame: the game takes 35 ms and `DrawPrimitives2` 15.8 ms (31%). Our own loop twice as fast as the original would give about 15% here (estimate), not 2% as on the bridge in section 3f.
+
+**Checked after the fix:**
+- **Tests on the Mac:** 6000 random games with frames of 1–3 lists; all 11 deliberately introduced bugs were caught.
+- **Texture uploads in the real game** (section 3g measured only the intro): 31 copies in two runs of 6 s, all made by us, the longest wait 1.3 ms.
+- **Stability:** GTA III 75 s under `D3DHANG.EXE`, including the road and the city, 0 stalls.
+- **Image:** 40 `D3DBENCH` images identical to the byte, `BLTTEX` 0 wrong fields.
+- **Unchanged:** the latencies in `BLTLAG`, Half-Life 15.1 and 15.6 ms, Need for Speed III 25.6 ms, Carmageddon 2 27.9 ms at 223 drawing calls (on the line of the earlier runs), 3DMark 2000: six game tests without a regression, the heaviest slightly faster (Helicopter High 9.78 → 10.07 fps, Adventure High 23.02 → 23.18).
+- **Switching to the desktop:** Need for Speed III comes back from the desktop correctly, both from the race and from the pause screen. The Tecra hung once while restoring this game, when a mistake in the order of the measurements had three games running at once and Carmageddon 2 had crashed. The cause is not established; with one game it did not happen again (three tries). Not tested: full-screen DOS with a windowed game.
 
 ## 4. Verification
 

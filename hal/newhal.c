@@ -830,11 +830,10 @@ static void kick_start(void)
     ((void (*)(void))(g_orig + RVA_KICKNEXT))();
 }
 
-/* Listy zamknięte, a jeszcze nieuruchomione; ~0u: nie ten pierścień. */
-static uint32_t kick_closed(void)
+/* Listy od opisu e do bieżącego, bez niego; ~0u: nie ten pierścień. */
+static uint32_t kick_lists(uint32_t e)
 {
-    DWORD nbuf = *(volatile DWORD *)(g_orig + RVA_NBUF), cur = *(volatile DWORD *)(g_orig + RVA_CURBUF);
-    DWORD e = *(volatile DWORD *)(g_orig + RVA_KICKBUF), n;
+    DWORD nbuf = *(volatile DWORD *)(g_orig + RVA_NBUF), cur = *(volatile DWORD *)(g_orig + RVA_CURBUF), n;
 
     if (!cur || !e || nbuf > TRIDICD_LISTS)
         return ~0u;
@@ -843,7 +842,13 @@ static uint32_t kick_closed(void)
     return e == cur ? n : ~0u;
 }
 
-static const KICKOPS k_kick = { kick_allowed, kick_ready, kick_ring, kick_close, kick_start, kick_closed };
+static const KICKOPS k_kick = { kick_allowed, kick_ready, kick_ring, kick_close, kick_start, kick_lists };
+
+/* Zamknięte, a jeszcze nieuruchomione. */
+static uint32_t kick_closed(void)
+{
+    return kick_lists(*(volatile DWORD *)(g_orig + RVA_KICKBUF));
+}
 
 static void kick_params(void)
 {
@@ -2482,12 +2487,12 @@ static void present(void)
     TRIDEV_RING *ring = measure_ring();
     int events = ring && ring->events;
     DWORD t0 = events ? (DWORD)rdtsc() : 0;
-    DWORD n = events ? kick_closed() : 0, split = g_kick.split;
+    DWORD n = events ? kick_closed() : 0;
 
     kick_present(&g_kick, &k_kick, g_maxq);
     if (events) {
         t0 = (DWORD)rdtsc() - t0;
-        measure_event(TRIDEV_T_PRESENT, n, kick_closed(), split, t0);
+        measure_event(TRIDEV_T_PRESENT, n, kick_closed(), g_kick.parts[0] > 1 && n < g_kick.parts[0], t0);
     }
 }
 
@@ -3188,17 +3193,14 @@ static void set_novsync(int on)
 
 /* maxq (docs/44, krok 2): oryginał po Flipie zostawia zamknięte listy w pierścieniu, więc układ
  * rysuje jedną klatkę, a do dwóch następnych czeka i obraz spóźnia się o ten czas. Uruchamiamy je
- * po kolei funkcją oryginału, która przed każdą czeka na bezczynność układu, aż zostanie ich
- * najwyżej maxq - 1. Listy zamyka też Blt, więc limit liczy listy, a nie klatki. Bez Windows na
- * ekranie (DOS w pełnym ekranie) rejestrów nie ruszamy. */
+ * po kolei funkcją oryginału, która przed każdą czeka na bezczynność układu, aż układ zacznie
+ * najstarszą z maxq ostatnich klatek (kick_trim). Bez Windows na ekranie (DOS w pełnym ekranie)
+ * rejestrów nie ruszamy. */
 static void trim_queue(void)
 {
-    DWORD n;
-
-    if (!g_maxq || (g56() & (F56_BACKGROUND | F56_VGA_DOS | F56_NO_CMDLIST)) || (n = kick_closed()) == ~0u)
-        return;
-    for (; n > g_maxq - 1; n--)
-        kick_start();
+    kick_end(&g_kick, &k_kick);
+    if (!(g56() & (F56_BACKGROUND | F56_VGA_DOS | F56_NO_CMDLIST)))
+        kick_trim(&g_kick, &k_kick, g_maxq);
 }
 
 #define FLIP_OK_FLAGS (DDFLIP_WAIT | DDFLIP_NOVSYNC | DDFLIP_DONOTWAIT)

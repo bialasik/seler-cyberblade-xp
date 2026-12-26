@@ -111,7 +111,7 @@ it sees the texture in the game's order. The test catches 43 of 44 deliberately 
 | Waiting for the chip | – | 496 ms | 0 |
 | Chip stalls, 60 s of the intro | not measured | 0 | 0 |
 
-In gameplay itself the hitches kept coming back until 26 Dec 2026: one copy left to the original dragged the next ones along ([46](46-direct3d-plan.md) section 3g). After the fix the original makes 1 of 328 copies.
+Later in the intro (the convoy on the bridge) the hitches kept coming back until 26 Dec 2026: one copy left to the original dragged the next ones along ([46](46-direct3d-plan.md) section 3g). After the fix the original makes 1 of 328 copies.
 
 NFS3 1024×768×16 with `texup=2`: race start 27.8 ms, driving 25.6 ms (unchanged within noise). 3DMark 2000: 1662 points (also 1662 without the option).
 
@@ -136,7 +136,7 @@ The other tests differ by at most 0.1 fps. It is not known whether 3DMark sends 
 | Vertices per frame | 32–39 thousand |
 | Chip busy | 88–96%, but the queue is empty |
 
-The game is limited by the CPU, unlike NFS3 (this holds for the intro; in gameplay the chip is the limit more often, [46](46-direct3d-plan.md) section 3f). `opaque` found nothing to change here, so step 3b would give this game nothing and its cost must be close to zero
+The game is limited by the CPU, unlike NFS3 (this holds for the first 42 s of the intro; measurements in the game itself: [46](46-direct3d-plan.md) section 3h). `opaque` found nothing to change here, so step 3b would give this game nothing and its cost must be close to zero
 ([44](44-nfs3-d3d-plan.md) section 4c).
 
 ## 6. Tools
