@@ -1,12 +1,18 @@
 /* Poprawki strumienia poleceń DrawPrimitives2, zanim dostanie go oryginał (dp2.h): bez zbędnego mieszania
- * (dp2_opaque, docs/44, krok 3) i z trójkątami w zakresie współrzędnych układu (dp2_guard, na końcu pliku, docs/45).
+ * (dp2_blend, docs/44, krok 3 i docs/46, etap 3) i z trójkątami w zakresie współrzędnych układu (dp2_guard, na końcu
+ * pliku, docs/45).
  *
- * dp2_opaque:
+ * dp2_blend, DP2_OPAQUE:
  * Mieszanie SRCALPHA/INVSRCALPHA przy alfie 255 daje samą barwę źródła, ale układ i tak czyta cel.
  * Gdy stopień 0 nie ma tekstury (albo jest wyłączony), oryginał wyłącza całe teksturowanie, więc
  * alfa piksela to interpolowana alfa wierzchołków: 255, gdy mają ją wszystkie. Takie trójkąty
  * rysujemy z ALPHABLENDENABLE=0. Oryginał gasi dithering tylko przy włączonym mieszaniu, więc razem
- * z mieszaniem gasimy DITHERENABLE; inaczej wróciłby i zmienił obraz. */
+ * z mieszaniem gasimy DITHERENABLE; inaczej wróciłby i zmienił obraz.
+ *
+ * dp2_blend, DP2_ZERO:
+ * Przy mieszaniu SRCALPHA z INVSRCALPHA albo ONE piksel z alfą 0 zostawia cel bez zmian, ale układ i tak go czyta i
+ * zapisuje. Test alfa > 0 takie piksele odrzuca. Wolno go dołożyć tylko, gdy gra sama testu nie używa, a odrzucony piksel
+ * nie zmieniłby też Z ani szablonu. Sam ZENABLE=0 nie wystarcza: układ zapisuje Z także wtedy (ALPHA0.EXE). Dithering jest przy mieszaniu wyłączony (jak wyżej), więc naprawdę nic nie znika. */
 #include <string.h>
 #include "dp2.h"
 
@@ -23,7 +29,9 @@ enum {
 enum {
     RS_TEXTUREHANDLE = 1, RS_SRCBLEND = 19, RS_DESTBLEND = 20, RS_TEXTUREMAPBLEND = 21,
     RS_SHADEMODE = 9, RS_DITHERENABLE = 26, RS_ALPHABLENDENABLE = 27, RS_EDGEANTIALIAS = 40,
-    TSS_TEXTUREMAP = 0, TSS_COLOROP = 1, TOP_DISABLE = 1, BLEND_SRCALPHA = 5, BLEND_INVSRCALPHA = 6
+    RS_ZWRITEENABLE = 14, RS_ALPHATESTENABLE = 15, RS_ALPHAREF = 24, RS_ALPHAFUNC = 25, RS_STENCILENABLE = 52,
+    TSS_TEXTUREMAP = 0, TSS_COLOROP = 1, TOP_DISABLE = 1, BLEND_ONE = 2, BLEND_SRCALPHA = 5, BLEND_INVSRCALPHA = 6,
+    CMP_GREATER = 5
 };
 
 static uint32_t rd16(const uint8_t *p)
@@ -53,20 +61,20 @@ static uint32_t up4(const uint8_t *p, uint32_t n)
 const DP2OP __attribute__((aligned(4))) k_dp2op[DP2_NOPS] = {
     [OP_POINTS]               = { 4, 4, DP2_DRAW, 1 },
     [OP_INDEXEDLINELIST]      = { 4, 4, DP2_DRAW, 2 },
-    [OP_INDEXEDTRIANGLELIST]  = { 4, 8, DP2_DRAW, 3 },
+    [OP_INDEXEDTRIANGLELIST]  = { 4, 8, DP2_DRAW | DP2_TRI, 3 },
     [OP_RENDERSTATE]          = { 4, 8, DP2_STATE, 0 },
     [OP_LINELIST]             = { 6, 0, DP2_DRAW, 2 },
     [OP_LINESTRIP]            = { 6, 0, DP2_DRAW, 1 },
     [OP_INDEXEDLINESTRIP]     = { 8, 2, DP2_DRAW, 1 },
-    [OP_TRIANGLELIST]         = { 6, 0, DP2_DRAW, 3 },
-    [OP_TRIANGLESTRIP]        = { 6, 0, DP2_DRAW, 1 },
-    [OP_INDEXEDTRIANGLESTRIP] = { 10, 2, DP2_DRAW, 1 },
-    [OP_TRIANGLEFAN]          = { 6, 0, DP2_DRAW, 1 },
-    [OP_INDEXEDTRIANGLEFAN]   = { 10, 2, DP2_DRAW, 1 },
-    [OP_TRIANGLEFAN_IMM]      = { 0, 0, DP2_DRAW | DP2_ODD, 0 },
+    [OP_TRIANGLELIST]         = { 6, 0, DP2_DRAW | DP2_TRI, 3 },
+    [OP_TRIANGLESTRIP]        = { 6, 0, DP2_DRAW | DP2_TRI, 1 },
+    [OP_INDEXEDTRIANGLESTRIP] = { 10, 2, DP2_DRAW | DP2_TRI, 1 },
+    [OP_TRIANGLEFAN]          = { 6, 0, DP2_DRAW | DP2_TRI, 1 },
+    [OP_INDEXEDTRIANGLEFAN]   = { 10, 2, DP2_DRAW | DP2_TRI, 1 },
+    [OP_TRIANGLEFAN_IMM]      = { 0, 0, DP2_DRAW | DP2_TRI | DP2_ODD, 0 },
     [OP_LINELIST_IMM]         = { 0, 0, DP2_DRAW | DP2_ODD, 0 },
     [OP_TEXTURESTAGESTATE]    = { 4, 8, DP2_STATE, 0 },
-    [OP_INDEXEDTRIANGLELIST2] = { 6, 6, DP2_DRAW, 3 },
+    [OP_INDEXEDTRIANGLELIST2] = { 6, 6, DP2_DRAW | DP2_TRI, 3 },
     [OP_INDEXEDLINELIST2]     = { 6, 4, DP2_DRAW, 2 },
     [OP_VIEWPORTINFO]         = { 20, 0, 0, 0 },
     [OP_WINFO]                = { 12, 0, 0, 0 },
@@ -200,29 +208,40 @@ static int32_t coord(const uint8_t *p)
 
 static uint32_t vindex(const uint8_t *p, uint32_t i);
 
-/* Pole trójkątów polecenia, dla którego prim_opaque dało 1 (numery wierzchołków są więc w tablicy). Współrzędne są ucięte do
- * 0-2047, więc części poza ekranem prawie się nie liczą. */
-static uint32_t prim_px(const DP2IN *in, const uint8_t *p, uint32_t tris)
+/* Pole trójkątów polecenia w przybliżeniu; 0 dla linii i punktów. Współrzędne są ucięte do 0-2047, więc części poza ekranem
+ * prawie się nie liczą. Bramce wystarcza rząd wielkości, a trójkąt kosztuje ok. 0,2 µs, więc z długiego polecenia bierzemy
+ * najwyżej DP2_PXTRIS trójkątów, równo rozłożonych. */
+static uint32_t prim_px(const DP2IN *in, const uint8_t *p)
 {
+    uint32_t tris = k_dp2op[p[0]].flags & DP2_TRI ? rd16(p + 2) : 0;
     int list = p[0] == OP_TRIANGLELIST || p[0] == OP_INDEXEDTRIANGLELIST || p[0] == OP_INDEXEDTRIANGLELIST2;
     int strip = p[0] == OP_TRIANGLESTRIP || p[0] == OP_INDEXEDTRIANGLESTRIP;
     const uint8_t *imm = p[0] == OP_TRIANGLEFAN_IMM ? p + up4(p, 8) : NULL;
-    uint32_t t, k, sum = 0;
+    uint32_t t, k, sum = 0, step = (tris + DP2_PXTRIS - 1) / DP2_PXTRIS, n = 0;
 
-    for (t = 0; t < tris; t++) {
+    for (t = 0; t < tris; t += step, n++) {
         int32_t x[3], y[3], a;
         for (k = 0; k < 3; k++) {
             uint32_t i = list ? t * 3 + k : strip || k ? t + k : 0;     /* wachlarz: wierzchołek 0 wspólny */
-            const uint8_t *v = imm ? imm + i * in->stride : in->vtx + vindex(p, i) * in->stride;
+            const uint8_t *v = imm;
+            if (!imm) {
+                if ((i = vindex(p, i)) >= in->nvtx)     /* oryginał też tego nie sprawdza, ale my nie czytamy */
+                    break;
+                v = in->vtx;
+            }
+            v += i * in->stride;
             x[k] = coord(v);
             y[k] = coord(v + 4);
         }
+        if (k < 3)
+            continue;
         a = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
         sum += (uint32_t)(a < 0 ? -a : a) / 2;
-        if (sum > 1u << 24)
-            return 1u << 24;
     }
-    return sum;
+    if (step <= 1)
+        return sum;                 /* najwyżej 8 razy 2 mln */
+    sum /= n;
+    return sum > DP2_PXMAX / tris ? DP2_PXMAX : sum * tris;
 }
 
 static uint32_t add_px(uint32_t a, uint32_t b)
@@ -232,15 +251,16 @@ static uint32_t add_px(uint32_t a, uint32_t b)
 
 static void gate_next(DP2GATE *g, uint32_t asleep)
 {
-    g->calls = g->flips = g->px = 0;
+    g->calls = g->flips = g->busy = g->px = 0;
     g->naps += asleep;
     g->asleep = asleep;
 }
 
-/* Koniec okna: okno bez wywołań (menu, film) o niczym nie mówi. */
+/* Koniec okna: okno bez wywołań (menu, film) o niczym nie mówi. Gdy układ czeka na procesor (GTA III), oszczędzanie jego
+ * pracy nic nie da, a kosztuje procesor. */
 static void gate_judge(DP2GATE *g)
 {
-    gate_next(g, g->calls && g->px / DP2_GATE_PX < g->calls);
+    gate_next(g, g->calls && (g->px / DP2_GATE_PX < g->calls || g->busy * 2 < g->flips));
 }
 
 int dp2_gate_call(DP2GATE *g)
@@ -260,13 +280,14 @@ int dp2_gate_call(DP2GATE *g)
     return 1;
 }
 
-void dp2_gate_px(DP2GATE *g, uint32_t px)
+void dp2_gate_px(DP2GATE *g, uint32_t px, uint32_t zpx)
 {
-    g->px = add_px(g->px, px);
+    g->px = add_px(g->px, add_px(px, zpx / DP2_GATE_ZERO));
 }
 
-void dp2_gate_flip(DP2GATE *g)
+void dp2_gate_flip(DP2GATE *g, int busy)
 {
+    g->busy += busy != 0;
     if (++g->flips < (g->asleep ? DP2_GATE_OFF : DP2_GATE_ON))
         return;
     if (g->asleep)
@@ -300,6 +321,11 @@ static void render_state(DP2STATE *s, uint32_t id, uint32_t v)
     case RS_DITHERENABLE:     s->dither = v; break;
     case RS_ALPHABLENDENABLE: s->blend = v; break;
     case RS_EDGEANTIALIAS:    s->edge = v; break;
+    case RS_ZWRITEENABLE:     s->zwrite = v; break;
+    case RS_ALPHATESTENABLE:  s->atest = v; break;
+    case RS_ALPHAREF:         s->aref = v; break;
+    case RS_ALPHAFUNC:        s->afunc = v; break;
+    case RS_STENCILENABLE:    s->stencil = v; break;
     }
 }
 
@@ -321,41 +347,67 @@ static int blend_useless(const DP2STATE *s)
         && (!s->tex || s->colorop == TOP_DISABLE);
 }
 
+/* Piksele z alfą 0 niczego nie zmieniają. Wartości testu gry spoza zakresu oryginał miesza z sąsiednimi polami rejestru, więc
+ * po powrocie nie musiałby wyjść ten sam stan: takich nie ruszamy. */
+static int zero_useless(const DP2STATE *s)
+{
+    return s->blend && s->src == BLEND_SRCALPHA && (s->dst == BLEND_INVSRCALPHA || s->dst == BLEND_ONE) && !s->edge
+        && s->tex && s->colorop != TOP_DISABLE && !s->atest && !s->zwrite && !s->stencil
+        && s->aref <= 0xFF && s->afunc - 1u < 8u;
+}
+
 typedef struct WALK {
     const uint8_t *done;            /* dotąd przepisane */
     uint8_t *o, *end;               /* miejsce zapisu i koniec bufora */
     DP2OUT *out;
 } WALK;
 
-/* Przepisuje strumień do p i dokłada ALPHABLENDENABLE i DITHERENABLE. */
-static int insert(WALK *w, const uint8_t *p, uint32_t blend, uint32_t dither)
-{
-    uint32_t n = (uint32_t)(p - w->done);
+enum { M_GAME, M_OPAQUE, M_ZERO };  /* czym stan oryginału różni się teraz od stanu gry */
 
-    if (w->out->nins >= DP2_MAXINS || n + DP2_INSLEN > (uint32_t)(w->end - w->o))
+static uint32_t put(uint8_t *o, uint32_t n, uint32_t id, uint32_t v)
+{
+    wr32(o + 4 + n * 8, id);
+    wr32(o + 8 + n * 8, v);
+    return n + 1;
+}
+
+/* Przepisuje strumień do p i dokłada zmianę stanu z from na to. ALPHATESTENABLE idzie na końcu: oryginał wysyła próg i
+ * funkcję tylko przy włączonym teście. */
+static int insert(WALK *w, const uint8_t *p, int from, int to, const DP2STATE *s)
+{
+    uint32_t n = (uint32_t)(p - w->done), k = 0;
+    uint8_t *o = w->o;
+
+    if (w->out->nins >= DP2_MAXINS || n + DP2_INSMAX > (uint32_t)(w->end - o))
         return 0;
-    memcpy(w->o, w->done, n);
-    w->o += n;
+    memcpy(o, w->done, n);
+    o += n;
     w->done = p;
-    w->out->ins[w->out->nins++] = (uint32_t)(w->o - w->out->cmd);
-    wr32(w->o, OP_RENDERSTATE | 2u << 16);
-    wr32(w->o + 4, RS_ALPHABLENDENABLE);
-    wr32(w->o + 8, blend);
-    wr32(w->o + 12, RS_DITHERENABLE);
-    wr32(w->o + 16, dither);
-    w->o += DP2_INSLEN;
+    if (from == M_OPAQUE || to == M_OPAQUE) {
+        k = put(o, k, RS_ALPHABLENDENABLE, to == M_OPAQUE ? 0 : s->blend);
+        k = put(o, k, RS_DITHERENABLE, to == M_OPAQUE ? 0 : s->dither);
+    }
+    if (from == M_ZERO || to == M_ZERO) {
+        k = put(o, k, RS_ALPHAREF, to == M_ZERO ? 0 : s->aref);
+        k = put(o, k, RS_ALPHAFUNC, to == M_ZERO ? CMP_GREATER : s->afunc);
+        k = put(o, k, RS_ALPHATESTENABLE, to == M_ZERO ? 1 : s->atest);
+    }
+    wr32(o, OP_RENDERSTATE | k << 16);
+    w->out->ins[w->out->nins] = (uint32_t)(o - w->out->cmd);
+    w->out->ilen[w->out->nins++] = 4 + k * 8;
+    w->o = o + 4 + k * 8;
     return 1;
 }
 
-int dp2_opaque(const DP2IN *in, const DP2STATE *start, uint8_t *buf, uint32_t cap, DP2OUT *out)
+int dp2_blend(const DP2IN *in, const DP2STATE *start, uint32_t what, uint8_t *buf, uint32_t cap, DP2OUT *out)
 {
     const uint8_t *p = in->cmd, *end = p + in->len;
     DP2STATE s = *start;
     uint32_t i, n, size, tris, rest;
     WALK w;
-    int off = 0;                    /* oryginał ma teraz wyłączone mieszanie, a gra włączone */
+    int mode = M_GAME;
 
-    out->nins = out->prims = out->tris = out->px = out->len = 0;
+    out->nins = out->prims = out->tris = out->px = out->zprims = out->zpx = out->len = 0;
     if (cap < 4)
         return DP2_FULL;
     /* Wstawki mają długość podzielną przez 4, więc wyrównanie poleceń _IMM zostaje. */
@@ -366,38 +418,40 @@ int dp2_opaque(const DP2IN *in, const DP2STATE *start, uint8_t *buf, uint32_t ca
     w.out = out;
     while (p < end) {
         uint32_t left = (uint32_t)(end - p);
-        int restore = 0, want = 0;
+        int want = mode;            /* zostaje, dopóki następne polecenie nie zależy od zmienionego stanu */
 
         size = left < 4 ? 0 : dp2_op_size(p, left, in->stride);
         if (!size || size > left || p[0] == OP_STATESET)    /* blok stanów zmienia stan poza strumieniem */
             return DP2_UNKNOWN;
         n = rd16(p + 2);
         if (p[0] == OP_RENDERSTATE) {
-            for (i = 0; off && i < n; i++) {
+            for (i = 0; mode && i < n; i++) {
                 uint32_t id = rd32(p + 4 + i * 8);
-                restore |= id == RS_ALPHABLENDENABLE || id == RS_DITHERENABLE;
+                if (mode == M_OPAQUE ? id == RS_ALPHABLENDENABLE || id == RS_DITHERENABLE
+                                     : id == RS_ALPHATESTENABLE || id == RS_ALPHAREF || id == RS_ALPHAFUNC)
+                    want = M_GAME;
             }
         } else if (dp2_flags(p[0]) & DP2_DRAW) {
             if (n) {
-                want = blend_useless(&s) && prim_opaque(in, p, &tris);
-                restore = !want;
-                if (want) {
+                want = M_GAME;
+                if ((what & DP2_OPAQUE) && blend_useless(&s) && prim_opaque(in, p, &tris)) {
+                    want = M_OPAQUE;
                     out->prims++;
                     out->tris += tris;
-                    out->px = add_px(out->px, prim_px(in, p, tris));
+                    out->px = add_px(out->px, prim_px(in, p));
+                } else if ((what & DP2_ZERO) && zero_useless(&s)) {
+                    want = M_ZERO;
+                    out->zprims++;
+                    out->zpx = add_px(out->zpx, prim_px(in, p));
                 }
             }
         } else if (p[0] != OP_TEXTURESTAGESTATE) {
-            restore = 1;            /* Clear, kopia tekstury, zmiana celu: ze stanem gry */
+            want = M_GAME;          /* Clear, kopia tekstury, zmiana celu: ze stanem gry */
         }
-        if (want && !off) {
-            if (!insert(&w, p, 0, 0))
+        if (want != mode) {
+            if (!insert(&w, p, mode, want, &s))
                 return DP2_FULL;
-            off = 1;
-        } else if (restore && off) {
-            if (!insert(&w, p, s.blend, s.dither))
-                return DP2_FULL;
-            off = 0;
+            mode = want;
         }
         if (p[0] == OP_RENDERSTATE)
             for (i = 0; i < n; i++)
@@ -409,7 +463,7 @@ int dp2_opaque(const DP2IN *in, const DP2STATE *start, uint8_t *buf, uint32_t ca
     }
     if (!out->nins)
         return DP2_SAME;
-    if (off && !insert(&w, end, s.blend, s.dither))
+    if (mode && !insert(&w, end, mode, M_GAME, &s))
         return DP2_FULL;
     rest = (uint32_t)(end - w.done);
     if (rest > (uint32_t)(w.end - w.o))
@@ -424,7 +478,7 @@ uint32_t dp2_src_offset(const DP2OUT *out, uint32_t off)
     uint32_t i, sub = 0;
 
     for (i = 0; i < out->nins && out->ins[i] < off; i++)
-        sub += off - out->ins[i] < DP2_INSLEN ? off - out->ins[i] : DP2_INSLEN;
+        sub += off - out->ins[i] < out->ilen[i] ? off - out->ins[i] : out->ilen[i];
     return off - sub;
 }
 

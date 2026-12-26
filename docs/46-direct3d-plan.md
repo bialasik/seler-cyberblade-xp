@@ -2,7 +2,7 @@
 
 26 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL + original 6.50.6046 · [Polish version](../docs-pl/46-plan-direct3d.md)
 
-**Status:** stages 1 (`kick`, section 3a) and 2 (`texblt`, section 3b) are done, tested on the Tecra and on by default. Stages 3–6 are waiting.
+**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stages 4–6 are waiting.
 
 **Conclusion.** Games fall into three groups, each held back by something different. The most time can be recovered where the CPU and the chip wait for each other: the
 original starts the chip only after the whole frame has been built. In Carmageddon 2 this costs about 9 of 32 ms. In fill-limited games (Need for Speed III,
@@ -40,7 +40,7 @@ NFS3 ran with the default settings, the others with `z16=1` and `maxq=1`. 3DMark
 | --- | --- | --- | --- | --- |
 | 1 | The chip starts during the frame (`kick`) | games with a `Lock` or `Blt` every frame, CPU-limited games | measured: Carmageddon 2 35.0 → 25.7 ms (section 3a) | unchanged |
 | 2 | `texup` for `Blt` as well | DirectX 5–7 games that load textures while running | measured: Half-Life 17.6 → 15.1 ms, with the flashlight 22.6 → 17.0 ms (section 3b) | unchanged |
-| 3 | Alpha test > 0 when blending | games with smoke, trees, particles | Helicopter −0.9 / −2.0 / −5.4 ms (3–4%) | no change beyond chip noise |
+| 3 | Alpha test > 0 when blending (`alphazero`) | games with smoke, trees, particles | measured: Helicopter −1.0 / −1.6 / −2.8 ms (about 3%, section 3c) | no change beyond chip noise |
 | 4 | No blending for opaque textures (step 3b of [44](44-nfs3-d3d-plan.md)) | NFS3 and similar | NFS3 −1.7 to −2.1 ms (5–9%) | practically unchanged |
 | 5 | `maxq` also when presenting with `Blt` | Half-Life and similar | lower latency, same fps | unchanged |
 | 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | unknown; the upper bound in GTA III is 6–12 ms per frame | unchanged |
@@ -150,6 +150,35 @@ test on the Mac: `hal/tests/texuptest.c`.
   from a saved game, has them in the same places with `kick`, `texblt`, `opaque`, `texup`, `z16`, `guard` and `maxq` all set to 0. Probable cause: the game draws a wall twice (texture, then light), and where
   Z changes by one step the second pass fails the Z test.
 
+## 3c. Stage 3 results (26 December 2026)
+
+The `alphazero` option in the `[new]` section of `HAL.INI`, on by default; `alphazero=0` turns it off. Code: `hal/dp2.c` (`dp2_blend`), test on the Mac: `hal/tests/dp2test.c`.
+
+| Program | Without the option | With the option |
+| --- | --- | --- |
+| 3DMark 2000 Helicopter, three levels | 33.04 / 45.73 / 105.09 ms | **32.02 / 44.13 / 102.30 ms** (−3.1 / −3.5 / −2.7%) |
+| 3DMark 2000 Adventure, three levels | 35.45 / 38.73 / 43.44 ms | 35.41 / 38.72 / 43.44 ms |
+| `ALPHA0 t`, layers with a fully transparent texture | 25.9 ms | 19.7 ms |
+| `ALPHA0 t`, half of the texture transparent | 25.9 ms | 23.8 ms |
+| GTA III, Carmageddon 2 | | unchanged, the option sleeps for 92–93% of the calls |
+| Need for Speed III, Half-Life | 27.6 / 15.1 ms | unchanged: NFS3 turns the alpha test on itself, in Half-Life the option found nothing to change |
+
+The full default set of 3DMark 2000 with stages 1–3: **1685 points** (25 December 2026, before stage 1: 1662).
+
+- **Conditions:** `SRCALPHA` blending with `INVSRCALPHA` or `ONE`, a texture, no alpha test from the game, and Z writes, stencil and edge antialiasing off. Three states go in before the triangles
+  (reference 0, function `GREATER`, enable), and the game's values come back after them.
+- **The chip writes Z even with `ZENABLE=0`** if Z writes are on (certain, `ALPHA0`; [08](08-3d-registers.md)). The condition is therefore Z writes off, not the Z test off.
+- **Sleeping, shared with `opaque`:** the options sleep when the corrected triangles cover too few pixels, and from now on also when the chip finishes before the CPU in more than half of the frames.
+  Less work for the chip then gives nothing, while checking costs CPU time. `[new] gate=0` turns sleeping off, for tests only.
+- **CPU cost:** the first version computed the area of every triangle and cost 2.7 ms per frame in Helicopter High. It is now estimated from at most eight triangles per command: for 220 triangles
+  41.0 → 2.8 thousand cycles. The HAL's `memcpy` copies 4 bytes at a time instead of one;
+  in NFS3 this makes no visible difference (`DrawPrimitives2` 2.11 → 2.10 ms per frame). The 3DMark frame times in the table come from the first version.
+- **Image:** `ALPHA0` draws the same random frames with and without the option: 25 different pixels in 140 frames, against 31 between two drawings without it, so this is chip noise. Differences in the Z buffer
+  are at noise level too. 20 `D3DBENCH` tests, full screen and windowed, are byte-identical; `W2DTEST` found 0 wrong pixels in 45 frames.
+- **Tests on the Mac:** 200,000 random command streams without an error, all 13 deliberately introduced bugs detected.
+- **Stability:** under `D3DHANG.EXE`, with the option always active (`gate=0`), 55 s of the GTA III intro and 30 s of walking with the flashlight in Half-Life, 0 stalls.
+- **Not tested:** switching to full-screen DOS while a windowed game runs.
+
 ## 4. Verification
 
 - **Tests on the Mac** (`make -C hal test`): a simulated list ring for stage 1, the same random streams as for `opaque` in stage 3.
@@ -174,4 +203,5 @@ Variants of 3DMark and NFS3 frames replayed in `FRAMEBENCH`:
 - `python3 -I tools/tecra/nfs3/m2kgames.py NAME [-o option=value]`: only the game tests of 3DMark 2000, about 4 min; `-c` records frames with textures.
 - `python3 -I tools/tecra/nfs3/carmarun.py NAME [-o option=value]`: Carmageddon 2 Demo from start to exit with frame timing, about 1 min.
 - `python3 -I tools/tecra/nfs3/m2kframe.py DIRECTORY PREFIX -v 0,1,7`: a frame in variants for `FRAMEBENCH.EXE`, with the real textures (also from `nfsrun.py -t`).
+- `ALPHA0.EXE` (`tools/tecra/bench/alpha0.c`): random blended frames with and without the `alphazero` option, comparing the image and the Z buffer; `t` measures time, `s` turns the stencil on.
 - `python3 -I tools/tecra/nfs3/framerun.py DIRECTORY NAME [obraz=0,3]`: runs them on the Tecra under the watchdog and compares the images with the first variant.

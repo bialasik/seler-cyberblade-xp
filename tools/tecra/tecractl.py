@@ -62,7 +62,7 @@ TEST_DIR = "C:\\TRIDTEST"
 
 UDP_HB = 0x42484454                    # "TDHB"
 UDP_EV = 0x56454454                    # "TDEV"
-EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL", 7: "REGS", 8: "BLT", 9: "QSTAT", 10: "OPAQUE", 11: "GUARD", 12: "TEXUP", 13: "GATE", 14: "KICK"}
+EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL", 7: "REGS", 8: "BLT", 9: "QSTAT", 10: "OPAQUE", 11: "GUARD", 12: "TEXUP", 13: "GATE", 14: "KICK", 15: "TEXBLT", 16: "ALPHAZERO"}
 HAL_MODES = {0: "-", 1: "orig", 2: "measure", 3: "new"}
 
 # Tabele callbacków (tools/tecra/tridev.h, TRIDEV_TAB_*): nazwa i pola od numeru 0
@@ -461,7 +461,7 @@ def parse_stats(data):
 
 
 NEW_GROUPS = [(0x01, "blt"), (0x02, "lock"), (0x04, "flip"), (0x08, "status"),
-              (0x10, "queue"), (0x200, "z16"), (0x800, "opaque"), (0x1000, "guard"), (0x2000, "texup"), (0x4000, "kick"), (0x8000, "texblt")]   # newhal.h
+              (0x10, "queue"), (0x200, "z16"), (0x800, "opaque"), (0x1000, "guard"), (0x2000, "texup"), (0x4000, "kick"), (0x8000, "texblt"), (0x10000, "alphazero")]   # newhal.h
 
 
 def print_stats(st, mhz, show_all=False):
@@ -961,8 +961,10 @@ def cmd_trace(conf, args):
                     t, a & 0xFF, a >> 8 & 0xFF, a >> 16 & 0xFF, a >> 24, b, c >> 16, c & 0xFFFF,
                     d & 0xFF, d >> 8 & 0xFF, d >> 16 & 0xFF, d >> 24))
         elif typ == 13:
-            say("%10.1f µs  GATE opaque %s, przerwy %d, wywołań %d, pikseli bez mieszania %d" % (
-                t, "śpi" if a else "sprawdza", b, c, d))
+            say("%10.1f µs  GATE opaque %s, przerwy %d, klatek %d (układ zajęty na końcu %d), wywołań %d, pikseli bez mieszania %d" % (
+                t, "śpi" if a & 1 else "sprawdza", b, a >> 8 & 0xFF, a >> 16, c, d))
+        elif typ == 16:
+            say("%10.1f µs  ALPHAZERO DrawPrimitives2 %d, z testem alfa %d, poleceń %d, wstawek %d" % (t, a, b, c, d))
         elif typ == 14:
             say("%10.1f µs  KICK lista %s, %.1f µs, startów %d, układ zajęty %d razy" % (
                 t, "zamknięta wcześniej" if a == 1 else "%d B" % a, b / mhz, c, d))

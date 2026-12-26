@@ -133,13 +133,15 @@ Established from original path B code (compare indices with previous triangle) a
 | 27 | chip culling | certain (encoding) |
 | 6, 7, 18, 23, 25 | always 1 in D3D state, meaning unknown | — |
 
+**Z writes do not depend on the Z test** (certain, `ALPHA0.EXE`, 26 Dec 2026): with bit 20 = 0 and bit 19 = 1 the chip writes Z. The original sets bit 19 from `ZWRITEENABLE` alone, so with `ZENABLE=0` its Direct3D writes Z, although by the DirectX documentation it should not.
+
 Bit 5 enables the texture color key (certain, `GLDPROBE k`, 2026-12-23): a texel whose every component lies between 0x2D1C (lower bound) and 0x2D18 (upper bound), both ARGB 8888 and inclusive, is not drawn. Its Z write is skipped too (certain, test `t33` in `glide/tests`). The depth buffer itself can also be bound as a 565 texture. The chip expands 565 texels by bit replication, with alpha 0xFF. With linear filtering, dropped texels leave no halo. For palettes the comparison follows the palette lookup; an exact color did not match (low bits differ), but alpha 0 in the palette entry with the range 0x00000000–0x00FFFFFF works.
 
 ## Alpha test and blending
 
 **Small overlapping triangles right after each other (probable, 23 Dec 2026).** The same list of random triangles, replayed on a clean image, gives 1 to 14 different pixels in about half of the runs (`rchk` in `glide/replay.c`). The colour differences lie where the first rows of a blended triangle meet the last rows of the previous one: the chip then sometimes reads the colour from before it. Z behaves the same way. It does not show in games or in the test images.
 
-**0x2C34:** bits 29–31 = alpha-test function, bits 16–23 = reference value (certain). **0x2C30, 0x2C38:** zero in all runs.
+**0x2C34:** bits 29–31 = alpha-test function, bits 16–23 = reference value (certain). A pixel rejected by the alpha test saves the chip about 2.5 ns when blending would not have changed it anyway (16 bpp, certain, `ALPHA0 t`). **0x2C30, 0x2C38:** zero in all runs.
 
 **The bilinear filter lowers alpha** (certain, 2026-12-23, test `t36` in `glide/tests`). The chip truncates fractions in both filter steps, so a constant alpha of 255 reaches the test as 253 (76% of pixels), 254 (24%) or 255 (0.4%). Only values whose low nibble is zero, such as 128, pass without loss, and so does point sampling. An "equal to 255" test therefore rejects almost all of an opaque texture. `glide2x.dll` shifts the threshold by this loss (`alpha_test` in `glide/cb.c`).
 

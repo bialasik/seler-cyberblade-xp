@@ -79,7 +79,7 @@ def analyse(path):
     print("zdarzeń %d, zgubione %d" % (len(ev), lost))
     frames, cur, t0, last = [], {}, None, None
     calls, first = [], None                     # wywołania bieżącej klatki: (początek, koniec, id)
-    detail, opaque, texup, gate, kick, texblt, why = [], [], [], [], [], [], []
+    detail, opaque, texup, gate, kick, texblt, why, zero = [], [], [], [], [], [], [], []
     flips = any(e[1] == 6 and e[3] & 0xFFFF == FLIP and e[6] == 0 for e in ev)
     shown = False                               # gra bez Flipa (Half-Life): klatkę kończy Blt na ekran
     for seq, typ, tsc, a, b, c, d in ev:
@@ -91,7 +91,9 @@ def analyse(path):
         if typ == 10:
             opaque.append((a, b, c >> 16, c & 0xFFFF, d))
         if typ == 13:
-            gate.append((a, b))
+            gate.append((a & 1, b, a >> 8 & 0xFF, a >> 16))
+        if typ == 16:
+            zero.append((a, b, c, d))
         if typ == 14:
             kick.append((a, b / MHZ))
         if typ == 15:                           # opcja texblt: zdarzenie po każdym wgraniu przez Blt
@@ -146,7 +148,13 @@ def analyse(path):
         print("  opaque na klatkę: DrawPrimitives2 %.1f, zmienione %.1f, bez zmian przez wejście %.1f, nieznane %.1f, "
               "trójkąty bez mieszania %.1f" % tuple(n))
     if len(gate) > 1:
-        print("  opaque śpi przez %.0f%% Flipów, przerwy %d" % (100 * sum(x[0] for x in gate) / len(gate), gate[-1][1] - gate[0][1]))
+        full = [x[3] for x in gate if not x[0] and x[2] == 7]       # przed ostatnią klatką okna
+        print("  opaque i alphazero śpią przez %.0f%% Flipów, przerwy %d%s" % (
+            100 * sum(x[0] for x in gate) / len(gate), gate[-1][1] - gate[0][1],
+            ", układ jeszcze zajęty na końcu %.1f z 7 klatek" % (sum(full) / len(full)) if full else ""))
+    if len(zero) > 1:                           # opcja alphazero: liczniki jak w opaque
+        n = [(y - x) / (len(zero) - 1) for x, y in zip(zero[0], zero[-1])]
+        print("  alphazero na klatkę: DrawPrimitives2 %.1f, z testem alfa %.1f, poleceń rysowania %.1f, wstawek %.1f" % tuple(n))
     if kick:                                    # opcja kick: starty układu w trakcie klatki
         us = sorted(x[1] for x in kick)
         print("  kick na klatkę: starty %.1f (w tym list zamkniętych wcześniej %.1f), mediana %d B, start %.1f µs (95%% %.1f)" % (

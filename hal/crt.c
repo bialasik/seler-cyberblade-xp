@@ -5,12 +5,14 @@
  */
 #include <stddef.h>
 
+/* Po 4 bajty: opcje opaque i alphazero kopiują tym strumień poleceń w każdym zmienionym DrawPrimitives2 (zwykle 0,2-2 KB). */
 void *memcpy(void *dst, const void *src, size_t n)
 {
-    unsigned char *d = dst;
-    const unsigned char *s = src;
-    while (n--)
-        *d++ = *s++;
+    void *d = dst;
+    size_t dwords = n >> 2, bytes = n & 3;
+
+    __asm__ volatile("cld\n\trep movsl\n\tmovl %3, %%ecx\n\trep movsb"
+                     : "+D"(d), "+S"(src), "+c"(dwords) : "r"(bytes) : "memory", "cc");
     return dst;
 }
 

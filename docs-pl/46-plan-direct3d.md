@@ -2,7 +2,7 @@
 
 26.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/46-direct3d-plan.md)
 
-**Stan:** etapy 1 (`kick`, p. 3a) i 2 (`texblt`, p. 3b) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etapy 3–6 czekają.
+**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etapy 4–6 czekają.
 
 **Wniosek.** Gry dzielą się na trzy grupy i każdą hamuje co innego. Najwięcej jest do odzyskania tam, gdzie procesor i układ czekają na siebie nawzajem: oryginał
 uruchamia układ dopiero po zbudowaniu całej klatki. W Carmageddonie 2 kosztuje to ok. 9 z 32 ms. W grach ograniczanych przez wypełnianie (Need for Speed III,
@@ -40,7 +40,7 @@ NFS3 z ustawieniami domyślnymi, pozostałe z `z16=1` i `maxq=1`. 3DMark mierzon
 | --- | --- | --- | --- | --- |
 | 1 | Układ rusza w trakcie klatki (`kick`) | gry z `Lock` albo `Blt` co klatkę, gry ograniczane przez procesor | zmierzone: Carmageddon 2 35,0 → 25,7 ms (p. 3a) | bez zmian |
 | 2 | `texup` także dla `Blt` | gry DirectX 5–7 dogrywające tekstury | zmierzone: Half-Life 17,6 → 15,1 ms, z latarką 22,6 → 17,0 ms (p. 3b) | bez zmian |
-| 3 | Test alfa > 0 przy mieszaniu | gry z dymem, drzewami, cząstkami | Helicopter −0,9 / −2,0 / −5,4 ms (3–4%) | bez zmian ponad szum układu |
+| 3 | Test alfa > 0 przy mieszaniu (`alphazero`) | gry z dymem, drzewami, cząstkami | zmierzone: Helicopter −1,0 / −1,6 / −2,8 ms (ok. 3%, p. 3c) | bez zmian ponad szum układu |
 | 4 | Bez mieszania dla nieprzezroczystych tekstur (krok 3b z [44](44-plan-nfs3-d3d.md)) | NFS3 i podobne | NFS3 −1,7 do −2,1 ms (5–9%) | praktycznie bez zmian |
 | 5 | `maxq` także przy wyświetlaniu przez `Blt` | Half-Life i podobne | mniejsze opóźnienie, fps bez zmian | bez zmian |
 | 6 | Tańszy `DrawPrimitives2`: najpierw pomiar, potem decyzja | GTA III, Half-Life | nieznany; górna granica w GTA III to 6–12 ms na klatkę | bez zmian |
@@ -150,6 +150,35 @@ test na Macu: `hal/tests/texuptest.c`.
   z zapisu gry, ma je w tych samych miejscach także przy `kick`, `texblt`, `opaque`, `texup`, `z16`, `guard` i `maxq` równych 0. Prawdopodobna przyczyna: gra rysuje ścianę dwa razy (tekstura, potem światło), a tam,
   gdzie Z przeskakuje o stopień, drugi przebieg przegrywa test Z.
 
+## 3c. Wyniki etapu 3 (26.12.2026)
+
+Opcja `alphazero` w sekcji `[new]` pliku `HAL.INI`, domyślnie włączona; `alphazero=0` ją wyłącza. Kod: `hal/dp2.c` (`dp2_blend`), test na Macu: `hal/tests/dp2test.c`.
+
+| Program | Bez opcji | Z opcją |
+| --- | --- | --- |
+| 3DMark 2000 Helicopter, trzy poziomy | 33,04 / 45,73 / 105,09 ms | **32,02 / 44,13 / 102,30 ms** (−3,1 / −3,5 / −2,7%) |
+| 3DMark 2000 Adventure, trzy poziomy | 35,45 / 38,73 / 43,44 ms | 35,41 / 38,72 / 43,44 ms |
+| `ALPHA0 t`, warstwy z całkiem przezroczystą teksturą | 25,9 ms | 19,7 ms |
+| `ALPHA0 t`, tekstura przezroczysta w połowie | 25,9 ms | 23,8 ms |
+| GTA III, Carmageddon 2 | | bez zmian, opcja śpi przez 92–93% wywołań |
+| Need for Speed III, Half-Life | 27,6 / 15,1 ms | bez zmian: NFS3 sama włącza test alfa, w Half-Life opcja nie znalazła nic do zmiany |
+
+Cały zestaw domyślny 3DMarka 2000 z etapami 1–3: **1685 punktów** (25.12.2026, przed etapem 1: 1662).
+
+- **Warunki:** mieszanie `SRCALPHA` z `INVSRCALPHA` albo `ONE`, tekstura, brak testu alfa z gry, zapis Z, szablon i wygładzanie krawędzi wyłączone. Przed trójkątami wchodzą trzy stany (próg 0, funkcja
+  `GREATER`, włączenie), po nich wracają wartości z gry.
+- **Układ zapisuje Z także przy `ZENABLE=0`,** jeśli zapis Z jest włączony (pewne, `ALPHA0`; [08](08-rejestry-3d.md)). Warunkiem jest więc wyłączony zapis Z, a nie wyłączony test Z.
+- **Usypianie, wspólne z `opaque`:** opcje śpią, gdy poprawiane trójkąty pokrywają za mało pikseli, a od teraz także wtedy, gdy w ponad połowie klatek układ kończy przed procesorem. Wtedy
+  mniej pracy układu nic nie daje, a sprawdzanie kosztuje procesor. `[new] gate=0` wyłącza usypianie, tylko do prób.
+- **Koszt procesora:** pierwsza wersja liczyła pole każdego trójkąta i kosztowała w Helicopter High 2,7 ms na klatkę. Teraz szacuje je z najwyżej ośmiu trójkątów na polecenie: przy 220 trójkątach
+  41,0 → 2,8 tys. taktów. `memcpy` HAL-a kopiuje po 4 bajty zamiast po jednym;
+  w NFS3 nie widać różnicy (`DrawPrimitives2` 2,11 → 2,10 ms na klatkę). Czasy klatek 3DMarka w tabeli są z pierwszej wersji.
+- **Obraz:** `ALPHA0` rysuje te same losowe klatki z opcją i bez niej: w 140 klatkach 25 innych pikseli, a między dwoma rysowaniami bez opcji 31, czyli szum układu. Różnice w buforze Z też
+  są na poziomie szumu. 20 testów `D3DBENCH` na pełnym ekranie i w oknie identycznych co do bajtu, `W2DTEST` 0 złych pikseli w 45 klatkach.
+- **Testy na Macu:** 200 tys. losowych strumieni poleceń bez błędu, wykryte wszystkie 13 celowo wprowadzonych błędów.
+- **Stabilność:** pod `D3DHANG.EXE`, z opcją zawsze czynną (`gate=0`), 55 s intra GTA III i 30 s chodzenia z latarką w Half-Life, 0 postojów.
+- **Niesprawdzone:** przełączenie na DOS w pełnym ekranie przy grze w oknie.
+
 ## 4. Sprawdzanie
 
 - **Testy na Macu** (`make -C hal test`): symulacja pierścienia list z etapem 1, te same losowe strumienie co dla `opaque` w etapie 3.
@@ -174,4 +203,5 @@ Warianty klatek 3DMarka i NFS3 odtworzone w `FRAMEBENCH`:
 - `python3 -I tools/tecra/nfs3/m2kgames.py NAZWA [-o opcja=wartość]`: same testy gier 3DMarka 2000, ok. 4 min; `-c` nagrywa klatki z teksturami.
 - `python3 -I tools/tecra/nfs3/carmarun.py NAZWA [-o opcja=wartość]`: Carmageddon 2 Demo od startu do zamknięcia z pomiarem klatki, ok. 1 min.
 - `python3 -I tools/tecra/nfs3/m2kframe.py KATALOG WZÓR -v 0,1,7`: klatka w wariantach dla `FRAMEBENCH.EXE`, z prawdziwymi teksturami (także z `nfsrun.py -t`).
+- `ALPHA0.EXE` (`tools/tecra/bench/alpha0.c`): losowe klatki z mieszaniem, z opcją `alphazero` i bez niej, porównanie obrazu i bufora Z; `t` mierzy czas, `s` włącza szablon.
 - `python3 -I tools/tecra/nfs3/framerun.py KATALOG NAZWA [obraz=0,3]`: puszcza je na Tecrze pod strażnikiem i porównuje obrazy z pierwszym wariantem.

@@ -132,7 +132,8 @@ typedef struct TRIDEV_RING {
                                            d = oddane, bo cel w użyciu | rodzaj tekstury << 8
                                            | za dużo albo paleta << 16 | koniec czasu << 24 */
 
-#define TRIDEV_T_GATE       13u         /* bramka opcji opaque, razem z OPAQUE: a = 1, gdy sprawdzanie śpi,
+#define TRIDEV_T_GATE       13u         /* bramka opcji opaque i alphazero, razem z OPAQUE: a = 1, gdy sprawdzanie śpi,
+                                           | klatki tego okna << 8 | z nich z układem jeszcze przy pracy << 16,
                                            b = przerwy od pierwszego kontekstu D3D,
                                            c = wywołania w tym oknie albo przerwie, d = piksele bez
                                            mieszania w tym oknie */
@@ -147,6 +148,9 @@ typedef struct TRIDEV_RING {
                                            | tekstury w puli << 16,
                                            b = bajty, c = µs czekania << 16 | µs kopiowania, d = szer. << 16 | wys.;
                                            powód 1..5: b = flagi Blt, c = prostokąty przycinania << 16 | IsClipped */
+
+#define TRIDEV_T_ALPHAZERO  16u         /* opcja alphazero, tak jak OPAQUE: a = wywołania DrawPrimitives2, b = z nich z dołożonym
+                                           testem alfa, c = polecenia rysowania z tym testem, d = wstawki obu opcji */
 
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total

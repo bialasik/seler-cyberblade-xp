@@ -180,6 +180,9 @@ Kodowanie formatu 32 bit bez szablonu w 0x2C28 nie było mierzone.
 | 27 | culling w układzie | pewne (kodowanie) |
 | 6, 7, 18, 23, 25 | zawsze 1 w stanie D3D, znaczenie nieznane | — |
 
+**Zapis Z nie zależy od testu Z** (pewne, `ALPHA0.EXE`, 26.12.2026): przy bicie 20 = 0 i bicie 19 = 1 układ zapisuje Z. Oryginał ustawia
+bit 19 z samego `ZWRITEENABLE`, więc przy `ZENABLE=0` jego Direct3D zapisuje Z, choć według dokumentacji DirectX nie powinien.
+
 Bit 5 włącza klucz koloru tekstury (pewne, `GLDPROBE k`, 23.12.2026): teksel, którego każda składowa
 leży między 0x2D1C (dolna granica) a 0x2D18 (górna), oba ARGB 8888 i włącznie, nie jest rysowany. Zapis
 Z też jest wtedy pomijany (pewne, test `t33` w `glide/tests`). Teksturą 565 może być również sam bufor głębi.
@@ -195,6 +198,7 @@ leżą tam, gdzie pierwsze wiersze trójkąta z mieszaniem trafiają na ostatnie
 czasem kolor sprzed niego. Dla Z jest tak samo. W grach i w obrazach testowych tego nie widać.
 
 **0x2C34**: bity 29–31 = funkcja testu alfa, bity 16–23 = wartość odniesienia (pewne).
+Piksel odrzucony przez test alfa oszczędza układowi ok. 2,5 ns, gdy mieszanie i tak nic by w nim nie zmieniło (16 bpp, pewne, `ALPHA0 t`).
 **0x2C30, 0x2C38**: zero we wszystkich przebiegach.
 
 **Filtr dwuliniowy zaniża alfę** (pewne, 23.12.2026, test `t36` w `glide/tests`). Układ ucina ułamki w obu

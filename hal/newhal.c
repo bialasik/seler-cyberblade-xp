@@ -673,14 +673,17 @@ static void ctx_forget(ULONG_PTR h)
             g_ctx[i].h = 0;
 }
 
-/* ---------- opaque: Direct3D bez zbędnego mieszania (dp2.h, docs/44, krok 3) ---------- */
+/* ---------- opaque i alphazero: Direct3D bez zbędnego mieszania (dp2.h, docs/44, krok 3, docs/46, etap 3) ---------- */
 
 /* Kontekst oryginału 6.50.6046 (FUN_b00c41f0, FUN_b00c5a30, FUN_b00c0cc0): stan, który naprawdę
  * obowiązuje. Czytamy go przy każdym wywołaniu, więc nie śledzimy bloków stanów ani błędów. */
 #define CTX_RS(n)    (0x48u + (n) * 4)      /* zapamiętane D3DRENDERSTATE */
 #define CTX_TSS0(n)  (0x2A8u + (n) * 4)     /* zapamiętane D3DTSS stopnia 0 */
 #define CTX_TEX0     0x434u                 /* tekstura stopnia 0 albo 0 */
-#define CTX_3DEN     0x4F4u                 /* przyszłe 0x2C04; bit 0 dithering, bit 1 mieszanie */
+#define CTX_APPFLAGS 0x2A4u                 /* wyjątki oryginału dla poszczególnych gier; bit 5: próg testu alfa o 1 mniejszy */
+#define CTX_3DEN     0x4F4u                 /* przyszłe 0x2C04; bit 0 dithering, 1 mieszanie, 15 test alfa, 19 zapis Z */
+#define CTX_STEN     0x4F0u                 /* przyszłe 0x2C00; bit 8 szablon */
+#define CTX_ATEST    0x520u                 /* przyszłe 0x2C34: funkcja testu alfa w bitach 29-31, próg w 16-23 */
 #define CTX_RECORD   0x5ECu                 /* trwa nagrywanie bloku stanów */
 #define DP2_BUF      0x10000u
 
@@ -688,8 +691,11 @@ static BYTE g_dp2_buf[DP2_BUF];             /* wspólny: DrawPrimitives2 trzyma 
 static volatile LONG g_dp2_lock;            /* a gdyby ktoś nie trzymał, idzie bez zmian */
 /* Od pierwszego kontekstu: wywołania, zmienione, bez zmian z powodu stanu wejścia, nieznanego
  * polecenia albo braku miejsca; polecenia i trójkąty bez mieszania, wstawki. */
-static DP2GATE g_dp2_gate;                  /* opaque sam się wyłącza w grach, w których się nie opłaca */
+static DP2GATE g_dp2_gate;                  /* obie opcje same się wyłączają w grach, w których się nie opłacają */
 static DWORD g_dp2_n, g_dp2_changed, g_dp2_skipped, g_dp2_unknown, g_dp2_prims, g_dp2_tris, g_dp2_ins;
+static DWORD g_gate_busy;                   /* przy którejś próbie pokazania tej klatki układ jeszcze pracował */
+static DWORD g_dp2_gated;                   /* 0 ([new] gate=0, do prób): sprawdzać zawsze */
+static DWORD g_dp2_zcalls, g_dp2_zprims;    /* alphazero: wywołania i polecenia rysowania z dołożonym testem alfa */
 /* guard: wywołania z czymś poza zakresem, przycięte trójkąty i odcinki, wywołania, których nie dało się poprawić. */
 static DWORD g_guard_calls, g_guard_tris, g_guard_failed, g_guard_seen;
 
@@ -700,10 +706,14 @@ static void opaque_params(void)
     TRIDEV_RING *ring = measure_ring();
 
     texup_params();
-    g_groups &= ~(NEW_OPAQUE | NEW_GUARD);
+    g_groups &= ~(NEW_OPAQUE | NEW_GUARD | NEW_ALPHAZERO);
     if (GetPrivateProfileIntA("new", "opaque", 1, MODE_FILE))
         g_groups |= NEW_OPAQUE;
-    g_dp2_gate.calls = g_dp2_gate.flips = g_dp2_gate.px = g_dp2_gate.asleep = g_dp2_gate.naps = 0;
+    if (GetPrivateProfileIntA("new", "alphazero", 1, MODE_FILE))
+        g_groups |= NEW_ALPHAZERO;
+    g_dp2_gate = (DP2GATE){ 0 };
+    g_gate_busy = 0;
+    g_dp2_gated = GetPrivateProfileIntA("new", "gate", 1, MODE_FILE);
     if (GetPrivateProfileIntA("new", "guard", 1, MODE_FILE))
         g_groups |= NEW_GUARD;
     g_guard_calls = g_guard_tris = g_guard_failed = g_guard_seen = 0;
@@ -711,7 +721,7 @@ static void opaque_params(void)
         ring->new_groups = new_groups();
     g_dp2_lock = 0;
     g_dp2_n = g_dp2_changed = g_dp2_skipped = g_dp2_unknown = 0;
-    g_dp2_prims = g_dp2_tris = g_dp2_ins = 0;
+    g_dp2_prims = g_dp2_tris = g_dp2_ins = g_dp2_zcalls = g_dp2_zprims = 0;
 }
 
 static void opaque_event(void)
@@ -720,12 +730,14 @@ static void opaque_event(void)
         g_guard_seen = g_guard_calls;
         measure_event(TRIDEV_T_GUARD, g_dp2_n, g_guard_calls, g_guard_tris, g_guard_failed);
     }
-    if ((g_groups & NEW_OPAQUE) && g_dp2_n)
-    {
+    if ((g_groups & (NEW_OPAQUE | NEW_ALPHAZERO)) && g_dp2_n) {
         measure_event(TRIDEV_T_OPAQUE, g_dp2_n, g_dp2_changed,
                       (g_dp2_skipped > 0xFFFF ? 0xFFFF : g_dp2_skipped) << 16
                       | (g_dp2_unknown > 0xFFFF ? 0xFFFF : g_dp2_unknown), g_dp2_tris);
-        measure_event(TRIDEV_T_GATE, g_dp2_gate.asleep, g_dp2_gate.naps, g_dp2_gate.calls, g_dp2_gate.px);
+        measure_event(TRIDEV_T_GATE, g_dp2_gate.asleep | g_dp2_gate.flips << 8 | g_dp2_gate.busy << 16, g_dp2_gate.naps,
+                      g_dp2_gate.calls, g_dp2_gate.px);
+        if (g_groups & NEW_ALPHAZERO)
+            measure_event(TRIDEV_T_ALPHAZERO, g_dp2_n, g_dp2_zcalls, g_dp2_zprims, g_dp2_ins);
     }
 }
 
@@ -766,6 +778,25 @@ static int kick_allowed(void)
 static int kick_ready(void)
 {
     return !(rd(R_LIST) & LIST_BUSY) && (rd(R_ENGINE) & ENG_ALL_IDLE) == ENG_ALL_IDLE && (rd(R_STATUS) & ST_FLIP_DONE);
+}
+
+/* Koniec klatki dla bramki opaque i alphazero. gate_before: zanim oryginał ją wyśle, czy układ ma jeszcze co robić, czyli to on
+ * jest hamulcem. Flip i Blt bywają ponawiane (WASSTILLDRAWING), a układ mógł skończyć między próbami, więc liczy się każda. */
+static void gate_before(void)
+{
+    if (g_contexts && (g_groups & (NEW_OPAQUE | NEW_ALPHAZERO)) && !g_dp2_gate.asleep && !g_gate_busy)
+        g_gate_busy = (rd(R_LIST) & LIST_BUSY) || (rd(R_ENGINE) & ENG_ALL_IDLE) != ENG_ALL_IDLE;
+}
+
+static void gate_after(void)
+{
+    TRIDEV_RING *ring;
+
+    if (g_contexts && (g_groups & (NEW_OPAQUE | NEW_ALPHAZERO)))
+        dp2_gate_flip(&g_dp2_gate, (int)g_gate_busy);
+    g_gate_busy = 0;
+    if (g_contexts && (g_groups & (NEW_OPAQUE | NEW_ALPHAZERO | NEW_GUARD)) && (ring = measure_ring()) && ring->events)
+        opaque_event();
 }
 
 static void kick_ring(KICKRING *r)
@@ -1238,13 +1269,13 @@ static int dp2_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in)
     return 1;
 }
 
-/* 1: stan nadaje się do dp2_opaque. */
-static int opaque_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2STATE *s)
+/* Które z poprawek what (DP2_OPAQUE, DP2_ZERO) stan kontekstu dopuszcza. Zapamiętane stany muszą zgadzać się z tym, co
+ * oryginał wpisze do układu: przywracamy je z pamięci, więc inaczej wyszedłby inny stan niż przed wstawką. */
+static uint32_t blend_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2STATE *s, uint32_t what)
 {
     ULONG_PTR c = d->dwhContext;
+    DWORD en = ctx_dw(c, CTX_3DEN), at = ctx_dw(c, CTX_ATEST);
 
-    if (!(d->dwVertexType & D3DFVF_DIFFUSE))
-        return 0;
     s->tex = ctx_dw(c, CTX_TEX0) != 0;
     s->tss_tex = ctx_dw(c, CTX_TSS0(D3DTSS_TEXTUREMAP));
     s->colorop = ctx_dw(c, CTX_TSS0(D3DTSS_COLOROP));
@@ -1255,8 +1286,21 @@ static int opaque_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2STATE *s)
     s->src = ctx_dw(c, CTX_RS(D3DRENDERSTATE_SRCBLEND));
     s->dst = ctx_dw(c, CTX_RS(D3DRENDERSTATE_DESTBLEND));
     s->edge = ctx_dw(c, CTX_RS(D3DRENDERSTATE_EDGEANTIALIAS));
-    /* Zapamiętane stany muszą zgadzać się z tym, co oryginał wpisze do układu. */
-    return (ctx_dw(c, CTX_3DEN) & 3) == ((s->dither != 0) | (s->blend != 0) << 1);
+    s->zwrite = ctx_dw(c, CTX_RS(D3DRENDERSTATE_ZWRITEENABLE));
+    s->stencil = ctx_dw(c, CTX_RS(D3DRENDERSTATE_STENCILENABLE));
+    s->atest = ctx_dw(c, CTX_RS(D3DRENDERSTATE_ALPHATESTENABLE));
+    s->aref = ctx_dw(c, CTX_RS(D3DRENDERSTATE_ALPHAREF));
+    s->afunc = ctx_dw(c, CTX_RS(D3DRENDERSTATE_ALPHAFUNC));
+    if ((en & 3) != ((s->dither != 0) | (DWORD)(s->blend != 0) << 1))
+        return 0;
+    if (!(d->dwVertexType & D3DFVF_DIFFUSE))
+        what &= ~DP2_OPAQUE;
+    if ((ctx_dw(c, CTX_APPFLAGS) & 0x20) || ctx_dw(c, CTX_FSAA)
+        || (en & 0x88000) != ((DWORD)(s->atest != 0) << 15 | (DWORD)(s->zwrite != 0) << 19)
+        || (ctx_dw(c, CTX_STEN) >> 8 & 1) != (s->stencil != 0)
+        || at >> 29 != ((s->afunc - 1) & 7) || (at >> 16 & 0xFF) != s->aref)
+        what &= ~DP2_ZERO;
+    return what;
 }
 
 /* Oryginał dostaje poprawioną kopię poleceń: samo przesunięcie względem ich powierzchni. Po
@@ -1268,18 +1312,20 @@ static DWORD dp2_body(void *data, CB1 orig)
     DP2STATE s;
     DP2IN in;
     DWORD r, off, len, at;
-    int k = DP2_SAME, input, opaque, up = 0;
+    uint32_t what = (g_groups & NEW_OPAQUE ? DP2_OPAQUE : 0) | (g_groups & NEW_ALPHAZERO ? DP2_ZERO : 0);
+    int k = DP2_SAME, input, up = 0;
 
     new_before_orig();
-    if (!(g_groups & (NEW_OPAQUE | NEW_GUARD | NEW_TEXUP)))
+    if (!(g_groups & (NEW_OPAQUE | NEW_ALPHAZERO | NEW_GUARD | NEW_TEXUP)))
         return orig(data);
     if (InterlockedExchange((LONG *)&g_dp2_lock, 1)) {
         g_tu_lost = 1;
         return orig(data);
     }
     g_dp2_n++;
-    opaque = (g_groups & NEW_OPAQUE) && dp2_gate_call(&g_dp2_gate);
-    input = (opaque || (g_groups & NEW_GUARD)) && dp2_input(d, &in);
+    if (what && g_dp2_gated && !dp2_gate_call(&g_dp2_gate))
+        what = 0;
+    input = (what || (g_groups & NEW_GUARD)) && dp2_input(d, &in);
     out.w.flags = ~0u;
     if (input && (g_groups & NEW_GUARD)) {
         DWORD fvf = d->dwVertexType;
@@ -1305,11 +1351,11 @@ static DWORD dp2_body(void *data, CB1 orig)
             g_tu_lost = 1;
     }
     /* Przycięte wywołanie (rzadkie) zostaje przy mieszaniu z gry: jeden bufor, jedna poprawka naraz. */
-    if (k == DP2_SAME && opaque) {
-        if (!input || !opaque_input(d, &s)) {
+    if (k == DP2_SAME && what) {
+        if (!input || !(what = blend_input(d, &s, what))) {
             g_dp2_skipped++;
         } else {
-            k = dp2_opaque(&in, &s, g_dp2_buf, DP2_BUF, &out);
+            k = dp2_blend(&in, &s, what, g_dp2_buf, DP2_BUF, &out);
             if (k < 0)
                 g_dp2_unknown++;
             if (k == DP2_CHANGED) {
@@ -1317,7 +1363,9 @@ static DWORD dp2_body(void *data, CB1 orig)
                 g_dp2_prims += out.prims;
                 g_dp2_tris += out.tris;
                 g_dp2_ins += out.nins;
-                dp2_gate_px(&g_dp2_gate, out.px);
+                g_dp2_zcalls += out.zprims != 0;
+                g_dp2_zprims += out.zprims;
+                dp2_gate_px(&g_dp2_gate, out.px, out.zpx);
             }
         }
     }
@@ -2240,11 +2288,17 @@ static DWORD blt_kick(DDHAL_BLTDATA *b, CB1 orig)
 {
     DWORD t0 = 0, r;
     int had = kick_before(&t0);
+    int shown = g_contexts && b->lpDDDestSurface && (b->lpDDDestSurface->ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE);
 
+    if (shown)
+        gate_before();
     r = blt_body(b, orig);
     kick_after(KICK_2D, had, t0);
-    if (g_contexts && b->lpDDDestSurface && (b->lpDDDestSurface->ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE))
+    if (shown) {
         kick_frame(&g_kick);
+        if (r == DDHAL_DRIVER_HANDLED && b->ddRVal == DD_OK)
+            gate_after();
+    }
     kick(1);
     return r;
 }
@@ -2928,19 +2982,16 @@ static DWORD impl_flip(void *data, CB1 orig)
         f->dwFlags &= ~DDFLIP_NOVSYNC;      /* diagnoza: zawsze z vsync, także gdy aplikacja nie chce */
     if (g_contexts || !cur || !tgt || special(cur) || special(tgt) || (f->dwFlags & ~FLIP_OK_FLAGS)
         || (*(volatile DWORD *)(g_G + G_FLAGS62) & 0xC)) {
-        DWORD r = call_orig(orig, data);    /* nakładki, przeplot, stereo, inna ścieżka ekranu */
+        DWORD r;
+        gate_before();
+        r = call_orig(orig, data);          /* nakładki, przeplot, stereo, inna ścieżka ekranu */
         if (g_contexts && tgt && !special(tgt) && r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK) {
             trim_queue();
             kick_frame(&g_kick);
             kick(1);
         }
-        if ((g_groups & NEW_OPAQUE) && g_contexts && r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK)
-            dp2_gate_flip(&g_dp2_gate);
-        if (g_groups & (NEW_OPAQUE | NEW_GUARD)) {
-            TRIDEV_RING *ring = measure_ring();
-            if (ring && ring->events)
-                opaque_event();
-        }
+        if (r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK)
+            gate_after();
         return r;
     }
     g = g56();

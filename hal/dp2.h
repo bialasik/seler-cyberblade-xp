@@ -1,5 +1,5 @@
-/* Poprawki strumienia poleceń DrawPrimitives2: bez zbędnego mieszania (opcja opaque, docs/44, krok 3) i bez trójkątów,
- * na których staje układ (opcja guard, docs/45).
+/* Poprawki strumienia poleceń DrawPrimitives2: bez zbędnego mieszania (opcje opaque, docs/44, krok 3, i alphazero, docs/46,
+ * etap 3) i bez trójkątów, na których staje układ (opcja guard, docs/45).
  * Sam parser, bez Windows i bez dostępu do układu: hal/tests/ sprawdza go na Macu. */
 #ifndef DP2_H
 #define DP2_H
@@ -15,12 +15,14 @@ typedef struct DP2STATE {
     uint32_t blend, dither;         /* ALPHABLENDENABLE, DITHERENABLE */
     uint32_t src, dst;              /* SRCBLEND, DESTBLEND */
     uint32_t edge;                  /* EDGEANTIALIAS */
+    uint32_t zwrite, stencil;       /* ZWRITEENABLE, STENCILENABLE */
+    uint32_t atest, aref, afunc;    /* ALPHATESTENABLE, ALPHAREF, ALPHAFUNC */
 } DP2STATE;
 
 typedef struct DP2IN {
     const uint8_t *cmd;             /* polecenia */
     uint32_t len;                   /* ich długość w bajtach */
-    const uint8_t *vtx;             /* wierzchołki przekształcone (XYZRHW); dla dp2_opaque DIFFUSE pod +0x10 */
+    const uint8_t *vtx;             /* wierzchołki przekształcone (XYZRHW); dla DP2_OPAQUE DIFFUSE pod +0x10 */
     uint32_t nvtx, stride;
 } DP2IN;
 
@@ -29,6 +31,7 @@ typedef struct DP2IN {
 #define DP2_DRAW  1u                /* rysuje */
 #define DP2_ODD   2u                /* długość liczy dp2_op_odd */
 #define DP2_STATE 4u                /* zmienia teksturę, cel albo listę: obchodzi texup.c */
+#define DP2_TRI   16u               /* z tego trójkąty */
 #define DP2_COPY  8u                /* TEXBLT i SETRENDERTARGET: obchodzą texup.c nawet, gdy tekstur nie śledzi */
 typedef struct DP2OP { uint8_t base, mul, flags, verts; } DP2OP;
 extern const DP2OP k_dp2op[DP2_NOPS];
@@ -63,16 +66,20 @@ typedef struct DP2WALK {
 /* 0, gdy polecenie jest nieznane albo wychodzi poza strumień. */
 int dp2_walk(const uint8_t *cmd, uint32_t len, uint32_t stride, DP2WALK *w);
 
+#define DP2_PXTRIS 8u               /* z tylu trójkątów polecenia szacowane jest jego pole */
+#define DP2_PXMAX  (1u << 24)       /* i tyle najwyżej wynosi */
 #define DP2_MAXINS 64u              /* najwięcej wstawek w jednym wywołaniu */
-#define DP2_INSLEN 20u              /* bajty wstawki: jedno RENDERSTATE z dwoma stanami */
+#define DP2_INSMAX 44u              /* najdłuższa wstawka w bajtach: jedno RENDERSTATE z pięcioma stanami */
 
 typedef struct DP2OUT {
     uint8_t *cmd;                   /* początek nowego strumienia w buforze */
     uint32_t len;
     uint32_t nins, ins[DP2_MAXINS]; /* wstawki: przesunięcia w nowym strumieniu */
+    uint32_t ilen[DP2_MAXINS];      /* i ich długości */
     uint32_t prims;                 /* polecenia rysowania bez mieszania */
     uint32_t tris;                  /* ich trójkąty */
-    uint32_t px;                    /* dp2_opaque: ich pole na ekranie w pikselach, w przybliżeniu */
+    uint32_t px;                    /* dp2_blend: ich pole na ekranie w pikselach, w przybliżeniu */
+    uint32_t zprims, zpx;           /* polecenia z dołożonym testem alfa i ich pole */
     DP2WALK w;                      /* dp2_guard: przegląd strumienia wejściowego */
 } DP2OUT;
 
@@ -81,26 +88,33 @@ typedef struct DP2OUT {
 #define DP2_UNKNOWN (-1)            /* nieznane albo niespójne polecenie: wysłać oryginał */
 #define DP2_FULL    (-2)            /* nie mieści się: wysłać oryginał */
 
-/* Kopiuje strumień do buf, a wokół trójkątów, w których mieszanie nic nie zmienia, wyłącza je
- * razem z ditheringiem. Na końcu stan jest zawsze taki, jak ustawiła gra. */
-int dp2_opaque(const DP2IN *in, const DP2STATE *start, uint8_t *buf, uint32_t cap, DP2OUT *out);
+/* Kopiuje strumień do buf i dokłada zmiany stanu tam, gdzie oszczędzają pracę układu bez zmiany obrazu. Na końcu stan jest
+ * zawsze taki, jak ustawiła gra. what: */
+#define DP2_OPAQUE 1u               /* trójkąty bez tekstury z alfą 255: bez mieszania i ditheringu */
+#define DP2_ZERO   2u               /* mieszanie z teksturą: test alfa > 0, czyli bez pikseli, które nic nie zmieniają */
+int dp2_blend(const DP2IN *in, const DP2STATE *start, uint32_t what, uint8_t *buf, uint32_t cap, DP2OUT *out);
 
-/* Samoczynne wyłączanie opcji opaque. Sprawdzanie kosztuje procesor przy każdym wywołaniu, a zysk ma tylko układ i tylko na
- * pikselach bez mieszania. Bramka porównuje jedno z drugim w oknie kilku klatek. Gdy się nie opłaca, usypia sprawdzanie i po
- * kilku sekundach próbuje przez jedno okno znowu. Okno liczy Flipy; w grze bez Flipów (praca w oknie) kończy je liczba wywołań,
- * na tyle duża, że obejmuje całe klatki. Obraz jest w obu stanach ten sam, więc przełączenia nie widać. */
+/* Samoczynne wyłączanie opcji opaque i alphazero. Sprawdzanie kosztuje procesor przy każdym wywołaniu, a zysk ma tylko układ i
+ * tylko na niektórych pikselach. Bramka porównuje jedno z drugim w oknie kilku klatek i pilnuje, żeby układ w ogóle był
+ * hamulcem: gdy w większości klatek skończył poprzednią, zanim procesor zbudował następną, zysku nie ma. Gdy się nie opłaca,
+ * usypia sprawdzanie i po kilku sekundach próbuje przez jedno okno znowu. Okno liczy klatki (Flip albo Blt na ekran); w grze
+ * bez nich kończy je liczba wywołań, na tyle duża, że obejmuje całe klatki. Obraz jest w obu stanach ten sam, więc
+ * przełączenia nie widać. */
 #define DP2_GATE_PX    512u         /* tyle pikseli musi wypaść na wywołanie: ok. 1,2 µs procesora i ok. 3 ns układu na piksel */
+#define DP2_GATE_ZERO  8u           /* tyle pikseli z testem alfa liczy się za jeden bez mieszania: oszczędzają średnio ok. 0,6 ns,
+                                     * bo zyskują tylko przezroczyste (klatki 3DMarka, docs/46) */
 #define DP2_GATE_ON    8u           /* okno: Flipy */
 #define DP2_GATE_OFF   128u         /* przerwa: Flipy */
 #define DP2_GATE_CALLS 16384u       /* okno: wywołania, gdy Flipów nie ma; przerwa 16 razy dłuższa, jak przy Flipach */
 typedef struct DP2GATE {
     uint32_t calls, flips, px;      /* w tym oknie albo przerwie */
+    uint32_t busy;                  /* klatki, przy których końcu układ jeszcze pracował */
     uint32_t asleep;
     uint32_t naps;                  /* ile było przerw (do pomiarów) */
 } DP2GATE;
 int dp2_gate_call(DP2GATE *g);      /* przed wywołaniem: 1, gdy sprawdzać */
-void dp2_gate_px(DP2GATE *g, uint32_t px);  /* tyle pikseli poszło bez mieszania */
-void dp2_gate_flip(DP2GATE *g);
+void dp2_gate_px(DP2GATE *g, uint32_t px, uint32_t zpx);     /* tyle pikseli poszło bez mieszania i z testem alfa */
+void dp2_gate_flip(DP2GATE *g, int busy);   /* koniec klatki; busy: układ miał jeszcze co robić, zanim ją dostał */
 
 /* Przycina do zakresu -2048..2047 trójkąty i odcinki, które z niego wychodzą; reszta strumienia bez zmian. Zwraca DP2_SAME,
  * gdy nie ma czego przycinać (typowo cały koszt to kilka instrukcji na wierzchołek). Wierzchołek: x, y, z, rhw, cols słów
