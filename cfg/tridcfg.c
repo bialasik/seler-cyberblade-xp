@@ -127,12 +127,26 @@ static const struct opt k_opt[] = {
     { F_GAME, "new", "texup", 2, 0, 2, L"Smooth texture loading",
       L"Textures that a Direct3D game loads while you play no longer stop the chip. GTA III: no "
       L"more short hitches. Turn off if a texture looks wrong. Next game start. (texup=2)" },
+    { F_GAME, "new", "texblt", 1, 0, 1, L"Smooth Blt textures",
+      L"The same for textures that older Direct3D games (DirectX 5-7) load with Blt. Half-Life: "
+      L"Uplink 57 -> 66 fps, image unchanged. Needs \"Smooth texture loading\". Next game start. "
+      L"(texblt)" },
+    { F_GAME, "new", "kick", 1, 0, 1, L"Early chip start",
+      L"The chip starts drawing while the game is still building the frame, only in games that wait "
+      L"for the chip. Carmageddon 2 28.6 -> 38.9 fps, image unchanged. Next game start. (kick)" },
     { F_GAME, "new", "maxq", 2, 0, 2, L"Lower input lag",
       L"Full-screen Direct3D: fewer finished frames wait for the chip, so the game reacts sooner to "
       L"your controls. Speed unchanged. Next game start. (maxq=2)" },
     { F_GAME, "new", "opaque", 1, 0, 1, L"Skip needless blending",
       L"Direct3D triangles without a texture are drawn without blending where it changes "
       L"nothing. Need for Speed III 33.8 -> 35.8 fps, image unchanged. Next game start. (opaque)" },
+    { F_GAME, "new", "alphazero", 1, 0, 1, L"Skip zero alpha",
+      L"Direct3D skips fully transparent pixels when blending. 3DMark 2000 Helicopter about 3% "
+      L"faster, image unchanged. Next game start. (alphazero)" },
+    { F_GAME, "new", "texopaque", 1, 0, 0, L"Opaque textures unblended",
+      L"No blending for textures without a transparent point. Need for Speed III 35.6 -> 38.9 fps; "
+      L"some pixels change by one colour step. Needs \"Smooth texture loading\". Next game start. "
+      L"(texopaque)" },
     { F_GAME, "new", "z16", 1, 0, 0, L"16-bit Z in older games",
       L"DirectX 5 and older games get a 16-bit Z buffer. Need for Speed III 27.5 -> 33.6 fps. "
       L"Distant surfaces may flicker. Next game start. (z16)" },
@@ -367,15 +381,15 @@ static LPCDLGTEMPLATE build_template(void)
     int i, ngl = 0, nhal = 0;
 
     tpl_begin(g_tpl, L"3D Driver");
-    tpl_item(BS_GROUPBOX, 6, 3, 122, 184, NO_ID, CLS_BUTTON, L"OpenGL (tridgl.dll)");
-    tpl_item(BS_GROUPBOX, 132, 3, 114, 164, NO_ID, CLS_BUTTON, L"DirectDraw / Direct3D");
+    tpl_item(BS_GROUPBOX, 6, 3, 122, 166, NO_ID, CLS_BUTTON, L"OpenGL (tridgl.dll)");
+    tpl_item(BS_GROUPBOX, 132, 3, 114, 184, NO_ID, CLS_BUTTON, L"DirectDraw / Direct3D");
     for (i = 0; i < NOPT; i++) {
         int gl = k_opt[i].file == F_GL, row = gl ? ngl++ : nhal++;
-        /* OpenGL 17 pól w ramce 184, DD/D3D 15 w ramce 164, F_REG razem z HAL-em */
-        tpl_item(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138, 14 + row * 10,
-                 gl ? 112 : 104, 10, ID_OPT0 + i, CLS_BUTTON, k_opt[i].label);
+        /* OpenGL 17 pól w ramce 166, DD/D3D 19 w ramce 184, F_REG razem z HAL-em */
+        tpl_item(BS_AUTOCHECKBOX | BS_NOTIFY | WS_TABSTOP, gl ? 12 : 138, 13 + row * 9,
+                 gl ? 112 : 104, 9, ID_OPT0 + i, CLS_BUTTON, k_opt[i].label);
     }
-    tpl_item(BS_PUSHBUTTON | WS_TABSTOP, 186, 171, 60, 14, ID_DEFAULTS, CLS_BUTTON, L"&Defaults");
+    tpl_item(BS_PUSHBUTTON | WS_TABSTOP, 68, 172, 60, 14, ID_DEFAULTS, CLS_BUTTON, L"&Defaults");
     tpl_item(BS_GROUPBOX, 6, 188, 240, 36, NO_ID, CLS_BUTTON, L"Description");
     tpl_item(SS_LEFT, 12, 197, 230, 25, ID_HELP, CLS_STATIC, L"");
     return (LPCDLGTEMPLATE)g_tpl;

@@ -127,8 +127,9 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
 
 - Pola wyboru: 17 opcji OpenGL z `TRIDGL.INI` [gl] (`guard`, `bgdefer`, `alphaclip=2`, `lodfix`,
   `dither`, `tex32`, `sqclip`, `alphazero`, `earlyclear`, `texstage`, `sync2d`, `agptex`, `lazyfinish`, `flip`,
-  `flipbufs`, `sgis`, `log`) i 14 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
-  `status`, `queue`, `e1`, `agpwc`, `scale3d`, a od 25.12.2026 także `texup`, `maxq`, `opaque` i `z16`). Pole
+  `flipbufs`, `sgis`, `log`) i 18 z `HAL.INI` (`[hal] mode=new`, `[new] novsync`, `blt`, `lock`, `flip`,
+  `status`, `queue`, `e1`, `agpwc`, `scale3d`, od 25.12.2026 `texup`, `maxq`, `opaque` i `z16`, a od 26.12.2026,
+  po wydaniu v0.2.5, `texblt`, `kick`, `alphazero` i `texopaque`). Pole
   „Description” pokazuje opis zaznaczonej opcji.
 - „Smooth texture loading” zapisuje `texup=2`, „Lower input lag” `maxq=2`. Wpisane ręcznie `texup=1` albo `maxq=1`
   też są widoczne jako zaznaczone i zostają, dopóki nie zmieni się tego pola.
@@ -139,7 +140,7 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
   procesora do pamięci karty 116 → ok. 195 MB/s, gry bez zmian (docs/33). Domyślnie wyłączone,
   jak u Tridenta; na Tecrze włączone od 20.12.2026.
 - „Zastosuj” zapisuje do INI tylko wartości inne niż domyślne (domyślną usuwa). Zmiany OpenGL
-  działają od następnego startu programu, `scale3d`, `texup`, `maxq`, `opaque` i `z16` od następnego startu gry,
+  działają od następnego startu programu, `scale3d`, `texup`, `texblt`, `kick`, `maxq`, `opaque`, `alphazero`, `texopaque` i `z16` od następnego startu gry,
   a pozostałe opcje HAL-a po restarcie Windows (zakładka przypomina o nim tylko po zmianie takiej opcji).
 - „Defaults” ustawia wartości domyślne z tego dokumentu, z nowym HAL-em włączonym (`mode=new`),
   czyli wyłącza też `novsync`.
@@ -147,7 +148,10 @@ jak u Tridenta (`TDisPlus.dll`): CLSID z `InProcServer32` i wpis
   właściwości ekranu trzyma bibliotekę, więc przed podmianą trzeba je zamknąć.
 - Sprawdzone na Tecrze 19.12.2026: zakładka widoczna, napisy mieszczą się w polach. 25.12.2026, po dodaniu czterech pól
   Direct3D (opis przeniesiony na dół strony): pola i opisy się mieszczą, „Zastosuj” wpisuje i usuwa nowe opcje, a „Defaults”
-  przywraca wartości domyślne (`cfg/tests/uidrive.c`).
+  przywraca wartości domyślne (`cfg/tests/uidrive.c`). 26.12.2026 to samo z polami `texblt`, `kick`, `alphazero`
+  i `texopaque`: wiersze są gęstsze, a przycisk „Defaults” stoi pod kolumną OpenGL.
+- Nową wersję można sprawdzić bez instalowania: `CFGHOST.EXE CFGNEW.DLL` (`cfg/tests/cfghost.c`) otwiera okno ze stronami
+  z podanego pliku. „Zastosuj” zapisuje wtedy do prawdziwych plików INI.
 
 **Zakładka „Glide”** (`cfg/glidepg.c`, 23.12.2026) zapisuje `C:\TRIDTEST\GLIDE.INI`, które biblioteki
 `GLIDE2X.DLL`, `GLIDE3X.DLL` i `GLIDE.DLL` czytają przy starcie gry. Zasady wyboru są w
