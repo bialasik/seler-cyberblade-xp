@@ -2,7 +2,7 @@
 
 26.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/46-direct3d-plan.md)
 
-**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etap 5 (`maxq` przy `Blt`, p. 3e) zrobiony i domyślnie włączony. Etap 6 czeka.
+**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etap 5 (`maxq` przy `Blt`, p. 3e) zrobiony i domyślnie włączony. Etap 6 zmierzony (p. 3f): własna pętla trójkątów odłożona, najpierw dogrywanie tekstur w użyciu.
 
 **Wniosek.** Gry dzielą się na trzy grupy i każdą hamuje co innego. Najwięcej jest do odzyskania tam, gdzie procesor i układ czekają na siebie nawzajem: oryginał
 uruchamia układ dopiero po zbudowaniu całej klatki. W Carmageddonie 2 kosztuje to ok. 9 z 32 ms. W grach ograniczanych przez wypełnianie (Need for Speed III,
@@ -15,7 +15,7 @@ uruchamia układ dopiero po zbudowaniu całej klatki. W Carmageddonie 2 kosztuje
 | Need for Speed III, 1024×768×16, DirectX 5 | 34,2 ms start, 32,0 jazda | układ, zajęty w 99,5% | Flip 20,6–23,7 ms, `DrawPrimitives2` 1,8–2,9 |
 | 3DMark 2000 Helicopter, trzy poziomy, DirectX 7 | 33 / 46 / 105 ms | układ, 99–100% | Flip 21 / 27 / 62, `DrawPrimitives2` 2,0 / 3,3 / 9,6 |
 | 3DMark 2000 Adventure, trzy poziomy | 35 / 39 / 43 ms | układ; w High procesor jest tuż za nim | Flip 25 / 18 / 9, `DrawPrimitives2` 1,4 / 3,1 / 5,6 |
-| GTA III, 640×480×16, DirectX 8 | 34 ms (limit 30 fps), w cięższych scenach 39–43 | procesor | `DrawPrimitives2` 6,5–7,1, w cięższych scenach 12,7 |
+| GTA III, 640×480×16, DirectX 8 | intro 34 ms (limit 30 fps), w cięższych scenach 39–43; rozgrywka 57 | intro: procesor; rozgrywka: częściej układ (p. 3f) | `DrawPrimitives2` 6,5–7,1, w cięższych scenach 12,7 |
 | Carmageddon 2 Demo, 640×480×16, DirectX 5 | 31,6 ms | **czekanie**: układ pracuje tylko przez 28% czasu | jedno `Blt` 9,6, pięć `Lock` 1,4, `DrawPrimitives2` 1,5 |
 | Half-Life: Uplink, 640×480×16, DirectX 6 | mediana 14,0 ms (limit gry 72 fps) | limit gry | zwykle ok. 1; dziewięć małych `Blt` w 6 s trwało po 2–38 ms |
 
@@ -43,7 +43,7 @@ NFS3 z ustawieniami domyślnymi, pozostałe z `z16=1` i `maxq=1`. 3DMark mierzon
 | 3 | Test alfa > 0 przy mieszaniu (`alphazero`) | gry z dymem, drzewami, cząstkami | zmierzone: Helicopter −1,0 / −1,6 / −2,8 ms (ok. 3%, p. 3c) | bez zmian ponad szum układu |
 | 4 | Bez mieszania dla nieprzezroczystych tekstur (`texopaque`, krok 3b z [44](44-plan-nfs3-d3d.md)) | NFS3 i podobne | zmierzone: NFS3 w 16 bpp −1,3 do −2,4 ms (5–9%), w 32 bpp −4,8 ms (10%, p. 3d) | różnica o jeden stopień koloru |
 | 5 | `maxq` także przy wyświetlaniu przez `Blt` | Half-Life i podobne | zmierzone w `BLTLAG`: 126 → 51 ms, gdy hamuje układ, 51 → 27–34 ms, gdy procesor; fps bez zmian (p. 3e) | bez zmian |
-| 6 | Tańszy `DrawPrimitives2`: najpierw pomiar, potem decyzja | GTA III, Half-Life | nieznany; górna granica w GTA III to 6–12 ms na klatkę | bez zmian |
+| 6 | Tańszy `DrawPrimitives2`: najpierw pomiar, potem decyzja | GTA III, Half-Life | szacunek dla rozgrywki w GTA III: średnio ok. 2% (p. 3f); odłożone | bez zmian |
 
 Etapy 1 i 2 można wgrać razem, bo oba wymagają restartu Windows. 3DMark zyska głównie na etapie 3, czyli ok. 3–4% w Helicopterze i prawie nic w Adventure.
 
@@ -243,6 +243,27 @@ czeka, aż gra zbuduje następną klatkę, nawet gdy układ dawno skończył, a 
 - **Testy na Macu:** 2000 losowych gier pokazujących klatki przez `Blt` bez błędu, wykryte wszystkie 12 celowo wprowadzonych błędów. Przypadku z Clipperem symulacja nie zna, sprawdza go `BLTLAG c`.
 - **Stabilność:** pod `D3DHANG.EXE` 30 s chodzenia z latarką w Half-Life (wersja sprzed poprawki na Clipper, której gra nie używa) i 40 s intra GTA III, 0 postojów.
 - **Niesprawdzone:** 3DMark 2000 (pokazuje klatki przez Flip) i przełączenie na DOS w pełnym ekranie przy grze w oknie.
+
+## 3f. Pomiar do etapu 6 (26.12.2026)
+
+GTA III 640×480×16, `gtarun.py`, ustawienia z Tecry (`maxq=1`, wszystkie opcje włączone). Intro: 42 s. Rozgrywka: 20 s od końca intra, postać stoi (jedno miejsce, noc).
+
+| | Intro | Rozgrywka |
+| --- | --- | --- |
+| Klatka średnio | 36,4 ms (limit gry 30 fps) | **57,2 ms** (17,5 fps) |
+| Klatki, w których `Flip` nie czeka na układ | 77% | **22%** |
+| `DrawPrimitives2` w tych klatkach | 4,1 z 35,0 ms (12%) | 11,7 z 59,5 ms (20%) |
+| `DrawPrimitives2` na klatkę: wywołania, polecenia | 22, 56 KB | 240, 108 KB |
+
+- **W rozgrywce częściej hamuje układ niż procesor** (pewne dla tej sceny). Wcześniejszy wniosek „GTA III hamuje procesor” pochodził z intra. Co tak obciąża układ, nie wiadomo; trzeba nagrać klatkę.
+- **Zacięcia po ok. 50 ms (pewne):** w 15 z 356 klatek gra podmienia teksturę, której używa jeszcze czekająca lista. `texup` oddaje taką kopię oryginałowi, a on zatrzymuje cały układ. Te klatki trwają średnio 114 ms,
+  a 13 z nich przypada na 3 sekundy. Etap 2 rozwiązał to samo dla `Blt`, przenosząc teksturę w wolne miejsce; `TEXBLT` tego nie ma.
+- **Koszt rysowania:** ok. 60 ns na bajt poleceń w GTA III, czyli ok. 0,4 µs na trójkąt listy indeksowanej, a stały koszt wywołania jest bliski zera (dopasowanie do zdarzeń). W Half-Life 6 µs na wywołanie i 40 ns na bajt.
+- **Nasze opcje:** 3 µs na wywołanie, ok. 0,7 ms na klatkę rozgrywki (porównanie z wyłączonymi wszystkimi poza `guard`).
+- **Ile da własna pętla trójkątów:** gdyby skróciła `DrawPrimitives2` o połowę, klatka ograniczana przez procesor byłaby krótsza o ok. 6 ms (10%), ale takich klatek jest 22%, więc średnio wychodzi ok. 2% (szacunek).
+  Pętli próbnej nie mierzono. Wymagałaby zastąpienia największej funkcji oryginału.
+
+**Wniosek:** własna pętla odłożona. Najpierw `texup` dla tekstur w użyciu, potem nagranie klatki rozgrywki i sprawdzenie, na co idzie czas układu.
 
 ## 4. Sprawdzanie
 

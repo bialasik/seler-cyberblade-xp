@@ -2,7 +2,7 @@
 
 26 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL + original 6.50.6046 · [Polish version](../docs-pl/46-plan-direct3d.md)
 
-**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stage 5 (`maxq` with `Blt`, section 3e) is done and on by default. Stage 6 is waiting.
+**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stage 5 (`maxq` with `Blt`, section 3e) is done and on by default. Stage 6 has been measured (section 3f): our own triangle loop is postponed, uploads to textures in use come first.
 
 **Conclusion.** Games fall into three groups, each held back by something different. The most time can be recovered where the CPU and the chip wait for each other: the
 original starts the chip only after the whole frame has been built. In Carmageddon 2 this costs about 9 of 32 ms. In fill-limited games (Need for Speed III,
@@ -15,7 +15,7 @@ original starts the chip only after the whole frame has been built. In Carmagedd
 | Need for Speed III, 1024×768×16, DirectX 5 | 34.2 ms at the start, 32.0 driving | chip, busy 99.5% | Flip 20.6–23.7 ms, `DrawPrimitives2` 1.8–2.9 |
 | 3DMark 2000 Helicopter, three levels, DirectX 7 | 33 / 46 / 105 ms | chip, 99–100% | Flip 21 / 27 / 62, `DrawPrimitives2` 2.0 / 3.3 / 9.6 |
 | 3DMark 2000 Adventure, three levels | 35 / 39 / 43 ms | chip; in High the CPU is close behind | Flip 25 / 18 / 9, `DrawPrimitives2` 1.4 / 3.1 / 5.6 |
-| GTA III, 640×480×16, DirectX 8 | 34 ms (30 fps cap), 39–43 in heavier scenes | CPU | `DrawPrimitives2` 6.5–7.1, 12.7 in heavier scenes |
+| GTA III, 640×480×16, DirectX 8 | intro 34 ms (30 fps cap), 39–43 in heavier scenes; gameplay 57 | intro: CPU; gameplay: the chip more often (section 3f) | `DrawPrimitives2` 6.5–7.1, 12.7 in heavier scenes |
 | Carmageddon 2 Demo, 640×480×16, DirectX 5 | 31.6 ms | **waiting**: the chip works only 28% of the time | one `Blt` 9.6, five `Lock` 1.4, `DrawPrimitives2` 1.5 |
 | Half-Life: Uplink, 640×480×16, DirectX 6 | median 14.0 ms (72 fps game cap) | game cap | usually about 1; nine small `Blt` in 6 s took 2–38 ms each |
 
@@ -43,7 +43,7 @@ NFS3 ran with the default settings, the others with `z16=1` and `maxq=1`. 3DMark
 | 3 | Alpha test > 0 when blending (`alphazero`) | games with smoke, trees, particles | measured: Helicopter −1.0 / −1.6 / −2.8 ms (about 3%, section 3c) | no change beyond chip noise |
 | 4 | No blending for opaque textures (`texopaque`, step 3b of [44](44-nfs3-d3d-plan.md)) | NFS3 and similar | measured: NFS3 −1.3 to −2.4 ms at 16 bpp (5–9%), −4.8 ms at 32 bpp (10%, section 3d) | one colour step of difference |
 | 5 | `maxq` also when presenting with `Blt` | Half-Life and similar | measured in `BLTLAG`: 126 → 51 ms when chip-limited, 51 → 27–34 ms when CPU-limited; same fps (section 3e) | unchanged |
-| 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | unknown; the upper bound in GTA III is 6–12 ms per frame | unchanged |
+| 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | estimate for GTA III gameplay: about 2% on average (section 3f); postponed | unchanged |
 
 Stages 1 and 2 can be deployed together, since both need a Windows restart. 3DMark gains mainly from stage 3: about 3–4% in Helicopter and almost nothing in Adventure.
 
@@ -243,6 +243,27 @@ waits until the game has built the next frame, even if the chip finished long ag
 - **Tests on the Mac:** 2000 random games presenting with `Blt` without an error, all 12 deliberately introduced bugs detected. The simulation does not cover the Clipper case; `BLTLAG c` checks it.
 - **Stability:** under `D3DHANG.EXE` 30 s of walking with the flashlight in Half-Life (the version before the Clipper fix, which the game does not use) and 40 s of the GTA III intro, 0 stalls.
 - **Not tested:** 3DMark 2000 (it presents with Flip) and switching to full-screen DOS while a windowed game runs.
+
+## 3f. Measurement for stage 6 (26 December 2026)
+
+GTA III 640×480×16, `gtarun.py`, the settings used on the Tecra (`maxq=1`, all options on). Intro: 42 s. Gameplay: 20 s from the end of the intro, the character standing still (one place, night).
+
+| | Intro | Gameplay |
+| --- | --- | --- |
+| Average frame | 36.4 ms (the game's 30 fps limit) | **57.2 ms** (17.5 fps) |
+| Frames in which `Flip` does not wait for the chip | 77% | **22%** |
+| `DrawPrimitives2` in those frames | 4.1 of 35.0 ms (12%) | 11.7 of 59.5 ms (20%) |
+| `DrawPrimitives2` per frame: calls, commands | 22, 56 KB | 240, 108 KB |
+
+- **In gameplay the chip is the limit more often than the CPU** (certain for this scene). The earlier conclusion that GTA III is CPU-limited came from the intro. What loads the chip so heavily is not known; a frame has to be recorded.
+- **Hitches of about 50 ms (certain):** in 15 of 356 frames the game replaces a texture that a waiting list still uses. `texup` leaves such a copy to the original, which stops the whole chip. These frames take 114 ms on average,
+  and 13 of them fall within 3 seconds. Stage 2 solved the same problem for `Blt` by moving the texture to a free place; `TEXBLT` does not have that.
+- **Cost of drawing:** about 60 ns per byte of commands in GTA III, or about 0.4 µs per triangle of an indexed list, with a fixed cost per call close to zero (fitted to events). In Half-Life 6 µs per call and 40 ns per byte.
+- **Our options:** 3 µs per call, about 0.7 ms per gameplay frame (compared with everything except `guard` turned off).
+- **What our own triangle loop would give:** if it halved `DrawPrimitives2`, a CPU-limited frame would be about 6 ms (10%) shorter, but only 22% of the frames are like that, so the average gain is about 2% (estimate).
+  No trial loop was measured. It would mean replacing the largest function of the original.
+
+**Conclusion:** our own loop is postponed. First `texup` for textures in use, then record a gameplay frame and find out where the chip's time goes.
 
 ## 4. Verification
 

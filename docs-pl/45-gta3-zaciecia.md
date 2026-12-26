@@ -135,7 +135,7 @@ Pozostałe testy różnią się o najwyżej 0,1 fps. Nie wiadomo, czy 3DMark w o
 | Wierzchołki na klatkę | 32–39 tys. |
 | Układ zajęty | 88–96%, ale kolejka pusta |
 
-Grę ogranicza procesor, inaczej niż NFS3. `opaque` nie znalazła tu nic do zmiany, więc krok 3b nic by tej grze nie dał, a jego koszt musi być bliski zera
+Grę ogranicza procesor, inaczej niż NFS3 (tak jest w intrze; w rozgrywce częściej hamuje układ, [46](46-plan-direct3d.md) p. 3f). `opaque` nie znalazła tu nic do zmiany, więc krok 3b nic by tej grze nie dał, a jego koszt musi być bliski zera
 ([44](44-plan-nfs3-d3d.md) p. 4c).
 
 ## 6. Narzędzia

@@ -134,7 +134,7 @@ The other tests differ by at most 0.1 fps. It is not known whether 3DMark sends 
 | Vertices per frame | 32–39 thousand |
 | Chip busy | 88–96%, but the queue is empty |
 
-The game is limited by the CPU, unlike NFS3. `opaque` found nothing to change here, so step 3b would give this game nothing and its cost must be close to zero
+The game is limited by the CPU, unlike NFS3 (this holds for the intro; in gameplay the chip is the limit more often, [46](46-direct3d-plan.md) section 3f). `opaque` found nothing to change here, so step 3b would give this game nothing and its cost must be close to zero
 ([44](44-nfs3-d3d-plan.md) section 4c).
 
 ## 6. Tools
