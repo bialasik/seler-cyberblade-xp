@@ -84,6 +84,7 @@ DWORD new_groups(void);
                                    domyślnie wyłączone: obraz zmienia się o najwyżej jeden stopień koloru. Wymaga texup, blt=1
                                    i lock=1; śpi razem z opaque; czytane przy pierwszym DriverInit i jak opaque */
 /* [new] maxq=N: ile list naraz może mieć układ po Flipie przy D3D, razem z tą, którą rysuje
- * (docs/44, krok 2); domyślnie 2, 0: jak oryginał. Czytane przy pierwszym kontekście D3D. */
+ * (docs/44, krok 2); domyślnie 2, 0: jak oryginał. Czytane przy pierwszym kontekście D3D. Tak samo po Blt klatki na ekran
+ * (kick_present, docs/46 etap 5), tylko że tam liczą się klatki, a nie listy. */
 
 #endif

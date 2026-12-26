@@ -62,7 +62,7 @@ TEST_DIR = "C:\\TRIDTEST"
 
 UDP_HB = 0x42484454                    # "TDHB"
 UDP_EV = 0x56454454                    # "TDEV"
-EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL", 7: "REGS", 8: "BLT", 9: "QSTAT", 10: "OPAQUE", 11: "GUARD", 12: "TEXUP", 13: "GATE", 14: "KICK", 15: "TEXBLT", 16: "ALPHAZERO", 17: "TEXOPAQUE"}
+EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL", 7: "REGS", 8: "BLT", 9: "QSTAT", 10: "OPAQUE", 11: "GUARD", 12: "TEXUP", 13: "GATE", 14: "KICK", 15: "TEXBLT", 16: "ALPHAZERO", 17: "TEXOPAQUE", 18: "PRESENT"}
 HAL_MODES = {0: "-", 1: "orig", 2: "measure", 3: "new"}
 
 # Tabele callbacków (tools/tecra/tridev.h, TRIDEV_TAB_*): nazwa i pola od numeru 0
@@ -968,6 +968,8 @@ def cmd_trace(conf, args):
         elif typ == 17:
             say("%10.1f µs  TEXOPAQUE poleceń bez mieszania %d; wgrane tekstury: nieprzezroczyste %d, inne %d, niesprawdzone %d, przeczytane %d MB" % (
                 t, a, b, c, d >> 16, d & 0xFFFF))
+        elif typ == 18:
+            say("%10.1f µs  PRESENT zamknięte listy %d -> %d%s, %.1f µs" % (t, a, b, ", poprzednia pokazana w trakcie klatki" if c else "", d / mhz))
         elif typ == 14:
             say("%10.1f µs  KICK lista %s, %.1f µs, startów %d, układ zajęty %d razy" % (
                 t, "zamknięta wcześniej" if a == 1 else "%d B" % a, b / mhz, c, d))

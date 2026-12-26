@@ -2,7 +2,7 @@
 
 26 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL + original 6.50.6046 · [Polish version](../docs-pl/46-plan-direct3d.md)
 
-**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stages 5 and 6 are waiting.
+**Status:** stages 1 (`kick`, section 3a), 2 (`texblt`, section 3b) and 3 (`alphazero`, section 3c) are done, tested on the Tecra and on by default. Stage 4 (`texopaque`, section 3d) is done and tested, but off by default because it changes the image slightly. Stage 5 (`maxq` with `Blt`, section 3e) is done and on by default. Stage 6 is waiting.
 
 **Conclusion.** Games fall into three groups, each held back by something different. The most time can be recovered where the CPU and the chip wait for each other: the
 original starts the chip only after the whole frame has been built. In Carmageddon 2 this costs about 9 of 32 ms. In fill-limited games (Need for Speed III,
@@ -31,7 +31,7 @@ NFS3 ran with the default settings, the others with `z16=1` and `maxq=1`. 3DMark
 | 4 | When blending, the chip reads and writes the target even where alpha is 0 | state set by the game | 3–4% of chip time in Helicopter | certain, measured |
 | 5 | Blending stays on for opaque textures | state set by the game | 5–9% of chip time in NFS3, 0 in 3DMark | certain, [44](44-nfs3-d3d-plan.md) section 4b |
 | 6 | `DrawPrimitives2` re-checks the whole state on every call and calls a function through a pointer for every triangle | 0xB00F2140, 0xB00E2AA0 | About 6–10 µs per call and 0.15–0.45 µs per triangle, including our options | rough figures (fitted to events) |
-| 7 | `maxq` shortens the queue only after `Flip` | `trim_queue` in `hal/newhal.c` | Games that present with `Blt` (Half-Life) keep 3 lists queued, so the image is about 3 frames late | certain |
+| 7 | `maxq` shortens the queue only after `Flip` | `trim_queue` in `hal/newhal.c` | Games that present with `Blt` (Half-Life) keep 3 lists queued, and the copy itself waits for the next frame: the image is 2–5 frames late. Fixed in stage 5 (section 3e) | certain |
 | 8 | In a window, Clear and EndScene wait for the chip | [03](03-win98-driver-analysis.md) item 8 | The CPU and the chip do not work in parallel; the `e1` option removes this but is unfinished | certain |
 
 ## 3. Plan
@@ -42,7 +42,7 @@ NFS3 ran with the default settings, the others with `z16=1` and `maxq=1`. 3DMark
 | 2 | `texup` for `Blt` as well | DirectX 5–7 games that load textures while running | measured: Half-Life 17.6 → 15.1 ms, with the flashlight 22.6 → 17.0 ms (section 3b) | unchanged |
 | 3 | Alpha test > 0 when blending (`alphazero`) | games with smoke, trees, particles | measured: Helicopter −1.0 / −1.6 / −2.8 ms (about 3%, section 3c) | no change beyond chip noise |
 | 4 | No blending for opaque textures (`texopaque`, step 3b of [44](44-nfs3-d3d-plan.md)) | NFS3 and similar | measured: NFS3 −1.3 to −2.4 ms at 16 bpp (5–9%), −4.8 ms at 32 bpp (10%, section 3d) | one colour step of difference |
-| 5 | `maxq` also when presenting with `Blt` | Half-Life and similar | lower latency, same fps | unchanged |
+| 5 | `maxq` also when presenting with `Blt` | Half-Life and similar | measured in `BLTLAG`: 126 → 51 ms when chip-limited, 51 → 27–34 ms when CPU-limited; same fps (section 3e) | unchanged |
 | 6 | Cheaper `DrawPrimitives2`: measure first, then decide | GTA III, Half-Life | unknown; the upper bound in GTA III is 6–12 ms per frame | unchanged |
 
 Stages 1 and 2 can be deployed together, since both need a Windows restart. 3DMark gains mainly from stage 3: about 3–4% in Helicopter and almost nothing in Adventure.
@@ -210,6 +210,40 @@ are opaque), `hal/dp2.c` (`DP2_TEX`), tests on the Mac: `hal/tests/dp2test.c` an
   every Direct3D option from this document turned off, so the cause lies in the chip, the original driver or the test itself.
 - **Not tested:** switching to full-screen DOS while a windowed game runs.
 
+## 3e. Stage 5 results (26 December 2026)
+
+The `maxq` option (default 2) now also works in full-screen games that present frames with `Blt`. It needs `kick=1`. Code: `kick_present` in `hal/kick.c` and `blt_presents` in `hal/newhal.c`,
+test on the Mac: `hal/tests/kicktest.c`.
+
+**The cause of the latency** is not the one the plan assumed (certain, measured). The original closes the frame's list before the copy to the screen, so the copy itself lands at the start of the next frame's list. The image
+waits until the game has built the next frame, even if the chip finished long ago, and three more frames fit in the queue.
+
+`BLTLAG.EXE`, 640×480×16, time from the start of a frame until it appears on the screen:
+
+| Chip / CPU work per frame | `maxq=0` | `maxq=1` | `maxq=2` | Frame time (0 / 1 / 2) |
+| --- | --- | --- | --- | --- |
+| 25 / 3 ms | 126 ms (5 frames) | **51 ms** (2) | 76 ms (3) | 25.2 / 25.2 / 25.2 ms |
+| 12 / 3 ms | 60 ms (5) | **24 ms** (2) | 36 ms (3) | 12.0 / 12.0 / 12.0 ms |
+| 2 / 25 ms | 51 ms (2) | **27 ms** (1) | 27 ms (1) | 25.2 / 25.2 / 25.2 ms |
+| 12 / 25 ms | 51 ms (2) | **34 ms** (1.3) | 34 ms (1.3) | 25.2 / 25.3 / 25.2 ms |
+| 12 / 12 ms, CPU random 0–24 ms | 34 ms | **24 ms** | 26 ms | 14.6 / 15.5 / 14.8 ms |
+| 25 / 25 ms, CPU random 0–50 ms | 98 ms | **49 ms** | 61 ms | 27.8 / 29.1 / 28.0 ms |
+
+- **Cost:** none with even frames. With very uneven frames and a balanced load `maxq=1` makes the frame 5–6% longer and `maxq=2` 1–2%, as with Flip ([44](44-nfs3-d3d-plan.md) section 3a).
+- **Half-Life** (the only measured game that presents with `Blt`): 15.0 ms per frame with `maxq=0` and 15.0–15.1 with `maxq=1`. The copy starts 7.6 ms after the `Blt` on average; before, it started only with the next frame,
+  at least 15 ms after it. The on-screen latency in the game itself was not measured.
+- **How it works:** the copy stays at the start of the open list, and `kick` starts that list as soon as the chip is idle, even while its gate is asleep. At the `Blt`, older lists are started until
+  `maxq` − 1 remain; the rest of a frame whose beginning the chip already has counts together with that beginning. A copy from card memory to at least half of the screen counts as the end of a frame.
+- **The first version was worse:** it closed a separate list with just the copy. The original starts a finished list after the previous one has been transferred and then busy-waits until the chip has drawn the rest, so
+  CPU-limited frames took 0.5–1.6 ms longer.
+- **Clipper:** when a game presents through a Clipper, DirectDraw waits before every copy until the chip has finished what it was already given. An early start made this wait longer (25.5 → 37 ms with a balanced
+  load), so the HAL leaves such a `Blt` as in the original: 2 frames of latency, frame time unchanged.
+- **Games with Flip are unchanged:** Need for Speed III (start) matches the state before this stage second by second, 26.3 → 24.4 ms. The race start has two variants about 1 ms apart (the opponents are random), so single runs must be repeated.
+- **Image:** 40 `D3DBENCH` images byte-identical, `BLTTEX` 0 wrong fields among 173,000 drawn, `ALPHA0` at the level of chip noise.
+- **Tests on the Mac:** 2000 random games presenting with `Blt` without an error, all 12 deliberately introduced bugs detected. The simulation does not cover the Clipper case; `BLTLAG c` checks it.
+- **Stability:** under `D3DHANG.EXE` 30 s of walking with the flashlight in Half-Life (the version before the Clipper fix, which the game does not use) and 40 s of the GTA III intro, 0 stalls.
+- **Not tested:** 3DMark 2000 (it presents with Flip) and switching to full-screen DOS while a windowed game runs.
+
 ## 4. Verification
 
 - **Tests on the Mac** (`make -C hal test`): a simulated list ring for stage 1, the same random streams as for `opaque` in stage 3.
@@ -235,4 +269,5 @@ Variants of 3DMark and NFS3 frames replayed in `FRAMEBENCH`:
 - `python3 -I tools/tecra/nfs3/carmarun.py NAME [-o option=value]`: Carmageddon 2 Demo from start to exit with frame timing, about 1 min.
 - `python3 -I tools/tecra/nfs3/m2kframe.py DIRECTORY PREFIX -v 0,1,7`: a frame in variants for `FRAMEBENCH.EXE`, with the real textures (also from `nfsrun.py -t`).
 - `ALPHA0.EXE` (`tools/tecra/bench/alpha0.c`): random blended frames with and without the `alphazero` option (with the letter `o`: `texopaque`, with textures replaced during the frame), comparing the image and the Z buffer; `t` measures time, `s` turns the stencil on.
+- `BLTLAG.EXE` (`tools/tecra/bench/bltlag.c`): time from the start of a frame until it appears on the screen, in a program that presents with `Blt`; `j` random CPU work, `c` through a Clipper.
 - `python3 -I tools/tecra/nfs3/framerun.py DIRECTORY NAME [obraz=0,3]`: runs them on the Tecra under the watchdog and compares the images with the first variant.

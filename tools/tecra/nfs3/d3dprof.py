@@ -79,7 +79,7 @@ def analyse(path):
     print("zdarzeń %d, zgubione %d" % (len(ev), lost))
     frames, cur, t0, last = [], {}, None, None
     calls, first = [], None                     # wywołania bieżącej klatki: (początek, koniec, id)
-    detail, opaque, texup, gate, kick, texblt, why, zero, full = [], [], [], [], [], [], [], [], []
+    detail, opaque, texup, gate, kick, texblt, why, zero, full, copies = [], [], [], [], [], [], [], [], [], []
     flips = any(e[1] == 6 and e[3] & 0xFFFF == FLIP and e[6] == 0 for e in ev)
     shown = False                               # gra bez Flipa (Half-Life): klatkę kończy Blt na ekran
     for seq, typ, tsc, a, b, c, d in ev:
@@ -94,6 +94,8 @@ def analyse(path):
             gate.append((a & 1, b, a >> 8 & 0xFF, a >> 16))
         if typ == 16:
             zero.append((a, b, c, d))
+        if typ == 18:                           # maxq przy klatkach pokazywanych przez Blt
+            copies.append((a, b, c, d / MHZ))
         if typ == 17:
             full.append((a, b, c, d >> 16, d & 0xFFFF))
         if typ == 14:
@@ -160,6 +162,11 @@ def analyse(path):
     if len(full) > 1:                           # opcja texopaque
         print("  texopaque na klatkę: poleceń rysowania bez mieszania %.1f; tekstury od startu Windows: nieprzezroczyste %d, "
               "inne %d, niesprawdzone %d, przeczytane %d MB" % (((full[-1][0] - full[0][0]) / (len(full) - 1),) + full[-1][1:]))
+    if copies:
+        us = sorted(x[3] for x in copies)
+        print("  maxq po Blt na ekran %d razy: zamkniętych list średnio %.1f -> %.1f, pokazane w trakcie następnej %.0f%%, czekanie średnio %.2f ms (95%% %.2f)" % (
+            len(copies), sum(x[0] for x in copies) / len(copies), sum(x[1] for x in copies) / len(copies),
+            100 * sum(x[2] != 0 for x in copies) / len(copies), sum(us) / len(us) / 1000, pct(us, .95) / 1000))
     if kick:                                    # opcja kick: starty układu w trakcie klatki
         us = sorted(x[1] for x in kick)
         print("  kick na klatkę: starty %.1f (w tym list zamkniętych wcześniej %.1f), mediana %d B, start %.1f µs (95%% %.1f)" % (

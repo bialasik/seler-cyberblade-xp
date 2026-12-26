@@ -2,7 +2,7 @@
 
 26.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/46-direct3d-plan.md)
 
-**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etapy 5 i 6 czekają.
+**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etap 5 (`maxq` przy `Blt`, p. 3e) zrobiony i domyślnie włączony. Etap 6 czeka.
 
 **Wniosek.** Gry dzielą się na trzy grupy i każdą hamuje co innego. Najwięcej jest do odzyskania tam, gdzie procesor i układ czekają na siebie nawzajem: oryginał
 uruchamia układ dopiero po zbudowaniu całej klatki. W Carmageddonie 2 kosztuje to ok. 9 z 32 ms. W grach ograniczanych przez wypełnianie (Need for Speed III,
@@ -31,7 +31,7 @@ NFS3 z ustawieniami domyślnymi, pozostałe z `z16=1` i `maxq=1`. 3DMark mierzon
 | 4 | Przy mieszaniu układ czyta i zapisuje cel także tam, gdzie alfa wynosi 0 | stan z gry | 3–4% czasu układu w Helicopterze | pewne, pomiar |
 | 5 | Mieszanie zostaje włączone dla nieprzezroczystych tekstur | stan z gry | 5–9% czasu układu w NFS3, 0 w 3DMarku | pewne, [44](44-plan-nfs3-d3d.md) p. 4b |
 | 6 | `DrawPrimitives2` sprawdza od nowa cały stan przy każdym wywołaniu i woła funkcję przez wskaźnik dla każdego trójkąta | 0xB00F2140, 0xB00E2AA0 | Ok. 6–10 µs na wywołanie i 0,15–0,45 µs na trójkąt, razem z naszymi opcjami | liczby orientacyjne (dopasowanie do zdarzeń) |
-| 7 | `maxq` skraca kolejkę tylko po `Flip` | `trim_queue` w `hal/newhal.c` | Gry wyświetlające przez `Blt` (Half-Life) trzymają 3 listy w kolejce, więc obraz spóźnia się o ok. 3 klatki | pewne |
+| 7 | `maxq` skraca kolejkę tylko po `Flip` | `trim_queue` w `hal/newhal.c` | Gry wyświetlające przez `Blt` (Half-Life) trzymają 3 listy w kolejce, a sama kopia czeka na następną klatkę: obraz spóźnia się o 2–5 klatek. Naprawione w etapie 5 (p. 3e) | pewne |
 | 8 | W oknie Clear i EndScene czekają na układ | [03](03-analiza-sterownika-win98.md) punkt 8 | Procesor i układ nie pracują równolegle; opcja `e1` to usuwa, ale nie jest dokończona | pewne |
 
 ## 3. Plan
@@ -42,7 +42,7 @@ NFS3 z ustawieniami domyślnymi, pozostałe z `z16=1` i `maxq=1`. 3DMark mierzon
 | 2 | `texup` także dla `Blt` | gry DirectX 5–7 dogrywające tekstury | zmierzone: Half-Life 17,6 → 15,1 ms, z latarką 22,6 → 17,0 ms (p. 3b) | bez zmian |
 | 3 | Test alfa > 0 przy mieszaniu (`alphazero`) | gry z dymem, drzewami, cząstkami | zmierzone: Helicopter −1,0 / −1,6 / −2,8 ms (ok. 3%, p. 3c) | bez zmian ponad szum układu |
 | 4 | Bez mieszania dla nieprzezroczystych tekstur (`texopaque`, krok 3b z [44](44-plan-nfs3-d3d.md)) | NFS3 i podobne | zmierzone: NFS3 w 16 bpp −1,3 do −2,4 ms (5–9%), w 32 bpp −4,8 ms (10%, p. 3d) | różnica o jeden stopień koloru |
-| 5 | `maxq` także przy wyświetlaniu przez `Blt` | Half-Life i podobne | mniejsze opóźnienie, fps bez zmian | bez zmian |
+| 5 | `maxq` także przy wyświetlaniu przez `Blt` | Half-Life i podobne | zmierzone w `BLTLAG`: 126 → 51 ms, gdy hamuje układ, 51 → 27–34 ms, gdy procesor; fps bez zmian (p. 3e) | bez zmian |
 | 6 | Tańszy `DrawPrimitives2`: najpierw pomiar, potem decyzja | GTA III, Half-Life | nieznany; górna granica w GTA III to 6–12 ms na klatkę | bez zmian |
 
 Etapy 1 i 2 można wgrać razem, bo oba wymagają restartu Windows. 3DMark zyska głównie na etapie 3, czyli ok. 3–4% w Helicopterze i prawie nic w Adventure.
@@ -210,6 +210,40 @@ są nieprzezroczyste), `hal/dp2.c` (`DP2_TEX`), testy na Macu: `hal/tests/dp2tes
   wyłączeniu wszystkich opcji Direct3D z tego dokumentu, więc przyczyna leży w układzie, oryginale albo samym teście.
 - **Niesprawdzone:** przełączenie na DOS w pełnym ekranie przy grze w oknie.
 
+## 3e. Wyniki etapu 5 (26.12.2026)
+
+Opcja `maxq` (domyślnie 2) działa teraz także w grach, które na pełnym ekranie pokazują klatki przez `Blt`. Wymaga `kick=1`. Kod: `kick_present` w `hal/kick.c` i `blt_presents` w `hal/newhal.c`,
+test na Macu: `hal/tests/kicktest.c`.
+
+**Przyczyna opóźnienia** jest inna, niż zakładał plan (pewne, pomiar). Oryginał zamyka listę klatki przed kopią na ekran, więc sama kopia trafia na początek listy następnej klatki. Obraz
+czeka, aż gra zbuduje następną klatkę, nawet gdy układ dawno skończył, a w kolejce mieszczą się jeszcze trzy klatki.
+
+`BLTLAG.EXE`, 640×480×16, czas od początku klatki do jej pojawienia się na ekranie:
+
+| Praca układu / procesora na klatkę | `maxq=0` | `maxq=1` | `maxq=2` | Czas klatki (0 / 1 / 2) |
+| --- | --- | --- | --- | --- |
+| 25 / 3 ms | 126 ms (5 klatek) | **51 ms** (2) | 76 ms (3) | 25,2 / 25,2 / 25,2 ms |
+| 12 / 3 ms | 60 ms (5) | **24 ms** (2) | 36 ms (3) | 12,0 / 12,0 / 12,0 ms |
+| 2 / 25 ms | 51 ms (2) | **27 ms** (1) | 27 ms (1) | 25,2 / 25,2 / 25,2 ms |
+| 12 / 25 ms | 51 ms (2) | **34 ms** (1,3) | 34 ms (1,3) | 25,2 / 25,3 / 25,2 ms |
+| 12 / 12 ms, procesor losowo 0–24 ms | 34 ms | **24 ms** | 26 ms | 14,6 / 15,5 / 14,8 ms |
+| 25 / 25 ms, procesor losowo 0–50 ms | 98 ms | **49 ms** | 61 ms | 27,8 / 29,1 / 28,0 ms |
+
+- **Koszt:** przy równych klatkach żaden. Przy bardzo nierównych i obciążeniu po równo `maxq=1` wydłuża klatkę o 5–6%, `maxq=2` o 1–2%, tak jak przy Flipie ([44](44-plan-nfs3-d3d.md) p. 3a).
+- **Half-Life** (jedyna z mierzonych gier, która pokazuje klatki przez `Blt`): 15,0 ms na klatkę przy `maxq=0` i 15,0–15,1 przy `maxq=1`. Kopia rusza średnio 7,6 ms po `Blt`, wcześniej dopiero z następną klatką,
+  czyli co najmniej 15 ms po nim. Opóźnienia na ekranie w samej grze nie mierzono.
+- **Jak to działa:** kopia zostaje na początku otwartej listy, a listę uruchamia `kick`, gdy tylko układ jest wolny, także gdy jego bramka śpi. Przy `Blt` starsze listy ruszają, aż zostanie ich
+  `maxq` − 1; reszta klatki, której początek układ już dostał, liczy się razem z nim. Za koniec klatki uchodzi kopia z pamięci karty na co najmniej pół ekranu.
+- **Pierwsza wersja była gorsza:** zamykała osobną listę z samą kopią. Oryginał rusza gotową listę po transferze poprzedniej, a potem czeka procesorem, aż układ dorysuje resztę, więc klatki ograniczane przez
+  procesor trwały o 0,5–1,6 ms dłużej.
+- **Clipper:** gdy gra pokazuje klatki przez Clipper, DirectDraw przed każdą kopią czeka, aż układ skończy to, co już dostał. Wcześniejszy start wydłużał to czekanie (25,5 → 37 ms przy pracy
+  po równo), więc takie `Blt` HAL zostawia jak w oryginale: opóźnienie 2 klatki, czas klatki bez zmian.
+- **Gry z Flipem bez zmian:** Need for Speed III (start) sekunda po sekundzie jak przed etapem, 26,3 → 24,4 ms. Start wyścigu ma dwa warianty różne o ok. 1 ms (rywale są losowi), więc pojedyncze przebiegi trzeba powtarzać.
+- **Obraz:** 40 obrazów `D3DBENCH` identycznych co do bajtu, `BLTTEX` 0 złych pól ze 173 tys. narysowanych, `ALPHA0` na poziomie szumu układu.
+- **Testy na Macu:** 2000 losowych gier pokazujących klatki przez `Blt` bez błędu, wykryte wszystkie 12 celowo wprowadzonych błędów. Przypadku z Clipperem symulacja nie zna, sprawdza go `BLTLAG c`.
+- **Stabilność:** pod `D3DHANG.EXE` 30 s chodzenia z latarką w Half-Life (wersja sprzed poprawki na Clipper, której gra nie używa) i 40 s intra GTA III, 0 postojów.
+- **Niesprawdzone:** 3DMark 2000 (pokazuje klatki przez Flip) i przełączenie na DOS w pełnym ekranie przy grze w oknie.
+
 ## 4. Sprawdzanie
 
 - **Testy na Macu** (`make -C hal test`): symulacja pierścienia list z etapem 1, te same losowe strumienie co dla `opaque` w etapie 3.
@@ -235,4 +269,5 @@ Warianty klatek 3DMarka i NFS3 odtworzone w `FRAMEBENCH`:
 - `python3 -I tools/tecra/nfs3/carmarun.py NAZWA [-o opcja=wartość]`: Carmageddon 2 Demo od startu do zamknięcia z pomiarem klatki, ok. 1 min.
 - `python3 -I tools/tecra/nfs3/m2kframe.py KATALOG WZÓR -v 0,1,7`: klatka w wariantach dla `FRAMEBENCH.EXE`, z prawdziwymi teksturami (także z `nfsrun.py -t`).
 - `ALPHA0.EXE` (`tools/tecra/bench/alpha0.c`): losowe klatki z mieszaniem, z opcją `alphazero` (z literą `o`: `texopaque`, z teksturami podmienianymi w klatce) i bez niej, porównanie obrazu i bufora Z; `t` mierzy czas, `s` włącza szablon.
+- `BLTLAG.EXE` (`tools/tecra/bench/bltlag.c`): ile mija od początku klatki do jej pojawienia się na ekranie w grze pokazującej klatki przez `Blt`; `j` losowa praca procesora, `c` przez Clipper.
 - `python3 -I tools/tecra/nfs3/framerun.py KATALOG NAZWA [obraz=0,3]`: puszcza je na Tecrze pod strażnikiem i porównuje obrazy z pierwszym wariantem.

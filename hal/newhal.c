@@ -770,6 +770,7 @@ static DWORD vertex_stride(DWORD fvf)
 /* ---------- kick: układ rusza w trakcie klatki (kick.h, docs/46 etap 1) ---------- */
 
 #define CTX_FSAA     0x294u                 /* antyaliasing całej sceny: lista ma czekać do końca sceny */
+#define CTX_FULL     0x284u                 /* 0: w oknie; oryginał synchronizuje wtedy każdy Blt sam */
 #define F5E_NOSTART  0x40u                  /* G+0x5E bit 6: start oryginału w pełnym ekranie nic wtedy nie uruchamia */
 
 static KICK g_kick;
@@ -829,7 +830,20 @@ static void kick_start(void)
     ((void (*)(void))(g_orig + RVA_KICKNEXT))();
 }
 
-static const KICKOPS k_kick = { kick_allowed, kick_ready, kick_ring, kick_close, kick_start };
+/* Listy zamknięte, a jeszcze nieuruchomione; ~0u: nie ten pierścień. */
+static uint32_t kick_closed(void)
+{
+    DWORD nbuf = *(volatile DWORD *)(g_orig + RVA_NBUF), cur = *(volatile DWORD *)(g_orig + RVA_CURBUF);
+    DWORD e = *(volatile DWORD *)(g_orig + RVA_KICKBUF), n;
+
+    if (!cur || !e || nbuf > TRIDICD_LISTS)
+        return ~0u;
+    for (n = 0; e && e != cur && n < nbuf; n++)
+        e = *(volatile DWORD *)(e + 0x14);
+    return e == cur ? n : ~0u;
+}
+
+static const KICKOPS k_kick = { kick_allowed, kick_ready, kick_ring, kick_close, kick_start, kick_closed };
 
 static void kick_params(void)
 {
@@ -2449,6 +2463,34 @@ static void qstat_event(DWORD where)
 }
 
 /* Diagnostyka (docs/11): przy zdarzeniach CALL także zdarzenie BLT dla dużych i przycinanych Blt. */
+/* Czy to Blt pokazuje gotową klatkę: kopia w pamięci karty na co najmniej pół ekranu, z kontekstem w pełnym ekranie. Mniejsze (kursor,
+ * okienka gry, brudne prostokąty) końcem klatki nie są. Przy Clipperze DirectDraw przed kopią na ekran czeka, aż układ skończy to, co
+ * już dostał: kolejka i tak się wtedy nie wydłuża, a część klatki oddana wcześniej wydłużałaby to czekanie (BLTLAG c: 25,5 -> 37 ms). */
+static int blt_presents(const DDHAL_BLTDATA *b)
+{
+    LPDDRAWI_DDRAWSURFACE_LCL d = b->lpDDDestSurface, s = b->lpDDSrcSurface;
+    DWORD c = *(volatile DWORD *)(g_orig + RVA_CTX);
+
+    return c && ctx_dw(c, CTX_FULL) && !b->IsClipped && s && d->lpGbl && !(b->dwFlags & (DDBLT_COLORFILL | DDBLT_DEPTHFILL))
+        && !(s->ddsCaps.dwCaps & DDSCAPS_SYSTEMMEMORY)
+        && (DWORD)(b->rDest.right - b->rDest.left) * (DWORD)(b->rDest.bottom - b->rDest.top) * 2
+           >= (DWORD)d->lpGbl->wWidth * d->lpGbl->wHeight;
+}
+
+static void present(void)
+{
+    TRIDEV_RING *ring = measure_ring();
+    int events = ring && ring->events;
+    DWORD t0 = events ? (DWORD)rdtsc() : 0;
+    DWORD n = events ? kick_closed() : 0, split = g_kick.split;
+
+    kick_present(&g_kick, &k_kick, g_maxq);
+    if (events) {
+        t0 = (DWORD)rdtsc() - t0;
+        measure_event(TRIDEV_T_PRESENT, n, kick_closed(), split, t0);
+    }
+}
+
 /* Blt przy D3D bywa synchronizacją (wgranie tekstury z pamięci systemowej), a na ekran także końcem klatki. */
 static DWORD blt_kick(DDHAL_BLTDATA *b, CB1 orig)
 {
@@ -2462,8 +2504,11 @@ static DWORD blt_kick(DDHAL_BLTDATA *b, CB1 orig)
     kick_after(KICK_2D, had, t0);
     if (shown) {
         kick_frame(&g_kick);
-        if (r == DDHAL_DRIVER_HANDLED && b->ddRVal == DD_OK)
+        if (r == DDHAL_DRIVER_HANDLED && b->ddRVal == DD_OK) {
             gate_after();
+            if (blt_presents(b))
+                present();
+        }
     }
     kick(1);
     return r;
@@ -3148,22 +3193,12 @@ static void set_novsync(int on)
  * ekranie (DOS w pełnym ekranie) rejestrów nie ruszamy. */
 static void trim_queue(void)
 {
-    typedef void (*KICKNEXT)(void);
-    DWORD cur, e, left, nbuf, n = 0;
+    DWORD n;
 
-    if (!g_maxq || (g56() & (F56_BACKGROUND | F56_VGA_DOS | F56_NO_CMDLIST)))
+    if (!g_maxq || (g56() & (F56_BACKGROUND | F56_VGA_DOS | F56_NO_CMDLIST)) || (n = kick_closed()) == ~0u)
         return;
-    nbuf = *(volatile DWORD *)(g_orig + RVA_NBUF);
-    cur = *(volatile DWORD *)(g_orig + RVA_CURBUF);
-    e = *(volatile DWORD *)(g_orig + RVA_KICKBUF);
-    if (!cur || !e || nbuf > TRIDICD_LISTS)
-        return;
-    for (; e && e != cur && n < nbuf; n++)
-        e = *(volatile DWORD *)(e + 0x14);
-    if (e != cur)                           /* nie ten pierścień: nic nie robić */
-        return;
-    for (left = n; left > g_maxq - 1; left--)
-        ((KICKNEXT)(g_orig + RVA_KICKNEXT))();
+    for (; n > g_maxq - 1; n--)
+        kick_start();
 }
 
 #define FLIP_OK_FLAGS (DDFLIP_WAIT | DDFLIP_NOVSYNC | DDFLIP_DONOTWAIT)

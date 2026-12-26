@@ -155,6 +155,9 @@ typedef struct TRIDEV_RING {
                                            od startu Windows: b = wgrania tekstur z samą pełną alfą, c = z przezroczystymi
                                            tekselami, d = niesprawdzone << 16 | przeczytane MB */
 
+#define TRIDEV_T_PRESENT    18u         /* opcja maxq po Blt klatki na ekran przy D3D: a i b = zamknięte listy przed i po, c = 1, gdy
+                                           kopia poprzedniej klatki ruszyła w trakcie tej, d = cykle */
+
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total
  *   "TDEV" bootid n lost, potem n rekordów TRIDEV_REC */
