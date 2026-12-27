@@ -161,6 +161,10 @@ Bit 5 enables the texture color key (certain, `GLDPROBE k`, 2026-12-23): a texel
 | 1 − destination alpha | 0x4D40 |
 | saturated source alpha (as source) | 0x1500, without destination alpha 0x0100 |
 
+**"1 − source color" as the destination factor never reaches 1** (certain, `BLENDTST`, 2026-12-27). With a black source the chip multiplies the destination by 255/256 and truncates, so the darkest levels (1–3 in R and B, 1–15 in G) lose one step. "1 − destination color" with "one" is the same formula without this loss ([47](47-unreal-tournament.md), section 1).
+
+**The x and y coordinates are not rounded to fractions of a pixel** (certain, `EDGETST`, 2026-12-27). Pixel n belongs to a triangle when the left or top edge is at n or before it; at n + 0.000001 it no longer does ([47](47-unreal-tournament.md), section 2).
+
 Code layout (certain, `GLBENCH B`, all 72 pairs on three target formats): bits 10–14 (mask 0x7C00) are the color factor, bits 5–8 (0x01E0) a separate alpha factor.
 
 | Field | 0 | 1 | 2 | 3 | 4 | 5 | “1 −” |

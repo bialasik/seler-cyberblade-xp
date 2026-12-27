@@ -1,8 +1,9 @@
-/* Test dp2_guard z hal/dp2.c na Macu (make -C hal test): losowe strumienie DrawPrimitives2, w których część wierzchołków leży
+/* Test dp2_scan, dp2_edge i dp2_guard z hal/dp2.c na Macu (make -C hal test): losowe strumienie DrawPrimitives2, w których część wierzchołków leży
  * poza zakresem układu. Prosty interpreter rozkłada oryginał i poprawioną kopię na trójkąty, odcinki i punkty. Sprawdza, że:
  * w kopii nic nie wychodzi poza zakres; prymitywy w zakresie są te same co do bajtu i w tej samej kolejności; z przyciętych
  * zostaje dokładnie część w zakresie (pole i środek ciężkości z niezależnego przycinania w double) z właściwymi z, kolorami i
- * teksturami; polecenia stanu się nie zmieniają. AddressSanitizer pilnuje odczytu poza strumieniem, także w uszkodzonych. */
+ * teksturami; polecenia stanu się nie zmieniają. Przed przycinaniem dp2_edge: zmienia wierzchołki trójkątów tuż za krawędzią
+ * ekranu i nic więcej, a dp2_scan zawsze je zgłasza. AddressSanitizer pilnuje odczytu poza strumieniem, także w uszkodzonych. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +26,22 @@ static uint32_t r32(const uint8_t *p) { return r16(p) | r16(p + 2) << 16; }
 static float f(const uint8_t *v, int i) { float x; memcpy(&x, v + 4 * i, 4); return x; }
 static uint32_t up(uintptr_t base, uint32_t off) { return (uint32_t)(((base + off + 3) & ~(uintptr_t)3) - base); }
 
-typedef struct { int n, state, flat, cmd; uint8_t v[3][ST]; } PRIM;     /* state: skrót poleceń stanu dotąd, cmd: numer polecenia */
+typedef struct { int n, state, flat, cmd; uint8_t v[3][ST]; int32_t at[3]; } PRIM;     /* state: skrót poleceń stanu dotąd, cmd: numer polecenia, at: numer w tablicy albo -1 - miejsce w strumieniu */
+
+static int g_edge;
+static unsigned long long g_edges, g_edge_imm;
+
+/* Wartości wokół zera i progu 1/512, także z najmniejszych i ujemnych. */
+static float edge_value(void)
+{
+    static const uint32_t k[] = { 0, 0x80000000, 1, 0x80000001, 0x3AFFFFFF, 0x3B000000, 0x3B000001, 0xBAFFFFFF, 0xBB000000, 0x38800000, 0x3851B717,
+                                  0xBF000000, 0x3F000000, 0x00800000 };
+    float x;
+    memcpy(&x, &k[rnd(sizeof k / sizeof *k)], 4);
+    return x;
+}
+
+static int near_edge(float x) { return x > 0 && x < 1.0f / 512; }
 
 static void vertex(uint8_t *v, int wild)
 {
@@ -39,6 +55,7 @@ static void vertex(uint8_t *v, int wild)
     x[2] = (float)frnd(0, 1); x[3] = (float)w;
     if (!rnd(9)) x[0] = 2047;
     if (!rnd(9)) x[1] = -2048;
+    if (g_edge && !rnd(4)) x[rnd(2)] = edge_value();
     if (wild && !rnd(60)) x[rnd(2)] = rnd(2) ? NAN : INFINITY;
     memcpy(v, x, g_stride);
     for (i = 16; i < 16 + g_cols * 4; i++) v[i] = (uint8_t)rnd(256);
@@ -103,6 +120,7 @@ static int run(const uint8_t *s, uint32_t len, PRIM *pr, int max, uint32_t *end)
                 for (j = 0; j < nv; j++) {
                     if (base == g_vtx && k[j] >= NV) DIE("wierzchołek %u spoza tablicy (polecenie %u)", k[j], p[0]);
                     memcpy(pr[np].v[j], base + k[j] * g_stride, g_stride);
+                    pr[np].at[j] = base == g_vtx ? (int32_t)k[j] : -1 - (int32_t)(base + k[j] * g_stride - s);
                 }
                 np++;
             }
@@ -244,6 +262,47 @@ static int sliver(const PRIM *b, int nb, const PRIM *next, int n)
     return 1;
 }
 
+/* dp2_scan i dp2_edge na strumieniu in; o: prymitywy sprzed zmiany. Zwraca wynik dp2_scan. */
+static int check_edge(const DP2IN *in, DP2WALK *w, uint8_t *cmd)
+{
+    static PRIM o[400], t[400];
+    static uint8_t vtx[NV * ST], ref[NV], old[8000];
+    uint32_t h0, h1, want = 0, moved = 0, got, i;
+    int n, m, x, k, c, r = dp2_scan(in, w), outside = 0;
+
+    n = run(in->cmd, in->len, o, 400, &h0);
+    if (r < 0) DIE("poprawny strumień uznany za nieznany");
+    for (x = 0; x < n; x++) for (k = 0; k < o[x].n; k++) {
+        outside |= off(o[x].v[k]);
+        for (c = 0; c < 2; c++) want |= o[x].n == 3 && near_edge(f(o[x].v[k], c));
+    }
+    if (outside && !(r & DP2_OFF)) DIE("scan nie widzi wierzchołka poza zakresem");
+    if (want && !(r & DP2_EDGE)) DIE("scan nie widzi wierzchołka przy krawędzi");
+    if (!g_edge && !outside && (r & DP2_EDGE)) DIE("scan widzi krawędź, której nie ma");
+    if (!(r & DP2_EDGE)) return r;
+    memcpy(vtx, g_vtx, sizeof vtx); memcpy(old, in->cmd, in->len); memset(ref, 0, sizeof ref);
+    got = dp2_edge(in);
+    m = run(in->cmd, in->len, t, 400, &h1);
+    if (m != n || h0 != h1) DIE("edge zmienia polecenia");
+    for (x = 0; x < n; x++) for (k = 0; k < o[x].n; k++) {
+        if (o[x].n == 3 && o[x].at[k] >= 0) ref[o[x].at[k]] = 1;
+        for (c = 0; c < (int)g_stride / 4; c++) {
+            float a = f(o[x].v[k], c), b = f(t[x].v[k], c);
+            if (o[x].n == 3 && c < 2 && near_edge(a)) { if (memcmp(&b, "\0\0\0\0", 4)) DIE("zostało %g", b); }
+            else if (memcmp(&a, &b, 4) && !(c < 2 && near_edge(a) && b == 0 && o[x].at[k] >= 0)) DIE("zmienione %g na %g", a, b);
+        }
+    }
+    for (i = 0; i < NV; i++)
+        if (!ref[i] && memcmp(vtx + i * g_stride, g_vtx + i * g_stride, g_stride)) DIE("zmieniony wierzchołek %u, którego nie ma w trójkącie", i);
+    for (i = 0; i < NV; i++) moved += memcmp(vtx + i * g_stride, g_vtx + i * g_stride, g_stride) != 0;
+    for (i = 0; i < in->len; i++) if (cmd[i] != old[i]) { want |= 2; break; }
+    if ((got != 0) != ((want & 1) != 0)) DIE("licznik %u, a wierzchołki przy krawędzi: %u", got, want & 1);
+    if (got < moved) DIE("licznik %u, zmienione %u", got, moved);
+    if (dp2_edge(in)) DIE("drugi raz coś zmienia");
+    g_edges += got; g_edge_imm += want >> 1;
+    return r;
+}
+
 int main(int argc, char **argv)
 {
     static PRIM a[400], b[4000];
@@ -260,13 +319,17 @@ int main(int argc, char **argv)
         g_rnd = g_seed * 2654435761u;
         g_cols = rnd(3); g_stride = 16 + 4 * g_cols + 8 * rnd(3);
         wild = rnd(4) != 0;
+        g_edge = rnd(3) == 0;
+        j = (unsigned)g_edge; g_edge &= (int)rnd(2);            /* czasem tylko wierzchołki w strumieniu są przy krawędzi */
         for (i = 0; i < NV; i++) vertex(g_vtx + i * g_stride, wild && !rnd(5));
+        g_edge = (int)j;
         g_p = s; gen(wild); len = (uint32_t)(g_p - s);
         exact = malloc(len + 8); exact += ((uintptr_t)s - (uintptr_t)exact) & 3; memcpy(exact, s, len);
         in.cmd = exact; in.len = len; in.vtx = g_vtx; in.nvtx = NV; in.stride = g_stride;
         cap = rnd(20) ? 65536 : rnd(len + 300) + 1;
         buf = malloc(cap);
-        r = dp2_guard(&in, g_cols, flat0, buf, cap, &out);
+        r = check_edge(&in, &out.w, exact);
+        r = r & DP2_OFF ? dp2_guard(&in, g_cols, flat0, buf, cap, &out) : DP2_SAME;
         na = run(exact, len, a, 400, &ha);
         if (r == DP2_UNKNOWN) DIE("poprawny strumień uznany za nieznany");
         if (r == DP2_FULL) { full++; if (cap == 65536) DIE("brak miejsca w dużym buforze"); goto broken; }
@@ -334,12 +397,15 @@ broken:
             memcpy(bad, exact, n);
             if (n && rnd(2)) bad[rnd(n)] = (uint8_t)rnd(256);
             in.cmd = bad; in.len = n;
-            reject += dp2_guard(&in, g_cols, 0, buf, cap, &out) == DP2_UNKNOWN;
+            r = dp2_scan(&in, &out.w);
+            reject += r == DP2_UNKNOWN;
+            if (r > 0 && (r & DP2_EDGE)) dp2_edge(&in);
+            if (r > 0 && (r & DP2_OFF)) dp2_guard(&in, g_cols, 0, buf, cap, &out);
             free(bad);
         }
         free(buf);
     }
-    printf("guard: %u strumieni, bez zmian %llu, bez miejsca %llu; prymitywów bez zmian %llu, przyciętych %llu, pustych %llu; uszkodzonych odrzuconych %llu\nOK\n",
-           rounds, same, full, good, cut, gone, reject);
+    printf("guard: %u strumieni, bez zmian %llu, bez miejsca %llu; prymitywów bez zmian %llu, przyciętych %llu, pustych %llu; uszkodzonych odrzuconych %llu; przy krawędzi %llu, strumieni z _IMM przy krawędzi %llu\nOK\n",
+           rounds, same, full, good, cut, gone, reject, g_edges, g_edge_imm);
     return 0;
 }

@@ -79,7 +79,7 @@ def analyse(path):
     print("zdarzeń %d, zgubione %d" % (len(ev), lost))
     frames, cur, t0, last = [], {}, None, None
     calls, first = [], None                     # wywołania bieżącej klatki: (początek, koniec, id)
-    detail, opaque, texup, gate, kick, texblt, why, zero, full, copies = [], [], [], [], [], [], [], [], [], []
+    detail, opaque, texup, gate, kick, texblt, why, zero, full, copies, fixed, edges = [], [], [], [], [], [], [], [], [], [], [], []
     flips = any(e[1] == 6 and e[3] & 0xFFFF == FLIP and e[6] == 0 for e in ev)
     shown = False                               # gra bez Flipa (Half-Life): klatkę kończy Blt na ekran
     for seq, typ, tsc, a, b, c, d in ev:
@@ -96,6 +96,10 @@ def analyse(path):
             zero.append((a, b, c, d))
         if typ == 18:                           # maxq przy klatkach pokazywanych przez Blt
             copies.append((a, b, c, d / MHZ))
+        if typ == 19:
+            fixed.append((a, b, c, d))
+        elif typ == 20:
+            edges.append((a, b, c, d))
         if typ == 17:
             full.append((a, b, c, d >> 16, d & 0xFFFF))
         if typ == 14:
@@ -159,6 +163,12 @@ def analyse(path):
     if len(zero) > 1:                           # opcja alphazero: liczniki jak w opaque
         n = [(y - x) / (len(zero) - 1) for x, y in zip(zero[0], zero[-1])]
         print("  alphazero na klatkę: DrawPrimitives2 %.1f, z testem alfa %.1f, poleceń rysowania %.1f, wstawek %.1f" % tuple(n))
+    if len(fixed) > 1:                          # opcja blendfix
+        n = [(y - x) / (len(fixed) - 1) for x, y in zip(fixed[0], fixed[-1])]
+        print("  blendfix na klatkę: DrawPrimitives2 %.1f, poprawione %.1f, poleceń rysowania %.1f, nieudane %.1f" % tuple(n))
+    if len(edges) > 1:                          # opcja edgefix
+        n = [(y - x) / (len(edges) - 1) for x, y in zip(edges[0], edges[-1])]
+        print("  edgefix na klatkę: DrawPrimitives2 %.1f, poprawione %.1f, wierzchołków %.1f, nieudane %.1f" % tuple(n))
     if len(full) > 1:                           # opcja texopaque
         print("  texopaque na klatkę: poleceń rysowania bez mieszania %.1f; tekstury od startu Windows: nieprzezroczyste %d, "
               "inne %d, niesprawdzone %d, przeczytane %d MB" % (((full[-1][0] - full[0][0]) / (len(full) - 1),) + full[-1][1:]))

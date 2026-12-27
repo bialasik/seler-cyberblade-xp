@@ -224,6 +224,13 @@ stratę (`alpha_test` w `glide/cb.c`).
 | 1 − alfa celu | 0x4D40 |
 | alfa źródła z nasyceniem (jako źródło) | 0x1500, bez alfy celu 0x0100 |
 
+**„1 − kolor źródła” jako współczynnik celu nie dochodzi do 1** (pewne, `BLENDTST`, 27.12.2026). Przy czarnym źródle układ mnoży cel przez
+255/256 i ucina ułamek, więc najciemniejsze stopnie (1–3 w R i B, 1–15 w G) tracą po jednym. Para „1 − kolor celu” z „jeden” daje ten
+sam rachunek bez tej straty ([47](47-unreal-tournament.md) p. 1).
+
+**Współrzędne x i y nie są zaokrąglane do ułamków piksela** (pewne, `EDGETST`, 27.12.2026). Piksel n należy do trójkąta, gdy lewa albo górna
+krawędź jest w n albo przed nim; przy n + 0,000001 już nie ([47](47-unreal-tournament.md) p. 2).
+
 Budowa kodu (pewne, `GLBENCH B`, wszystkie 72 pary na trzech formatach celu): bity 10–14
 (maska 0x7C00) to współczynnik koloru, a bity 5–8 (0x01E0) osobny współczynnik alfy.
 

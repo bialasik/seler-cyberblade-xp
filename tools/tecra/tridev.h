@@ -158,6 +158,13 @@ typedef struct TRIDEV_RING {
 #define TRIDEV_T_PRESENT    18u         /* opcja maxq po Blt klatki na ekran przy D3D: a i b = zamknięte listy przed i po, c = 1, gdy
                                            kopia poprzedniej klatki ruszyła w trakcie tej, d = cykle */
 
+#define TRIDEV_T_BLENDFIX   19u         /* opcja blendfix, tak jak OPAQUE: a = wywołania DrawPrimitives2, b = z nich z zamienioną parą
+                                           współczynników, c = polecenia rysowania z tą parą, d = wywołania, których nie
+                                           udało się poprawić */
+#define TRIDEV_T_EDGEFIX    20u         /* opcja edgefix, tak jak OPAQUE: a = wywołania DrawPrimitives2, b = z nich z wierzchołkami tuż za
+                                           krawędzią ekranu, c = wierzchołki dosunięte do krawędzi, d = wywołania z tablicą
+                                           wierzchołków za dużą na kopię */
+
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total
  *   "TDEV" bootid n lost, potem n rekordów TRIDEV_REC */

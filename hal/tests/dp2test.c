@@ -2,7 +2,7 @@
  * interpreter, osobno oryginał i kopię z dp2_blend. Kolejne rysowania muszą mieć te same polecenia,
  * wierzchołki i stan; różnić może się tylko mieszanie z ditheringiem, wyłączone tam, gdzie wszystkie
  * wierzchołki mają alfę 255, a tekstury nie ma albo jest cała nieprzezroczysta i nic innego nie wpływa na alfę, oraz test alfa > 0, dołożony tam, gdzie piksel z alfą 0
- * niczego nie zmienia. Stan na końcu i dla poleceń innych niż rysowanie musi
+ * niczego nie zmienia, i para ONE z INVSRCCOLOR zamieniona na równoważną INVDESTCOLOR z ONE (DP2_SCREEN). Stan na końcu i dla poleceń innych niż rysowanie musi
  * być stanem gry. AddressSanitizer pilnuje odczytu poza strumieniem, także w uszkodzonych. Pola muszą
  * zgadzać się z policzonymi tutaj, a bramka (dp2_gate_*) zasypiać tylko tam, gdzie sprawdzanie się nie opłaca. */
 #include <math.h>
@@ -27,7 +27,7 @@ typedef struct { uint32_t rs[64], tss[3][32], h, bu, bv; int tex; } CTX;    /* p
 static int full_tex(void *u, uint32_t h) { return u == (void *)&full_tex && h && h < 50 && FULL(h); }
 typedef struct {
     uint8_t op;
-    uint32_t at, len, blend, dither, tex, keep, src, dst, edge, nv, amin, px, zbuf, sten, atest, aref, afunc;
+    uint32_t at, len, blend, dither, tex, keep, src, dst, edge, nv, amin, px, zbuf, sten, atest, aref, afunc, late;
     uint8_t body[600];
 } EV;
 
@@ -104,7 +104,7 @@ static uint32_t area(const uint8_t *a, const uint8_t *b, const uint8_t *c)
 /* Wykonuje strumień; zwraca liczbę zdarzeń (rysowania i polecenia, które widzą stan). */
 static int run(CTX *c, const uint8_t *s, uint32_t len, EV *ev, int max)
 {
-    uint32_t o = 0, n, k, sz, i;
+    uint32_t o = 0, n, k, sz, i, late = 0;      /* late: po bloku stanów, którego parser nie zna */
     int ne = 0;
 
     while (o < len) {
@@ -142,6 +142,7 @@ static int run(CTX *c, const uint8_t *s, uint32_t len, EV *ev, int max)
         case 32: case 40: case 41: case 43: sz = 4 + 8 * n; break;
         case 38: sz = 4 + 36 * n; break;
         case 42: sz = 20 + 16 * n; break;
+        case 39: sz = 4 + 12 * n; break;            /* sam blok wykonujemy po zapisaniu stanu, który zastał */
         default: DIE("interpreter: polecenie %u przy %u", p[0], o);
         }
         for (i = 0; i < ni; i++) {
@@ -157,6 +158,7 @@ static int run(CTX *c, const uint8_t *s, uint32_t len, EV *ev, int max)
             e->zbuf = c->rs[14]; e->sten = c->rs[52];
             e->atest = c->rs[15] != 0; e->aref = c->rs[24]; e->afunc = c->rs[25];
             e->px = 0;
+            e->late = late;
             if (n && (p[0] == 3 || (p[0] >= 18 && p[0] <= 23) || p[0] == 26))
                 for (i = 0; i < n; i++) {
                     int fan = p[0] == 21 || p[0] == 22 || p[0] == 23, l = p[0] == 3 || p[0] == 18 || p[0] == 26;
@@ -171,6 +173,13 @@ static int run(CTX *c, const uint8_t *s, uint32_t len, EV *ev, int max)
             if (p[0] == 23)                 /* bez bajtów dopełnienia */
                 memcpy(e->body + 8, s + imm, sizeof e->body - 8 < (n + 2) * g_stride ? sizeof e->body - 8 : (n + 2) * g_stride);
         }
+        if (p[0] == 39)
+            for (late = 1, i = 0; i < n; i++) {
+                uint32_t v = r32(p + 8 + 12 * i);
+                if (v & 1) set_rs(c, 19, v >> 4 & 15);
+                if (v & 2) set_rs(c, 20, v >> 8 & 15);
+                if (v & 4) set_rs(c, 27, v >> 12 & 1);
+            }
         o += sz;
     }
     if (o != len) DIE("strumień kończy się przy %u zamiast %u", o, len);
@@ -197,15 +206,17 @@ static void vertex(uint32_t alpha)
     place(g_p - g_stride);
 }
 
+static int g_rich;                  /* strumienie, w których para ONE z INVSRCCOLOR jest częsta */
 static void rs(void)
 {
     static const uint32_t id[] = { 1, 19, 20, 21, 26, 27, 27, 40, 7, 22, 14, 14, 15, 15, 24, 25, 52, 3, 44, 45 };
     uint32_t n = rnd(4), i, k;
     p8(8); p8(0); p16(n);
     for (i = 0; i < n; i++) {
-        k = id[rnd(20)];
+        k = g_rich && rnd(2) ? 19 + rnd(2) : id[rnd(20)];
         p32(k);
-        p32(k == 1 ? (rnd(2) ? 0 : rnd(60)) : k == 19 ? (rnd(4) ? 5 : 2) : k == 20 ? (rnd(4) ? 6 : 2 + rnd(2))
+        if (g_rich && (k == 19 || k == 20) && rnd(4)) { p32(k == 19 ? 2 : 4); continue; }
+        p32(k == 1 ? (rnd(2) ? 0 : rnd(60)) : k == 19 ? (rnd(4) ? 5 : 2) : k == 20 ? (rnd(2) ? 6 : rnd(3) ? 4 : 2 + rnd(2))
             : k == 15 ? !rnd(4) : k == 24 ? (rnd(3) ? rnd(256) : rnd(4) ? 0 : 256 + rnd(9)) : k == 25 ? rnd(10) : k == 52 ? !rnd(6)
             : k == 3 || k == 44 || k == 45 ? (rnd(9) ? 1 + rnd(3) : 4) : k == 40 ? !rnd(8) : k == 27 ? rnd(4) != 0 : k == 21 ? rnd(9) : rnd(3));
     }
@@ -245,7 +256,11 @@ static void gen(int opaque)
         case 19: p8(rnd(2) ? 28 : 41); if (g_p[-1] == 28) { p8(0); p16(1); for (i = 0; i < 4; i++) p32(i); }
                  else { p8(0); p16(1); p32(1); p32(2); } break;
         case 20: p8(31); p8(0); p16(1); p32(7); p16(0); p16(n); for (i = 0; i < n; i++) p32(i); break;
-        case 21: p8(15 + rnd(2)); p8(0); p16(n); p16(rnd(20)); break;
+        case 21:
+            if (rnd(4)) { p8(15 + rnd(2)); p8(0); p16(n); p16(rnd(20)); break; }
+            n = rnd(3); p8(39); p8(0); p16(n);
+            for (i = 0; i < n; i++) { p32(3); p32(rnd(8) | (rnd(2) ? 2 : 5) << 4 | (rnd(2) ? 4 : 6) << 8 | (rnd(3) != 0) << 12); p32(1); }
+            break;
         }
     }
 }
@@ -355,9 +370,9 @@ static void long_prims(void)
 int main(int argc, char **argv)
 {
     static EV e0[64], e1[64];
-    unsigned rounds = argc > 1 ? (unsigned)atoi(argv[1]) : 200000, i, k;
-    unsigned long long draws = 0, off = 0, could = 0, on = 0, zcould = 0, changed = 0, broken = 0, full = 0, px, zpx, pixels = 0, tprims = 0, tcould = 0;
-    unsigned mine;
+    unsigned rounds = argc > 1 ? (unsigned)atoi(argv[1]) : 300000, i, k;
+    unsigned long long draws = 0, off = 0, could = 0, on = 0, zcould = 0, changed = 0, broken = 0, full = 0, px, zpx, pixels = 0, tprims = 0, tcould = 0, son = 0, scould = 0, swapped;
+    unsigned mine, saved = 0;
 
     gate();
     long_prims();
@@ -371,6 +386,7 @@ int main(int argc, char **argv)
 
         g_rnd = g_seed * 2654435761u;
         opaque = rnd(3) != 0;
+        g_rich = !rnd(3);
         g_stride = 0x14 + 4 * rnd(2) + 8 * rnd(3);
         g_vtx = malloc(NV * g_stride);
         for (i = 0; i < NV * g_stride; i++) g_vtx[i] = (uint8_t)rnd(256);
@@ -380,9 +396,10 @@ int main(int argc, char **argv)
         c.tss[0][1] = 1 + rnd(4);
         c.tss[0][4] = rnd(5) ? 2 + rnd(5) : rnd(20); c.tss[0][5] = rnd(5) ? 2 : rnd(5) | rnd(4) << 4; c.tss[0][6] = rnd(5) ? rnd(2) : rnd(5) | rnd(4) << 4;
         c.tss[1][1] = rnd(6) ? 1 : 4; c.bu = !rnd(20); c.bv = !rnd(20);
-        c.rs[19] = rnd(4) ? 5 : 2; c.rs[20] = rnd(4) ? 6 : 1 + rnd(2); c.rs[26] = rnd(2); c.rs[27] = rnd(4) != 0;
+        c.rs[19] = rnd(4) ? 5 : 2; c.rs[20] = rnd(3) ? 6 : 1 + rnd(4); c.rs[26] = rnd(2); c.rs[27] = rnd(4) != 0;
         c.rs[7] = rnd(2); c.rs[14] = rnd(2); c.rs[15] = !rnd(4); c.rs[24] = rnd(3) ? 0 : rnd(300); c.rs[25] = rnd(8) ? 8 : rnd(9);
-        what = rnd(2) ? DP2_OPAQUE | DP2_ZERO | DP2_TEX : rnd(8);
+        if (g_rich && rnd(2)) { c.rs[19] = 2; c.rs[20] = 4; }
+        what = rnd(2) ? DP2_OPAQUE | DP2_ZERO | DP2_TEX | DP2_SCREEN : rnd(16);
         if (rnd(3)) { c.tex = 1; c.h = c.tss[0][0] = 1 + rnd(9); if (rnd(2)) c.rs[1] = c.h; }
         raw = malloc(20000);
         shift = rnd(4);
@@ -399,7 +416,8 @@ int main(int argc, char **argv)
         r = dp2_blend(&in, &st, what, buf, cap, &out);
         a = b = c;
         n0 = run(&a, exact, len, e0, 64);
-        if (r == DP2_UNKNOWN) DIE("poprawny strumień uznany za nieznany");
+        for (k = i = 0; i < (unsigned)n0; i++) k |= e0[i].op == 39;     /* blok stanów */
+        if ((r == DP2_UNKNOWN) != (k && !(what & DP2_SCREEN)) && r != DP2_FULL) DIE("poprawny strumień uznany za nieznany albo odwrotnie");
         if (r == DP2_FULL) { full++; if (cap == 20000) DIE("brak miejsca w dużym buforze"); }
         if (r == DP2_CHANGED) {
             changed++;
@@ -413,6 +431,7 @@ int main(int argc, char **argv)
             memcpy(e1, e0, sizeof e0);
             n1 = n0;
         }
+        swapped = 0;
         for (mine = px = zpx = i = 0; i < (unsigned)n0; i++) {
             EV *x = &e0[i], *y = &e1[i];
             int solid = x->nv && x->amin == 255 && x->blend && x->src == 5 && x->dst == 6 && !x->edge
@@ -421,8 +440,9 @@ int main(int argc, char **argv)
             int zero = x->nv && x->op < 28 && x->blend && x->src == 5 && (x->dst == 6 || x->dst == 2) && !x->edge
                 && !x->atest && !x->zbuf && !x->sten && x->aref < 256 && x->afunc >= 1 && x->afunc <= 8;
             int isoff = x->blend && !y->blend, ison = !x->atest && y->atest;
+            int scr = x->nv && x->op < 28 && x->blend && x->src == 2 && x->dst == 4 && !x->edge, isscr = x->src != y->src || x->dst != y->dst;
             if (x->op != y->op || x->len != y->len || memcmp(x->body, y->body, sizeof x->body)) DIE("inne polecenie %u", i);
-            if (x->tex != y->tex || x->src != y->src || x->dst != y->dst || x->edge != y->edge || x->zbuf != y->zbuf || x->sten != y->sten) DIE("inny stan przy %u", i);
+            if (x->tex != y->tex || x->edge != y->edge || x->zbuf != y->zbuf || x->sten != y->sten) DIE("inny stan przy %u", i);
             if (r == DP2_CHANGED && dp2_src_offset(&out, y->at) != x->at)
                 DIE("przesunięcie %u -> %u zamiast %u", y->at, dp2_src_offset(&out, y->at), x->at);
             if (x->nv || x->op > 27) {              /* bez trójkątów stan jest obojętny */
@@ -432,13 +452,26 @@ int main(int argc, char **argv)
                 if (!ison && (x->atest != y->atest || x->aref != y->aref || x->afunc != y->afunc)) DIE("test alfa gry zmieniony przy %u", i);
                 if (ison && !(what & DP2_ZERO)) DIE("poprawka, o którą nikt nie prosił, przy %u", i);
             }
+            /* Przy wyłączonym mieszaniu współczynniki rysowania są obojętne. */
+            if (isscr && (y->src != 10 || y->dst != 2 || !(what & DP2_SCREEN) || !(scr || (x->op < 28 && (!x->blend || !x->nv))))) DIE("para %u, %u zamiast %u, %u przy %u (op %u)", y->src, y->dst, x->src, x->dst, i, x->op);
+            if (scr && !x->late && r >= 0 && (what & DP2_SCREEN)) { scould++; if (!isscr) DIE("para niezamieniona przy %u", i); }
+            son += scr && isscr; swapped += scr && isscr;
+            if (x->late && (isoff || ison)) DIE("oszczędzanie po bloku stanów przy %u", i);
             if (isoff && x->nv) px += x->px;
             if (ison && x->nv) zpx += x->px;
+            free_ = free_ && !x->late; texd = texd && !x->late; zero = zero && !x->late;
             draws++; off += isoff && x->nv; could += free_ && r >= 0; tprims += isoff && x->nv && x->tex; tcould += texd && r >= 0 && (what & DP2_TEX);
             if (isoff && x->nv && x->tex) mine++;
             on += ison && x->nv && x->tex; zcould += zero && x->tex && !isoff && r >= 0 && (what & DP2_ZERO);
         }
         if (r == DP2_CHANGED && (out.px != px || out.zpx != zpx)) DIE("pole %u i %u zamiast %llu i %llu", out.px, out.zpx, px, zpx);
+        {
+            static DP2WALK w;
+            if (!dp2_walk(exact, len, g_stride, &w)) DIE("przegląd nieudany");
+            if (swapped && !dp2_screen(exact, &w, c.rs[19], c.rs[20])) DIE("dp2_screen pominąłby %llu poleceń", swapped);
+            if (r == DP2_CHANGED && out.sprims < swapped) DIE("zamienionych %u, policzonych %llu", out.sprims, swapped);
+            saved += !dp2_screen(exact, &w, c.rs[19], c.rs[20]);
+        }
         if (r == DP2_CHANGED && out.tprims != mine) DIE("poleceń z teksturą %u zamiast %u", out.tprims, mine);
         pixels += px;
         /* Uszkodzony strumień: obcięty albo z losowym bajtem; ma tylko nie czytać poza końcem. */
@@ -458,9 +491,11 @@ int main(int argc, char **argv)
     printf("%u strumieni, zmienionych %llu, bez miejsca %llu, uszkodzonych odrzuconych %llu\n", rounds, changed, full, broken);
     printf("%llu poleceń ze stanem, mieszanie wyłączone w %llu z %llu możliwych, test alfa dołożony w %llu z %llu\n", draws, off, could, on, zcould);
     printf("średnie pole w zmienionym strumieniu %llu pikseli\n", changed ? pixels / changed : 0);
+    printf("para zamieniona w %llu poleceniach (pewnych %llu), strumieni bez przeglądania dla niej %u\n", son, scould, saved);
+    if (!scould || son < scould || saved < rounds / 5) DIE("za mało zamian albo pominięć");
     printf("z teksturą bez mieszania %llu z %llu możliwych\n", tprims, tcould);
     if (off * 100 < could * 95 || !off) DIE("za mało wyłączonych");
-    if (tprims * 100 < tcould * 90 || tprims < rounds / 20) DIE("za mało wyłączonych z teksturą");
+    if (tprims * 100 < tcould * 90 || tprims < rounds / 25) DIE("za mało wyłączonych z teksturą");
     if (on != zcould || !on) DIE("test alfa nie wszędzie, gdzie wolno");
     puts("OK");
     return 0;

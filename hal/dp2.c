@@ -1,5 +1,5 @@
 /* Poprawki strumienia poleceń DrawPrimitives2, zanim dostanie go oryginał (dp2.h): bez zbędnego mieszania
- * (dp2_blend, docs/44, krok 3 i docs/46, etap 3) i z trójkątami w zakresie współrzędnych układu (dp2_guard, na końcu
+ * (dp2_blend, docs/44, krok 3 i docs/46, etap 3) i z trójkątami w zakresie współrzędnych układu (dp2_guard i dp2_edge, na końcu
  * pliku, docs/45).
  *
  * dp2_blend, DP2_OPAQUE:
@@ -16,7 +16,12 @@
  * dp2_blend, DP2_ZERO:
  * Przy mieszaniu SRCALPHA z INVSRCALPHA albo ONE piksel z alfą 0 zostawia cel bez zmian, ale układ i tak go czyta i
  * zapisuje. Test alfa > 0 takie piksele odrzuca. Wolno go dołożyć tylko, gdy gra sama testu nie używa, a odrzucony piksel
- * nie zmieniłby też Z ani szablonu. Sam ZENABLE=0 nie wystarcza: układ zapisuje Z także wtedy (ALPHA0.EXE). Dithering jest przy mieszaniu wyłączony (jak wyżej), więc naprawdę nic nie znika. */
+ * nie zmieniłby też Z ani szablonu. Sam ZENABLE=0 nie wystarcza: układ zapisuje Z także wtedy (ALPHA0.EXE). Dithering jest przy mieszaniu wyłączony (jak wyżej), więc naprawdę nic nie znika.
+ *
+ * dp2_blend, DP2_SCREEN (docs/47):
+ * ONE z INVSRCCOLOR to s + d(1 - s). Układ liczy d(1 - s) z ułamkiem, który dla s = 0 daje 255/256 zamiast 1, więc czarne tło
+ * tekstury zabiera ciemnemu obrazowi jeden stopień w każdym kanale i widać jej prostokąt. INVDESTCOLOR z ONE to s(1 - d) + d,
+ * czyli to samo, a ONE układ liczy dokładnie. Odwrotnych par (samo INVSRCCOLOR przy celu) nie da się tak zamienić. */
 #include <string.h>
 #include "dp2.h"
 
@@ -39,7 +44,8 @@ enum {
     TOP_SELECTARG1 = 2, TOP_SELECTARG2 = 3, TOP_MODULATE = 4, TOP_MODULATE2X = 5, TOP_MODULATE4X = 6,
     TOP_LEGACY = 0x100,                     /* nasze: alfa według TEXTUREMAPBLEND */
     ARG_TEXTURE = 2, ARG_REPLICATE = 0x20,
-    TSS_TEXTUREMAP = 0, TSS_COLOROP = 1, TOP_DISABLE = 1, BLEND_ONE = 2, BLEND_SRCALPHA = 5, BLEND_INVSRCALPHA = 6,
+    TSS_TEXTUREMAP = 0, TSS_COLOROP = 1, TOP_DISABLE = 1, BLEND_ONE = 2, BLEND_INVSRCCOLOR = 4, BLEND_SRCALPHA = 5, BLEND_INVSRCALPHA = 6,
+    BLEND_INVDESTCOLOR = 10,
     CMP_GREATER = 5
 };
 
@@ -421,13 +427,41 @@ static int zero_useless(const DP2STATE *s)
         && s->aref <= 0xFF && s->afunc - 1u < 8u;
 }
 
+/* Rysowanie z tą parą dostaje jej równoważnik. Przy wyłączonym mieszaniu współczynniki są obojętne. */
+static int screen_pair(const DP2STATE *s)
+{
+    return s->blend && s->src == BLEND_ONE && s->dst == BLEND_INVSRCCOLOR && !s->edge;
+}
+
+int dp2_screen(const uint8_t *cmd, const DP2WALK *w, uint32_t src, uint32_t dst)
+{
+    uint32_t i, n, one = src == BLEND_ONE, inv = dst == BLEND_INVSRCCOLOR;
+
+    if (!(w->flags & DP2_STATE))
+        return one && inv;
+    if (w->nstate > DP2_MAXSTATE)
+        return 1;                   /* nie wszystkie zapamiętane */
+    for (i = 0; !(one && inv) && i < w->nstate; i++) {
+        const uint8_t *p = cmd + (w->state[i] & ~DP2_DREW);
+        if (p[0] != OP_RENDERSTATE)
+            continue;               /* blok stanów (STATESET) dp2_blend i tak traktuje jako nieznany */
+        for (n = rd16(p + 2), p += 4; n--; p += 8) {
+            uint32_t id = rd32(p);
+            one |= id == RS_SRCBLEND && rd32(p + 4) == BLEND_ONE;
+            inv |= id == RS_DESTBLEND && rd32(p + 4) == BLEND_INVSRCCOLOR;
+        }
+    }
+    return one && inv;
+}
+
 typedef struct WALK {
     const uint8_t *done;            /* dotąd przepisane */
     uint8_t *o, *end;               /* miejsce zapisu i koniec bufora */
     DP2OUT *out;
+    uint32_t saves;                 /* wstawki, które mają oszczędzać (DP2_MAXSAVE) */
 } WALK;
 
-enum { M_GAME, M_OPAQUE, M_ZERO };  /* czym stan oryginału różni się teraz od stanu gry */
+enum { M_GAME, M_OPAQUE, M_ZERO, M_SCREEN };    /* czym stan oryginału różni się teraz od stanu gry */
 
 static uint32_t put(uint8_t *o, uint32_t n, uint32_t id, uint32_t v)
 {
@@ -445,6 +479,8 @@ static int insert(WALK *w, const uint8_t *p, int from, int to, const DP2STATE *s
 
     if (w->out->nins >= DP2_MAXINS || n + DP2_INSMAX > (uint32_t)(w->end - o))
         return 0;
+    if ((from | to) != M_SCREEN && w->saves++ >= DP2_MAXSAVE)
+        return 0;
     memcpy(o, w->done, n);
     o += n;
     w->done = p;
@@ -456,6 +492,10 @@ static int insert(WALK *w, const uint8_t *p, int from, int to, const DP2STATE *s
         k = put(o, k, RS_ALPHAREF, to == M_ZERO ? 0 : s->aref);
         k = put(o, k, RS_ALPHAFUNC, to == M_ZERO ? CMP_GREATER : s->afunc);
         k = put(o, k, RS_ALPHATESTENABLE, to == M_ZERO ? 1 : s->atest);
+    }
+    if (from == M_SCREEN || to == M_SCREEN) {
+        k = put(o, k, RS_SRCBLEND, to == M_SCREEN ? BLEND_INVDESTCOLOR : s->src);
+        k = put(o, k, RS_DESTBLEND, to == M_SCREEN ? BLEND_ONE : s->dst);
     }
     wr32(o, OP_RENDERSTATE | k << 16);
     w->out->ins[w->out->nins] = (uint32_t)(o - w->out->cmd);
@@ -472,7 +512,7 @@ int dp2_blend(const DP2IN *in, const DP2STATE *start, uint32_t what, uint8_t *bu
     WALK w;
     int mode = M_GAME;
 
-    out->nins = out->prims = out->tprims = out->tris = out->px = out->zprims = out->zpx = out->len = 0;
+    out->nins = out->prims = out->tprims = out->tris = out->px = out->zprims = out->zpx = out->sprims = out->len = 0;
     if (cap < 4)
         return DP2_FULL;
     /* Wstawki mają długość podzielną przez 4, więc wyrównanie poleceń _IMM zostaje. */
@@ -481,24 +521,35 @@ int dp2_blend(const DP2IN *in, const DP2STATE *start, uint32_t what, uint8_t *bu
     w.o = out->cmd;
     w.end = buf + cap;
     w.out = out;
+    w.saves = 0;
     while (p < end) {
         uint32_t left = (uint32_t)(end - p);
         int want = mode;            /* zostaje, dopóki następne polecenie nie zależy od zmienionego stanu */
 
         size = left < 4 ? 0 : dp2_op_size(p, left, in->stride);
-        if (!size || size > left || p[0] == OP_STATESET)    /* blok stanów zmienia stan poza strumieniem */
+        if (!size || size > left || (p[0] == OP_STATESET && !(what & DP2_SCREEN)))  /* blok stanów zmienia stan poza strumieniem */
             return DP2_UNKNOWN;
         n = rd16(p + 2);
         if (p[0] == OP_RENDERSTATE) {
+            uint32_t both = 0;
             for (i = 0; mode && i < n; i++) {
                 uint32_t id = rd32(p + 4 + i * 8);
+                if (mode == M_SCREEN) {
+                    if (id - RS_SRCBLEND < 2) {
+                        both |= id - RS_SRCBLEND + 1;
+                        want = M_GAME;
+                    }
+                    continue;
+                }
                 if (mode == M_OPAQUE ? id == RS_ALPHABLENDENABLE || id == RS_DITHERENABLE
                                      : id == RS_ALPHATESTENABLE || id == RS_ALPHAREF || id == RS_ALPHAFUNC)
                     want = M_GAME;
             }
+            if (both == 3)
+                mode = M_GAME;      /* gra sama ustawia oba współczynniki: nie ma czego przywracać */
         } else if (dp2_flags(p[0]) & DP2_DRAW) {
             if (n) {
-                want = M_GAME;
+                want = mode == M_SCREEN && !s.blend ? M_SCREEN : M_GAME;
                 if (blend_useless(in, &s, what) && prim_opaque(in, p, &tris)) {
                     want = M_OPAQUE;
                     out->prims++;
@@ -509,6 +560,9 @@ int dp2_blend(const DP2IN *in, const DP2STATE *start, uint32_t what, uint8_t *bu
                     want = M_ZERO;
                     out->zprims++;
                     out->zpx = add_px(out->zpx, prim_px(in, p));
+                } else if ((what & DP2_SCREEN) && screen_pair(&s)) {
+                    want = M_SCREEN;
+                    out->sprims++;
                 }
             }
         } else if (p[0] != OP_TEXTURESTAGESTATE) {
@@ -525,6 +579,13 @@ int dp2_blend(const DP2IN *in, const DP2STATE *start, uint32_t what, uint8_t *bu
         else if (p[0] == OP_TEXTURESTAGESTATE)
             for (i = 0; i < n; i++)
                 stage_state(&s, rd16(p + 4 + i * 8), rd16(p + 6 + i * 8), rd32(p + 8 + i * 8));
+        else if (p[0] == OP_STATESET) {
+            /* Dalej znamy tylko to, co gra ustawi sama: parę dopiero po ustawieniu obu współczynników, reszty wcale.
+             * Mieszanie uznajemy za włączone, bo przy wyłączonym para jest obojętna. */
+            what = DP2_SCREEN;
+            s.src = s.dst = s.edge = 0;
+            s.blend = 1;
+        }
         p += size;
     }
     if (!out->nins)
@@ -548,15 +609,21 @@ uint32_t dp2_src_offset(const DP2OUT *out, uint32_t off)
     return off - sub;
 }
 
-/* ---- Pas ochronny (dp2_guard, docs/45) ----
+/* ---- Pas ochronny (dp2_guard, docs/45) i krawędź ekranu (dp2_edge, docs/47) ----
  *
  * Układ staje na trójkącie, którego wierzchołek leży dalej niż ok. 2050 pikseli od początku ekranu (2049 jeszcze
  * rysuje, 2056 już nie). HAL zgłasza zakres -2048..2047 i runtime do niego przycina to, co sam przekształca, ale
- * wierzchołków gotowych (XYZRHW) z gry nie rusza. Takie trójkąty przycinamy tutaj. */
+ * wierzchołków gotowych (XYZRHW) z gry nie rusza. Takie trójkąty przycinamy tutaj.
+ *
+ * Układ nie zaokrągla współrzędnych do ułamków piksela: krawędź w 0,00001 już nie zakrywa piksela 0. Gry, które same przycinają
+ * trójkąty do ekranu, dają tam takie wartości i zostaje szpara. Karty z epoki zaokrąglały do 1/16-1/256 piksela, więc wszystko
+ * bliżej zera niż 1/512 trafiało u nich w zero. Prawa i dolna krawędź nie mają tego kłopotu: piksel o numerze równym szerokości
+ * ekranu nie istnieje. */
 
 #define GUARD_MIN  (-2048.0f)
 #define GUARD_MAX  2047.0f
 #define GUARD_BITS 0x45000000u          /* 2048.0f: do tej wartości bez zmian, bo runtime sam daje -2048 */
+#define EDGE_BITS  0x3B000000u          /* 1/512 */
 #define MAXSTRIDE  128u
 
 typedef uint32_t __attribute__((aligned(1), may_alias)) u32u;
@@ -571,15 +638,47 @@ static inline uint32_t off_bits(const uint8_t *v)
     return (GUARD_BITS - (LD(v) & 0x7FFFFFFFu)) | (GUARD_BITS - (LD(v + 4) & 0x7FFFFFFFu));
 }
 
-static int any_off(const uint8_t *v, uint32_t n, uint32_t stride)
+/* Bit 31, gdy x albo y leży między 0 a 1/512 bez końców: x - 1/512 jest wtedy ujemne jako liczba całkowita, a -x też tylko dla
+ * dodatnich i różnych od zera. */
+static inline uint32_t edge_bits(const uint8_t *v)
 {
-    uint32_t bad = 0;
+    uint32_t x = LD(v), y = LD(v + 4);
 
-    while (n--) {
+    return ((x - EDGE_BITS) & (0u - x)) | ((y - EDGE_BITS) & (0u - y));
+}
+
+/* Sito dla obu naraz, tańsze od samego off_bits: bity FAR_MASK są zerami, gdy |x| i |y| leżą między 1/32 (bez końca) a 2048 (z
+ * końcem). Prawie wszystkie wierzchołki się w tym mieszczą, więc dokładnie liczymy tylko wywołania, w których coś w sicie zostało. */
+#define FAR_BASE 0x3D000001u
+#define FAR_MASK 0xF8000000u
+
+static inline uint32_t far_bits(const uint8_t *v)
+{
+    return ((LD(v) & 0x7FFFFFFFu) - FAR_BASE) | ((LD(v + 4) & 0x7FFFFFFFu) - FAR_BASE);
+}
+
+static inline int scan_bits(uint32_t bad, uint32_t edge)
+{
+    return (int)(bad >> 31) * DP2_OFF | (int)(edge >> 31) * DP2_EDGE;
+}
+
+static int run_scan(const uint8_t *v, uint32_t n, uint32_t stride)
+{
+    uint32_t bad = 0, edge = 0, i;
+    const uint8_t *q = v;
+
+    for (i = n; i; i--) {
+        bad |= far_bits(q);
+        q += stride;
+    }
+    if (!(bad & FAR_MASK))
+        return 0;
+    for (bad = 0; n--;) {
         bad |= off_bits(v);
+        edge |= edge_bits(v);
         v += stride;
     }
-    return (int)(bad >> 31);
+    return scan_bits(bad, edge);
 }
 
 static int is_imm(uint8_t op)
@@ -637,50 +736,90 @@ static const uint8_t *imm_vtx(const uint8_t *p)
     return p + up4(p, p[0] == OP_TRIANGLEFAN_IMM ? 8 : 4);
 }
 
-/* Czy polecenie rysuje coś poza zakresem. Numerów spoza tablicy nie oceniamy: oryginał też ich nie sprawdza. */
-static int op_off(const DP2IN *in, const uint8_t *p)
+/* DP2_OFF i DP2_EDGE jednego polecenia. Numerów spoza tablicy nie oceniamy: oryginał też ich nie sprawdza. */
+static int op_scan(const DP2IN *in, const uint8_t *p)
 {
-    uint32_t i, k, n = vcount(p), bad = 0;
+    uint32_t i, k, n = vcount(p), bad = 0, edge = 0;
+    int r = 0;
 
     if (is_imm(p[0]))
-        return any_off(imm_vtx(p), n, in->stride);
+        return run_scan(imm_vtx(p), n, in->stride);
     if (p[0] == OP_POINTS) {
         for (i = 0, n = rd16(p + 2); i < n; i++) {
             uint32_t cnt = rd16(p + 4 + i * 4), first = rd16(p + 6 + i * 4);
             if (first < in->nvtx)
-                bad |= (uint32_t)any_off(in->vtx + first * in->stride,
-                                         cnt < in->nvtx - first ? cnt : in->nvtx - first, in->stride);
+                r |= run_scan(in->vtx + first * in->stride, cnt < in->nvtx - first ? cnt : in->nvtx - first, in->stride);
         }
-        return bad != 0;
+        return r;
     }
     for (i = 0; i < n; i++) {
         k = vindex(p, i);
         if (k < in->nvtx)
-            bad |= off_bits(in->vtx + k * in->stride);
+            bad |= far_bits(in->vtx + k * in->stride);
     }
-    return (int)(bad >> 31);
+    if (!(bad & FAR_MASK))
+        return 0;
+    for (i = bad = 0; i < n; i++) {
+        k = vindex(p, i);
+        if (k < in->nvtx) {
+            bad |= off_bits(in->vtx + k * in->stride);
+            edge |= edge_bits(in->vtx + k * in->stride);
+        }
+    }
+    return scan_bits(bad, edge);
 }
 
-/* 1: w strumieniu jest coś do przycięcia. Zawsze sprawdza długości wszystkich poleceń, więc dalej można im ufać. Koszt najwyżej proporcjonalny do rysowanych wierzchołków: całą tablicę
+/* Po znalezieniu DP2_OFF (rzadkie) już nie szuka, więc DP2_EDGE zgłasza na zapas. Zawsze sprawdza długości wszystkich poleceń, więc dalej można im ufać. Koszt najwyżej proporcjonalny do rysowanych wierzchołków: całą tablicę
  * przegląda tylko wtedy, gdy polecenia używają co najmniej tylu wierzchołków, ile ich w niej jest. */
-static int guard_need(const DP2IN *in, DP2WALK *w)
+int dp2_scan(const DP2IN *in, DP2WALK *w)
 {
     const uint8_t *p, *end = in->cmd + in->len;
+    int r = 0;
 
     if (!dp2_walk(in->cmd, in->len, in->stride, w))
         return DP2_UNKNOWN;
     if (w->flags & DP2_ODD)
         for (p = in->cmd; p < end; p += dp2_op_size(p, (uint32_t)(end - p), in->stride))
-            if (is_imm(p[0]) && op_off(in, p))
-                return 1;
+            if (is_imm(p[0]) && ((r |= op_scan(in, p)) & DP2_OFF))
+                return DP2_OFF | DP2_EDGE;
     if (!w->refs)
-        return 0;
+        return r;
     if (w->refs >= in->nvtx)
-        return any_off(in->vtx, in->nvtx, in->stride);
+        return r | run_scan(in->vtx, in->nvtx, in->stride);
     for (p = in->cmd; p < end; p += dp2_op_size(p, (uint32_t)(end - p), in->stride))
-        if ((dp2_flags(p[0]) & DP2_DRAW) && !is_imm(p[0]) && op_off(in, p))
-            return 1;
-    return 0;
+        if ((dp2_flags(p[0]) & DP2_DRAW) && !is_imm(p[0]) && ((r |= op_scan(in, p)) & DP2_OFF))
+            return DP2_OFF | DP2_EDGE;
+    return r;
+}
+
+uint32_t dp2_edge(const DP2IN *in)
+{
+    const uint8_t *p, *end = in->cmd + in->len;
+    uint32_t i, k, c, n, limit, count = 0;
+
+    for (p = in->cmd; p < end; p += dp2_op_size(p, (uint32_t)(end - p), in->stride)) {
+        const uint8_t *base = is_imm(p[0]) ? imm_vtx(p) : in->vtx;
+
+        if (!(dp2_flags(p[0]) & DP2_TRI))
+            continue;
+        n = vcount(p);
+        limit = is_imm(p[0]) ? n : in->nvtx;
+        for (i = 0; i < n; i++) {
+            uint8_t *v;
+            uint32_t hit = 0;
+
+            if ((k = vindex(p, i)) >= limit)
+                continue;
+            v = (uint8_t *)(uintptr_t)base + k * in->stride;
+            for (c = 0; c < 8; c += 4)
+                if (LD(v + c) - 1 < EDGE_BITS - 1) {
+                    *(u32u *)(v + c) = 0;
+                    hit = 1;
+                }
+            count += hit;
+        }
+    }
+    return count;
 }
 
 typedef struct GUARD {
@@ -919,11 +1058,8 @@ int dp2_guard(const DP2IN *in, uint32_t cols, int flat, uint8_t *buf, uint32_t c
     const uint8_t *p = in->cmd, *end = p + in->len;
     uint32_t size, i;
     GUARD g;
-    int r = guard_need(in, &out->w);
 
     out->nins = out->prims = out->tprims = out->tris = out->len = 0;
-    if (r <= 0)
-        return r ? DP2_UNKNOWN : DP2_SAME;
     if (in->stride > MAXSTRIDE || (in->stride & 3))
         return DP2_UNKNOWN;
     out->cmd = buf + (-(uintptr_t)buf & 3);
@@ -945,7 +1081,7 @@ int dp2_guard(const DP2IN *in, uint32_t cols, int flat, uint8_t *buf, uint32_t c
                     g.flat = rd32(p + 8 + i * 8) == 1;
         if (!(dp2_flags(p[0]) & DP2_DRAW))
             continue;
-        if (op_off(in, p)) {
+        if (op_scan(in, p) & DP2_OFF) {
             if (!guard_flush(&g, p) || !expand(&g, p))
                 return DP2_FULL;
         } else if (is_imm(p[0])) {  /* wierzchołki w strumieniu wyrównane do nowego miejsca; puste polecenie znika */

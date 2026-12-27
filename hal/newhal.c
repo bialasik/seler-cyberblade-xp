@@ -702,6 +702,10 @@ static DWORD g_gate_busy;                   /* przy którejś próbie pokazania 
 static DWORD g_dp2_gated;                   /* 0 ([new] gate=0, do prób): sprawdzać zawsze */
 static DWORD g_dp2_zcalls, g_dp2_zprims;    /* alphazero: wywołania i polecenia rysowania z dołożonym testem alfa */
 static DWORD g_dp2_tprims;                  /* texopaque: polecenia rysowania z teksturą bez mieszania */
+static BYTE g_fix_buf[DP2_BUF];             /* blendfix po dp2_guard: g_dp2_buf jest już zajęty */
+static BYTE g_edge_buf[DP2_BUF];            /* edgefix: kopia wierzchołków leżących w pamięci gry */
+static DWORD g_edge_calls, g_edge_n, g_edge_failed;     /* edgefix: wywołania i wierzchołki dosunięte do krawędzi, nieudane */
+static DWORD g_fix_calls, g_fix_prims, g_fix_failed;    /* blendfix: wywołania i polecenia z zamienioną parą, nieudane */
 /* guard: wywołania z czymś poza zakresem, przycięte trójkąty i odcinki, wywołania, których nie dało się poprawić. */
 static DWORD g_guard_calls, g_guard_tris, g_guard_failed, g_guard_seen;
 
@@ -715,7 +719,13 @@ static void opaque_params(void)
 
     texup_params();
     ta_params();
-    g_groups &= ~(NEW_OPAQUE | NEW_GUARD | NEW_ALPHAZERO);
+    g_groups &= ~(NEW_OPAQUE | NEW_GUARD | NEW_ALPHAZERO | NEW_BLENDFIX | NEW_EDGEFIX);
+    if (GetPrivateProfileIntA("new", "edgefix", 1, MODE_FILE))
+        g_groups |= NEW_EDGEFIX;
+    g_edge_calls = g_edge_n = g_edge_failed = 0;
+    if (GetPrivateProfileIntA("new", "blendfix", 1, MODE_FILE))
+        g_groups |= NEW_BLENDFIX;
+    g_fix_calls = g_fix_prims = g_fix_failed = 0;
     if (GetPrivateProfileIntA("new", "opaque", 1, MODE_FILE))
         g_groups |= NEW_OPAQUE;
     if (GetPrivateProfileIntA("new", "alphazero", 1, MODE_FILE))
@@ -739,6 +749,10 @@ static void opaque_event(void)
         g_guard_seen = g_guard_calls;
         measure_event(TRIDEV_T_GUARD, g_dp2_n, g_guard_calls, g_guard_tris, g_guard_failed);
     }
+    if ((g_groups & NEW_BLENDFIX) && g_fix_calls + g_fix_failed)
+        measure_event(TRIDEV_T_BLENDFIX, g_dp2_n, g_fix_calls, g_fix_prims, g_fix_failed);
+    if ((g_groups & NEW_EDGEFIX) && g_edge_calls + g_edge_failed)
+        measure_event(TRIDEV_T_EDGEFIX, g_dp2_n, g_edge_calls, g_edge_n, g_edge_failed);
     if ((g_groups & NEW_BLEND) && g_dp2_n) {
         measure_event(TRIDEV_T_OPAQUE, g_dp2_n, g_dp2_changed,
                       (g_dp2_skipped > 0xFFFF ? 0xFFFF : g_dp2_skipped) << 16
@@ -807,7 +821,7 @@ static void gate_after(void)
     if (g_contexts && (g_groups & NEW_BLEND))
         dp2_gate_flip(&g_dp2_gate, (int)g_gate_busy);
     g_gate_busy = 0;
-    if (g_contexts && (g_groups & (NEW_BLEND | NEW_GUARD)) && (ring = measure_ring()) && ring->events)
+    if (g_contexts && (g_groups & (NEW_BLEND | NEW_GUARD | NEW_BLENDFIX | NEW_EDGEFIX)) && (ring = measure_ring()) && ring->events)
         opaque_event();
 }
 
@@ -1406,19 +1420,32 @@ static void texblt_params(DWORD texup)
     tb_open();
 }
 
-/* 1: polecenia i wierzchołki przekształcone (XYZRHW), które wolno czytać. */
-static int dp2_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in)
+/* 1: same polecenia, które wolno czytać. */
+static int dp2_commands(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in)
 {
     ULONG_PTR c = d->dwhContext;
-    LPDDRAWI_DDRAWSURFACE_LCL cs = d->lpDDCommands, vs = d->lpDDVertex;
+    LPDDRAWI_DDRAWSURFACE_LCL cs = d->lpDDCommands;
     int i;
 
     for (i = 0; i < NCTX && g_ctx[i].h != c; i++)
         ;
-    if (!c || i == NCTX || !cs || !vs || !cs->lpGbl || !cs->lpGbl->fpVidMem
-        || (d->dwFlags & D3DHALDP2_EXECUTEBUFFER) || ctx_dw(c, CTX_RECORD))
+    if (!c || i == NCTX || !cs || !cs->lpGbl || !cs->lpGbl->fpVidMem || (d->dwFlags & D3DHALDP2_EXECUTEBUFFER)
+        || ctx_dw(c, CTX_RECORD))
         return 0;
-    if (!(in->stride = vertex_stride(d->dwVertexType)))
+    in->stride = vertex_stride(d->dwVertexType);
+    in->cmd = (const BYTE *)cs->lpGbl->fpVidMem + d->dwCommandOffset;
+    in->len = d->dwCommandLength;
+    in->vtx = NULL;
+    in->nvtx = 0;
+    return 1;
+}
+
+/* 1: po dp2_commands także wierzchołki przekształcone (XYZRHW), które wolno czytać. */
+static int dp2_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in)
+{
+    LPDDRAWI_DDRAWSURFACE_LCL vs = d->lpDDVertex;
+
+    if (!vs || !in->stride)
         return 0;
     if (d->dwFlags & D3DHALDP2_USERMEMVERTICES) {
         in->vtx = (const BYTE *)d->lpVertices + d->dwVertexOffset;
@@ -1430,18 +1457,11 @@ static int dp2_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in)
         in->vtx = (const BYTE *)vs->lpGbl->fpVidMem + d->dwVertexOffset;
     }
     in->nvtx = d->dwVertexLength;
-    in->cmd = (const BYTE *)cs->lpGbl->fpVidMem + d->dwCommandOffset;
-    in->len = d->dwCommandLength;
     return 1;
 }
 
-/* Które z poprawek what (DP2_OPAQUE, DP2_ZERO, DP2_TEX) stan kontekstu dopuszcza. Zapamiętane stany muszą zgadzać się z tym, co
- * oryginał wpisze do układu: przywracamy je z pamięci, więc inaczej wyszedłby inny stan niż przed wstawką. */
-static uint32_t blend_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in, DP2STATE *s, uint32_t what)
+static void blend_state(ULONG_PTR c, DP2STATE *s)
 {
-    ULONG_PTR c = d->dwhContext;
-    DWORD en = ctx_dw(c, CTX_3DEN), at = ctx_dw(c, CTX_ATEST);
-
     s->tex = ctx_dw(c, CTX_TEX0) != 0;
     s->tss_tex = ctx_dw(c, CTX_TSS0(D3DTSS_TEXTUREMAP));
     s->colorop = ctx_dw(c, CTX_TSS0(D3DTSS_COLOROP));
@@ -1457,6 +1477,15 @@ static uint32_t blend_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in, DP2S
     s->atest = ctx_dw(c, CTX_RS(D3DRENDERSTATE_ALPHATESTENABLE));
     s->aref = ctx_dw(c, CTX_RS(D3DRENDERSTATE_ALPHAREF));
     s->afunc = ctx_dw(c, CTX_RS(D3DRENDERSTATE_ALPHAFUNC));
+}
+
+/* Które z poprawek what (DP2_OPAQUE, DP2_ZERO, DP2_TEX) stan kontekstu (s: po blend_state) dopuszcza. Zapamiętane stany muszą
+ * zgadzać się z tym, co oryginał wpisze do układu: przywracamy je z pamięci, więc inaczej wyszedłby inny stan niż przed wstawką. */
+static uint32_t blend_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in, DP2STATE *s, uint32_t what)
+{
+    ULONG_PTR c = d->dwhContext;
+    DWORD en = ctx_dw(c, CTX_3DEN), at = ctx_dw(c, CTX_ATEST);
+
     if (what & DP2_TEX) {
         s->handle = tup_bound((void *)c, 0);
         s->alphaop = ctx_dw(c, CTX_TSS(0, D3DTSS_ALPHAOP));
@@ -1480,21 +1509,85 @@ static uint32_t blend_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in, DP2S
     return what;
 }
 
+/* Czy w tym wywołaniu może być para współczynników dla blendfix. seen: przegląd strumienia z dp2_guard, o ile się udał. */
+static int fix_wanted(ULONG_PTR c, const DP2IN *in, const DP2WALK *seen)
+{
+    static DP2WALK own;
+
+    if (seen->flags == ~0u && !dp2_walk(in->cmd, in->len, in->stride, &own))
+        return 0;
+    return dp2_screen(in->cmd, seen->flags == ~0u ? &own : seen, ctx_dw(c, CTX_RS(D3DRENDERSTATE_SRCBLEND)),
+                      ctx_dw(c, CTX_RS(D3DRENDERSTATE_DESTBLEND)));
+}
+
+/* Wynik k przejścia z DP2_SCREEN. 1: strumień zmieniony. */
+static int fix_count(int k, const DP2OUT *o)
+{
+    g_fix_failed += k < 0;
+    if (k != DP2_CHANGED)
+        return 0;
+    g_fix_calls += o->sprims != 0;
+    g_fix_prims += o->sprims;
+    return 1;
+}
+
+/* Wynik dp2_guard dla wywołania, w którym dp2_scan znalazł coś poza zakresem albo strumienia nie zrozumiał. */
+static int guard_input(const D3DHAL_DRAWPRIMITIVES2DATA *d, const DP2IN *in, int seen, DP2OUT *out)
+{
+    DWORD fvf = d->dwVertexType;
+    int k = seen;
+
+    if (k > 0)
+        k = dp2_guard(in, (fvf & D3DFVF_DIFFUSE ? 1 : 0) + (fvf & D3DFVF_SPECULAR ? 1 : 0),
+                      ctx_dw(d->dwhContext, CTX_RS(D3DRENDERSTATE_SHADEMODE)) == D3DSHADE_FLAT, g_dp2_buf, DP2_BUF, out);
+    g_guard_calls++;
+    if (k == DP2_CHANGED)
+        g_guard_tris += out->tris;
+    else
+        g_guard_failed++;
+    return k;
+}
+
+/* Wierzchołki tuż za lewą i górną krawędzią ekranu trafiają w nią (dp2_edge). Bufory runtime'u i bufory wierzchołków zmieniamy na
+ * miejscu, bo gra i tak nie odróżni zera od ułamka piksela. Zwykła pamięć gry może być tylko do odczytu, więc oryginał dostaje
+ * kopię. 1: d wskazuje kopię i po oryginale trzeba przywrócić lpVertices i dwVertexOffset. */
+static int edge_fix(D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in)
+{
+    int copy = (d->dwFlags & D3DHALDP2_USERMEMVERTICES) != 0;
+
+    if (copy) {
+        if (in->nvtx > DP2_BUF / in->stride) {
+            g_edge_failed++;
+            return 0;
+        }
+        memcpy(g_edge_buf, in->vtx, in->nvtx * in->stride);
+        in->vtx = g_edge_buf;
+        d->lpVertices = g_edge_buf;
+        d->dwVertexOffset = 0;
+    }
+    g_edge_n += dp2_edge(in);
+    g_edge_calls++;
+    return copy;
+}
+
 /* Oryginał dostaje poprawioną kopię poleceń: samo przesunięcie względem ich powierzchni. Po
  * powrocie pola są jak przed wywołaniem, a dwErrorOffset wskazuje polecenie w strumieniu gry. */
 static DWORD dp2_body(void *data, CB1 orig)
 {
     D3DHAL_DRAWPRIMITIVES2DATA *d = data;
-    static DP2OUT out;
+    static DP2OUT out, again;               /* again: blendfix na strumieniu z dp2_guard */
+    const DP2OUT *last = &out;
     DP2STATE s;
     DP2IN in;
     DWORD r, off, len, at;
     uint32_t what = (g_groups & NEW_OPAQUE ? DP2_OPAQUE : 0) | (g_groups & NEW_ALPHAZERO ? DP2_ZERO : 0)
                     | (g_groups & NEW_TEXOPAQUE ? DP2_TEX : 0);
-    int k = DP2_SAME, input, up = 0;
+    int k = DP2_SAME, commands, input, fix, cut, up = 0, moved = 0;
+    LPVOID verts = d->lpVertices;
+    DWORD vofs = d->dwVertexOffset;
 
     new_before_orig();
-    if (!(g_groups & (NEW_BLEND | NEW_GUARD | NEW_TEXUP)))
+    if (!(g_groups & (NEW_BLEND | NEW_GUARD | NEW_TEXUP | NEW_BLENDFIX | NEW_EDGEFIX)))
         return orig(data);
     if (InterlockedExchange((LONG *)&g_dp2_lock, 1)) {
         g_tu_lost = 1;
@@ -1505,24 +1598,23 @@ static DWORD dp2_body(void *data, CB1 orig)
     g_ta_stream++;
     if (what && g_dp2_gated && !dp2_gate_call(&g_dp2_gate))
         what = 0;
-    input = (what || (g_groups & NEW_GUARD)) && dp2_input(d, &in);
+    commands = (what || (g_groups & (NEW_GUARD | NEW_BLENDFIX | NEW_EDGEFIX))) && dp2_commands(d, &in);
+    input = commands && (what || (g_groups & (NEW_GUARD | NEW_EDGEFIX))) && dp2_input(d, &in);
     out.w.flags = ~0u;
-    if (input && (g_groups & NEW_GUARD)) {
-        DWORD fvf = d->dwVertexType;
-        k = dp2_guard(&in, (fvf & D3DFVF_DIFFUSE ? 1 : 0) + (fvf & D3DFVF_SPECULAR ? 1 : 0),
-                      ctx_dw(d->dwhContext, CTX_RS(D3DRENDERSTATE_SHADEMODE)) == D3DSHADE_FLAT,
-                      g_dp2_buf, DP2_BUF, &out);
-        if (k != DP2_SAME)
-            g_guard_calls++;
-        if (k == DP2_CHANGED)
-            g_guard_tris += out.tris;
-        else if (k < 0)
-            g_guard_failed++;
+    if (input && (g_groups & (NEW_GUARD | NEW_EDGEFIX))) {
+        int seen = dp2_scan(&in, &out.w);
+        if (seen > 0 && (seen & DP2_EDGE) && (g_groups & NEW_EDGEFIX))
+            moved = edge_fix(d, &in);
+        if (seen != DP2_SAME && seen != DP2_EDGE && (g_groups & NEW_GUARD))
+            k = guard_input(d, &in, seen, &out);
     }
+    if ((cut = k) != DP2_SAME)
+        what = 0;
+    fix = commands && (g_groups & NEW_BLENDFIX) && fix_wanted(d->dwhContext, &in, &out.w);
     /* Dopóki gra nie dogrywa tekstur, wystarcza przegląd z dp2_guard. Bez niego (~0) trzeba zrobić własny. */
     if ((g_groups & NEW_TEXUP) && (g_tu.active || (out.w.flags & DP2_COPY))) {
         LPDDRAWI_DDRAWSURFACE_LCL cs = d->lpDDCommands;
-        if (k == DP2_CHANGED)
+        if (cut == DP2_CHANGED)
             up = texup_before(d, out.cmd, out.len, NULL);
         else if (cs && cs->lpGbl && cs->lpGbl->fpVidMem)
             up = texup_before(d, (BYTE *)cs->lpGbl->fpVidMem + d->dwCommandOffset, d->dwCommandLength,
@@ -1532,14 +1624,23 @@ static DWORD dp2_body(void *data, CB1 orig)
     }
     if (!up && (g_groups & NEW_TEXOPAQUE) && (out.w.flags & DP2_COPY))
         ta_unseen(d);
-    /* Przycięte wywołanie (rzadkie) zostaje przy mieszaniu z gry: jeden bufor, jedna poprawka naraz. */
-    if (k == DP2_SAME && what) {
-        if (!input || !(what = blend_input(d, &in, &s, what))) {
+    /* Przycięte wywołanie (rzadkie) nie jest odchudzane z mieszania. */
+    if (cut != DP2_CHANGED && (what || fix)) {
+        if (input || fix)
+            blend_state(d->dwhContext, &s);
+        if (what && !(input && (what = blend_input(d, &in, &s, what)))) {
             g_dp2_skipped++;
-        } else {
-            k = dp2_blend(&in, &s, what, g_dp2_buf, DP2_BUF, &out);
-            if (k < 0)
+            what = 0;
+        }
+        if (what || fix) {
+            k = dp2_blend(&in, &s, what | (fix ? DP2_SCREEN : 0), g_dp2_buf, DP2_BUF, &out);
+            if (k < 0 && what) {
                 g_dp2_unknown++;
+                if (fix)                    /* zbyt gęste zmiany dla oszczędzania nie mogą zepsuć poprawki obrazu */
+                    k = dp2_blend(&in, &s, DP2_SCREEN, g_dp2_buf, DP2_BUF, &out);
+            }
+            if (fix)
+                fix_count(k, &out);
             if (k == DP2_CHANGED) {
                 g_dp2_changed++;
                 g_dp2_prims += out.prims;
@@ -1552,27 +1653,44 @@ static DWORD dp2_body(void *data, CB1 orig)
             }
         }
     }
+    if (cut == DP2_CHANGED && fix) {
+        in.cmd = out.cmd;
+        in.len = out.len;
+        blend_state(d->dwhContext, &s);
+        if (fix_count(dp2_blend(&in, &s, DP2_SCREEN, g_fix_buf, DP2_BUF, &again), &again))
+            last = &again;
+    }
     if (k != DP2_CHANGED) {
         r = orig(data);
         if (up)
             texup_after();
+        if (moved) {
+            d->lpVertices = verts;
+            d->dwVertexOffset = vofs;
+        }
         InterlockedExchange((LONG *)&g_dp2_lock, 0);
         return r;
     }
     off = d->dwCommandOffset;
     len = d->dwCommandLength;
-    d->dwCommandOffset = (DWORD)out.cmd - (DWORD)d->lpDDCommands->lpGbl->fpVidMem;
-    d->dwCommandLength = out.len;
+    d->dwCommandOffset = (DWORD)last->cmd - (DWORD)d->lpDDCommands->lpGbl->fpVidMem;
+    d->dwCommandLength = last->len;
     r = orig(data);
     if (up)
         texup_after();
     at = d->dwErrorOffset - d->dwCommandOffset;
-    if (d->ddrval != DD_OK && at < out.len) {
+    if (d->ddrval != DD_OK && at < last->len) {
+        if (last == &again)
+            at = dp2_src_offset(&again, at);
         at = dp2_src_offset(&out, at);
         d->dwErrorOffset = off + (at < len ? at : len);     /* po guard strumień bywa dłuższy niż u gry */
     }
     d->dwCommandOffset = off;
     d->dwCommandLength = len;
+    if (moved) {
+        d->lpVertices = verts;
+        d->dwVertexOffset = vofs;
+    }
     InterlockedExchange((LONG *)&g_dp2_lock, 0);
     return r;
 }
@@ -2080,11 +2198,36 @@ static DWORD impl_destroy_surface(void *data, CB1 orig)
     return orig(data);
 }
 
+/* Bez DDCAPS2_NOPAGELOCKREQUIRED w opisie karty DDRAW.DLL przed każdym Blt i BltFast z pamięci systemowej (albo do niej)
+ * blokuje jej strony w sterowniku VxD, a po nim odblokowuje: 125-245 us, w Unreal Tournament ok. 2 ms na wywołanie. Blokada
+ * jest dla kart, które same czytają pamięć systemową po adresach fizycznych. Tu zawsze kopiuje procesor: ani nasz kod, ani
+ * oryginał nie używają tablicy stron (dwPhysicalPageTable, pPageTable). Jawne PageLock gry działa jak dotąd.
+ * Bit ustawiamy przy CreateSurface, bo .drv kończy opis po DriverInit, a DirectDraw wypełnia go od nowa po zmianie trybu;
+ * bez powierzchni w pamięci karty nie ma takiego Blt. */
+static void no_page_lock(LPDDRAWI_DIRECTDRAW_GBL dd)
+{
+    static DWORD ours;                      /* bit jest od nas: po wyłączeniu opcji trzeba go zgasić */
+
+    if (!dd)
+        return;
+    if (g_groups & NEW_NOPAGELOCK) {
+        if (!(dd->ddCaps.dwCaps2 & DDCAPS2_NOPAGELOCKREQUIRED)) {
+            dd->ddCaps.dwCaps2 |= DDCAPS2_NOPAGELOCKREQUIRED;
+            ours = 1;
+        }
+    } else if (ours) {
+        dd->ddCaps.dwCaps2 &= ~DDCAPS2_NOPAGELOCKREQUIRED;
+        ours = 0;
+    }
+}
+
 static DWORD impl_create_surface(void *data, CB1 orig)
 {
     DDHAL_CREATESURFACEDATA *d = data;
     LPDDHAL_CALLBACKS cb = d->lpDD ? d->lpDD->lpDDCBtmp : NULL;
-    if (!cb || display_format(&d->lpDD->vmiData.ddpfDisplay) < 0)
+
+    no_page_lock(d->lpDD);
+    if (!(g_groups & NEW_BLT) || !cb || display_format(&d->lpDD->vmiData.ddpfDisplay) < 0)
         return call_orig(orig, data);
     /* .drv kończy budowę DDHALINFO po DriverInit. Dopisujemy bity
      * wyłącznie w tabeli lokalnych kopii wideo -> wideo. */
@@ -3298,7 +3441,7 @@ static const struct {
     DWORD group;                            /* 0: zawsze w trybie new */
     IMPL impl;
 } k_impl[] = {
-    { TRIDEV_ID(TRIDEV_TAB_DD, FIELD(DDHAL_DDCALLBACKS, CreateSurface)), NEW_BLT, impl_create_surface },
+    { TRIDEV_ID(TRIDEV_TAB_DD, FIELD(DDHAL_DDCALLBACKS, CreateSurface)), 0, impl_create_surface },
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextCreate)), 0, impl_context_create },
     { TRIDEV_ID(TRIDEV_TAB_D3D, FIELD(D3DHAL_CALLBACKS, ContextDestroy)), 0, impl_context_destroy },
     { TRIDEV_ID(TRIDEV_TAB_D3D3, FIELD(D3DHAL_CALLBACKS3, DrawPrimitives2)), 0, impl_dp2 },
@@ -3509,9 +3652,11 @@ int new_init(HMODULE original, BYTE *g)
     /* Po każdym DriverInit (pierścień oryginału jest wtedy pusty): poza D3D oryginał na MMIO. */
     if (!g_contexts)
         orig_mmio(1);
-    g_groups &= ~(NEW_Z16 | NEW_Z16_ON);
+    g_groups &= ~(NEW_Z16 | NEW_Z16_ON | NEW_NOPAGELOCK);
     if (GetPrivateProfileIntA("new", "z16", 0, MODE_FILE))
         g_groups |= NEW_Z16;
+    if (GetPrivateProfileIntA("new", "nopagelock", 1, MODE_FILE))
+        g_groups |= NEW_NOPAGELOCK;
     bus128_apply();
     agpwc_apply();
     icd_publish();

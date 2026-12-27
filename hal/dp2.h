@@ -1,5 +1,6 @@
 /* Poprawki strumienia poleceń DrawPrimitives2: bez zbędnego mieszania (opcje opaque, docs/44, krok 3, alphazero i texopaque,
- * docs/46, etapy 3 i 4) i bez trójkątów, na których staje układ (opcja guard, docs/45).
+ * docs/46, etapy 3 i 4), bez trójkątów, na których staje układ (opcja guard, docs/45), i bez szpary przy lewej i górnej krawędzi
+ * ekranu (opcja edgefix, docs/47).
  * Sam parser, bez Windows i bez dostępu do układu: hal/tests/ sprawdza go na Macu. */
 #ifndef DP2_H
 #define DP2_H
@@ -61,7 +62,7 @@ static inline uint32_t dp2_op_size(const uint8_t *p, uint32_t left, uint32_t str
     return o->base + (p[2] | (uint32_t)p[3] << 8) * o->mul;
 }
 
-/* Jeden przegląd strumienia, wspólny dla dp2_guard i texup.c: ile tu wierzchołków i gdzie są polecenia DP2_STATE. */
+/* Jeden przegląd strumienia, wspólny dla dp2_scan i texup.c: ile tu wierzchołków i gdzie są polecenia DP2_STATE. */
 #ifndef DP2_MAXSTATE
 #define DP2_MAXSTATE 1024u
 #endif
@@ -77,7 +78,8 @@ int dp2_walk(const uint8_t *cmd, uint32_t len, uint32_t stride, DP2WALK *w);
 
 #define DP2_PXTRIS 8u               /* z tylu trójkątów polecenia szacowane jest jego pole */
 #define DP2_PXMAX  (1u << 24)       /* i tyle najwyżej wynosi */
-#define DP2_MAXINS 64u              /* najwięcej wstawek w jednym wywołaniu */
+#define DP2_MAXINS 512u             /* najwięcej wstawek w jednym wywołaniu */
+#define DP2_MAXSAVE 64u             /* w tym dla DP2_OPAQUE, DP2_ZERO i DP2_TEX: gęstsze zmiany stanu kosztowałyby więcej, niż oszczędzają */
 #define DP2_INSMAX 44u              /* najdłuższa wstawka w bajtach: jedno RENDERSTATE z pięcioma stanami */
 
 typedef struct DP2OUT {
@@ -90,7 +92,8 @@ typedef struct DP2OUT {
     uint32_t tris;                  /* ich trójkąty */
     uint32_t px;                    /* dp2_blend: ich pole na ekranie w pikselach, w przybliżeniu */
     uint32_t zprims, zpx;           /* polecenia z dołożonym testem alfa i ich pole */
-    DP2WALK w;                      /* dp2_guard: przegląd strumienia wejściowego */
+    uint32_t sprims;                /* polecenia z zamienioną parą współczynników */
+    DP2WALK w;                      /* dp2_scan: przegląd strumienia wejściowego */
 } DP2OUT;
 
 #define DP2_SAME    0               /* nie ma czego zmieniać: wysłać oryginał */
@@ -104,7 +107,13 @@ typedef struct DP2OUT {
 #define DP2_ZERO   2u               /* mieszanie z teksturą: test alfa > 0, czyli bez pikseli, które nic nie zmieniają */
 #define DP2_TEX    4u               /* to samo co DP2_OPAQUE dla nieprzezroczystych tekstur. Obraz zmienia się o najwyżej jeden stopień
                                      * koloru: filtr układu zaniża alfę 255 do 253 (docs/08), więc z mieszaniem przebija trochę tła */
+#define DP2_SCREEN 8u               /* ONE z INVSRCCOLOR jako INVDESTCOLOR z ONE: ten sam rachunek, ale czarne źródło naprawdę nie
+                                     * zmienia tła (docs/47). Wierzchołków nie czyta */
 int dp2_blend(const DP2IN *in, const DP2STATE *start, uint32_t what, uint8_t *buf, uint32_t cap, DP2OUT *out);
+
+/* Czy w strumieniu cmd (w: jego przegląd) mogło być rysowanie z parą dla DP2_SCREEN, gdy zaczyna się od src i dst. Nie: nie ma
+ * po co wołać dp2_blend z DP2_SCREEN. */
+int dp2_screen(const uint8_t *cmd, const DP2WALK *w, uint32_t src, uint32_t dst);
 
 /* Samoczynne wyłączanie opcji opaque, alphazero i texopaque. Sprawdzanie kosztuje procesor przy każdym wywołaniu, a zysk ma tylko układ i
  * tylko na niektórych pikselach. Bramka porównuje jedno z drugim w oknie kilku klatek i pilnuje, żeby układ w ogóle był
@@ -128,9 +137,19 @@ int dp2_gate_call(DP2GATE *g);      /* przed wywołaniem: 1, gdy sprawdzać */
 void dp2_gate_px(DP2GATE *g, uint32_t px, uint32_t zpx);     /* tyle pikseli poszło bez mieszania i z testem alfa */
 void dp2_gate_flip(DP2GATE *g, int busy);   /* koniec klatki; busy: układ miał jeszcze co robić, zanim ją dostał */
 
-/* Przycina do zakresu -2048..2047 trójkąty i odcinki, które z niego wychodzą; reszta strumienia bez zmian. Zwraca DP2_SAME,
- * gdy nie ma czego przycinać (typowo cały koszt to kilka instrukcji na wierzchołek). Wierzchołek: x, y, z, rhw, cols słów
- * koloru, współrzędne tekstur. flat: cieniowanie płaskie na wejściu. out->tris: ile trójkątów i odcinków przycięto. */
+/* Przegląd rysowanych wierzchołków, wspólny dla dp2_guard i dp2_edge: kilka instrukcji na wierzchołek. Zwraca sumę DP2_OFF i
+ * DP2_EDGE albo DP2_UNKNOWN; w: przegląd strumienia. */
+#define DP2_OFF    1                /* coś wychodzi poza zakres: potrzebne dp2_guard */
+#define DP2_EDGE   2                /* coś może leżeć tuż za krawędzią ekranu: potrzebne dp2_edge */
+int dp2_scan(const DP2IN *in, DP2WALK *w);
+
+/* Po dp2_scan z DP2_EDGE, przed dp2_guard: x i y trójkątów większe od 0 o mniej niż 1/512 piksela stają się zerem (docs/47). Pisze w
+ * in->vtx i w wierzchołkach leżących w strumieniu. Zwraca liczbę zmienionych wierzchołków. */
+uint32_t dp2_edge(const DP2IN *in);
+
+/* Po dp2_scan z DP2_OFF (out->w: jego przegląd): przycina do zakresu -2048..2047 trójkąty i odcinki, które z niego wychodzą; reszta
+ * strumienia bez zmian. Wierzchołek: x, y, z, rhw, cols słów koloru, współrzędne tekstur. flat: cieniowanie płaskie na wejściu.
+ * out->tris: ile trójkątów i odcinków przycięto. */
 int dp2_guard(const DP2IN *in, uint32_t cols, int flat, uint8_t *buf, uint32_t cap, DP2OUT *out);
 
 /* Przesunięcie w nowym strumieniu -> w oryginalnym (dla dwErrorOffset). */

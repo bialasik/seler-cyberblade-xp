@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """eipmap.py: gdzie jest procesor w działającej grze (EIPPROF.EXE), w podziale na funkcje sterownika (docs-pl/46, etap 6).
 
-  python3 -I tools/tecra/nfs3/eipmap.py NAZWA PROGRAM.EXE [sekundy]     pomiar działającej gry, wynik work/results/nfs3/NAZWA.eip
+  python3 -I tools/tecra/nfs3/eipmap.py NAZWA PROGRAM.EXE [sekundy] [-r]  pomiar działającej gry, wynik work/results/nfs3/NAZWA.eip
   python3 -I tools/tecra/nfs3/eipmap.py -f PLIK.eip [ile]               samo czytanie
+
+-r zapisuje też każdą próbkę z adresami ze stosu (NAZWA.eip.raw, opis w eipprof.c).
 
 Profiler zostaje przy grze do jej końca (gdyby wyszedł, Windows zabiłby grę), więc po pomiarze grę trzeba zamknąć. Funkcje
 oryginału: work/out/trid9910.dll.functions.tsv, nasze: hal/build/*.o połączone jeszcze raz z tablicą symboli. HAL na Tecrze musi być tym
@@ -22,11 +24,11 @@ D = "C:\\TRIDTEST\\"
 ORIG, OURS = 0xB00B0000, 0xB0400000
 
 
-def measure(name, exe, secs):
+def measure(name, exe, secs, raw=False):
     import nfsrun as N
     N.agent("PUT", D + "EIPPROF.EXE", data=open(os.path.join(HERE, "..", "bench", "build", "eipprof.exe"), "rb").read(), timeout=30)
     N.agent("PUT", D + "EIP.TXT", data=b"-", timeout=20)      # nic, co otwiera okno: gra bez pierwszego planu przestaje rysować
-    N.desk("start=C:\\TRIDTEST|EIPPROF.EXE %sEIP.TXT %s %d" % (D, exe, secs))
+    N.desk("start=C:\\TRIDTEST|EIPPROF.EXE %sEIP.TXT %s %d%s" % (D, exe, secs, " %sEIP.RAW" % D if raw else ""))
     time.sleep(secs + 2)
     for i in range(10):
         txt = N.agent("GET", D + "EIP.TXT", timeout=30).decode("latin-1")
@@ -35,6 +37,9 @@ def measure(name, exe, secs):
         time.sleep(1)
     path = os.path.join(ROOT, "work", "results", "nfs3", name + ".eip")
     open(path, "w").write(txt.replace("\r", ""))
+    if raw:
+        open(path + ".raw", "wb").write(N.agent("GET", D + "EIP.RAW", timeout=60))
+        N.agent("DEL", D + "EIP.RAW")
     return path
 
 
@@ -96,9 +101,11 @@ def main():
     a = sys.argv[1:]
     if len(a) >= 2 and a[0] == "-f":
         return show(a[1], int(a[2]) if len(a) > 2 else 40)
+    raw = "-r" in a
+    a = [x for x in a if x != "-r"]
     if len(a) < 2:
         sys.exit(__doc__)
-    show(measure(a[0], a[1], int(a[2]) if len(a) > 2 else 20))
+    show(measure(a[0], a[1], int(a[2]) if len(a) > 2 else 20, raw))
 
 
 if __name__ == "__main__":

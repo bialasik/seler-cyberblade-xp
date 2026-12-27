@@ -80,6 +80,12 @@ DWORD new_groups(void);
 #define NEW_ALPHAZERO 0x10000u  /* alphazero= Direct3D z testem alfa > 0 przy mieszaniu, gdy gra sama testu nie używa (dp2.h, docs/46
                                    etap 3), domyślnie włączone; śpi i jest czytane razem z opaque.
                                    Do prób: gate=0 wyłącza usypianie opaque, alphazero i texopaque */
+#define NEW_BLENDFIX 0x40000u   /* blendfix= Direct3D: mieszanie ONE z INVSRCCOLOR bez ciemnego prostokąta wokół obrazka (dp2.h, docs/47),
+                                 * domyślnie włączone */
+#define NEW_EDGEFIX 0x80000u    /* edgefix= Direct3D: bez szpary 1 piksela przy lewej i górnej krawędzi ekranu (dp2_edge, docs/47),
+                                 * domyślnie włączone */
+#define NEW_NOPAGELOCK 0x100000u /* nopagelock= DirectDraw nie blokuje stron pamięci systemowej przy każdym Blt (no_page_lock, docs/47 p. 3),
+                                 * domyślnie włączone; czytane przy każdym DriverInit */
 #define NEW_TEXOPAQUE 0x20000u  /* texopaque= Direct3D bez mieszania dla tekstur bez przezroczystych tekseli (texalpha.h, docs/46 etap 4),
                                    domyślnie wyłączone: obraz zmienia się o najwyżej jeden stopień koloru. Wymaga texup, blt=1
                                    i lock=1; śpi razem z opaque; czytane przy pierwszym DriverInit i jak opaque */
