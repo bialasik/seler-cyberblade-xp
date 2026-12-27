@@ -165,6 +165,9 @@ typedef struct TRIDEV_RING {
                                            krawędzią ekranu, c = wierzchołki dosunięte do krawędzi, d = wywołania z tablicą
                                            wierzchołków za dużą na kopię */
 
+#define TRIDEV_T_DROPEMPTY  21u         /* opcja dropempty, tak jak OPAQUE: a = wywołania DrawPrimitives2 bez części trójkątów, b = sprawdzone
+                                           trójkąty, c = z nich puste, d = ile razy opcja zasnęła << 1 | czy śpi teraz */
+
 /* Datagramy UDP agenta (little-endian):
  *   "TDHB" bootid uptime_ms ring_head child_running child_elapsed_ms stream lost_total
  *   "TDEV" bootid n lost, potem n rekordów TRIDEV_REC */

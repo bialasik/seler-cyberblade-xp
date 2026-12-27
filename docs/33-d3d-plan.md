@@ -246,6 +246,8 @@ Priority means likelihood of a noticeable FPS increase in fullscreen D3D games. 
 
    Conclusion (probable from list rate): in game tests the chip receives about 0.5–0.75 million words per second, or 30–45 thousand triangles per second. Per D0.2 model that is about 1.5% of chip time fetching lists and about 2% setting up triangles. Total capture produces 1.9 MB/s of lists, about 1% of chip time. D0.2 model estimates 25.7 ms for captured triangles versus 20.1 ms at the 345 ns floor alone, so even reducing triangles to the floor saves only about 22% of that 2–3%. **In 3DMark 2000, triangle setup and fetch do not limit the score**: chip time goes to fill work (Z, textures, blending, Clear), or the chip waits for the CPU (which computes vertices). Earlier D2 estimate (6–10 ms per frame) was an order of magnitude too high. Separating CPU and fill remains (below).
 
+   **Correction (27 December 2026):** this is too low for Helicopter High. The recording covered only the start of each 10 s window. In a complete replayed frame, list fetch and triangle setup take about 14% of chip time ([48](48-helicopter-plan.md), section 2).
+
    Original plan for this item: **break down 3DMark.** Batch mode (`/batchrun`) or details window via `LOGWAIT -dump`: separate test results, two runs; `[hal] capture` (ring) during tests: words per triangle, vertex formats, Clear, states. Also diagnostic switches in intermediary (no Z, no textures, no blending, 1×1 viewport) to separate fill, Z, textures, and geometry time.
 
 ### D1. Buffer placement (deferred after D0.1)

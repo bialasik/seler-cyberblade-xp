@@ -353,6 +353,10 @@ który może go zamknąć.
    (wierzchołki liczy procesor). Wcześniejszy szacunek D2 (6–10 ms na klatkę) był za wysoki
    o rząd wielkości. Zostaje rozdzielenie CPU i wypełniania (niżej).
 
+   **Sprostowanie (27.12.2026):** dla Helicopter High ten wniosek jest za niski. Zapis obejmował tylko
+   początek każdego okna 10 s. W odtworzonej całej klatce pobieranie listy i przygotowanie trójkątów
+   to ok. 14% czasu układu ([48](48-plan-helicopter.md) p. 2).
+
    Pierwotny plan punktu: **3DMark w rozbiciu.** Tryb wsadowy (`/batchrun`) albo okno szczegółów przez `LOGWAIT -dump`:
    wyniki testów osobno, dwa przebiegi; `[hal] capture` (pierścień) w czasie testów: słowa
    na trójkąt, formaty wierzchołka, Clear, stany. Do tego przełączniki diagnostyczne w pośredniku

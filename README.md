@@ -381,6 +381,7 @@ ones.
 |---|---|---|
 | `blendfix` | 1 | Removes the dark square around crosshairs, lights and explosions in Direct3D games that draw them with a black background, such as Unreal Tournament. |
 | `edgefix` | 1 | Draws the first row and column of the screen in Direct3D games that start their triangles a tiny fraction of a pixel inside it, such as Unreal Tournament. |
+| `dropempty` | 1 | Skips Direct3D triangles that cover no pixel, because they are off the screen or fall between pixels. The image does not change. The option sleeps in games where it would not pay off. |
 | `nopagelock` | 1 | Stops Windows from locking memory pages for every `Blt` from system memory; the CPU does the copying here, so no lock is needed. Works for DirectDraw and Direct3D games. |
 | `win2d` | 1 | With one windowed Direct3D context in the program (Tibia 7.6 in game), DirectDraw copies and fills go through Seler's code and the write queue instead of the original driver. Requires **Blt write queue**. Main part of the Tibia 7.6 gain from 15.8 to 26.4 FPS. |
 | `qmax` | 6000 | Write queue limit in thousands of work units; 6000 is about 14 ms of GPU work, allowed range 500–12000. Higher values gained under 1% in Tibia and lengthen the longest wait for Lock and Windows drawing. |

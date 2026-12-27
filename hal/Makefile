@@ -2,7 +2,7 @@
 # Kompilator krzyżowy MinGW-w64 (i686), bez CRT. Opis: docs/04-building-for-win98.md.
 #
 #   make          buduje build/trid9910.dll i sprawdza go (pe9x.py check)
-#   make -j8 test sprawdza na Macu parser poleceń Direct3D (dp2.c), tekstury (texup.c, texblt.c, texalpha.c) i start układu (kick.c)
+#   make -j8 test sprawdza na Macu parser poleceń Direct3D (dp2.c), puste trójkąty (empty.c), tekstury (texup.c, texblt.c, texalpha.c) i start układu (kick.c)
 #   make clean
 
 CROSS   ?= i686-w64-mingw32-
@@ -31,12 +31,12 @@ LDFLAGS := -shared -nostdlib -s \
            -Wl,--exclude-all-symbols
 LIBS    := -lkernel32 -luser32 -lgcc
 
-OBJS    := build/proxy.o build/measure.o build/newhal.o build/dp2.o build/texup.o build/texblt.o build/texalpha.o build/kick.o build/capture.o build/crt.o
+OBJS    := build/proxy.o build/measure.o build/newhal.o build/dp2.o build/empty.o build/texup.o build/texblt.o build/texalpha.o build/kick.o build/capture.o build/crt.o
 DLL     := build/trid9910.dll
 
 all: $(DLL) check
 
-build/%.o: %.c measure.h newhal.h dp2.h texup.h texblt.h texalpha.h kick.h capture.h ../tools/tecra/tridev.h ../tools/tecra/tridcap.h | build
+build/%.o: %.c measure.h newhal.h dp2.h empty.h texup.h texblt.h texalpha.h kick.h capture.h ../tools/tecra/tridev.h ../tools/tecra/tridcap.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(DLL): $(OBJS) trid9910.def
@@ -56,11 +56,14 @@ TESTCC := cc -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I.
 TEXUPS := tests/texuptest.c texup.c texblt.c texalpha.c dp2.c
 TBSMALL := -DTB_PAGE=256u -DTB_PAGES=20u -DTB_RES=8u -DTA_SETS=8u -DTA_WAYS=2u
 
-test: test-dp2 test-kick test-guard test-texup test-texup2
+test: test-dp2 test-empty test-kick test-guard test-texup test-texup2
 
 test-dp2: | build
 	$(TESTCC) -o build/dp2test tests/dp2test.c dp2.c -lm
 	build/dp2test
+test-empty: | build
+	$(TESTCC) -o build/emptytest tests/emptytest.c empty.c dp2.c -lm
+	build/emptytest 1 100000 & a=$$!; build/emptytest 100001 100000 && wait $$a
 test-kick: | build
 	$(TESTCC) -o build/kicktest tests/kicktest.c kick.c
 	build/kicktest
@@ -77,4 +80,4 @@ test-texup2: | build
 clean:
 	rm -rf build
 
-.PHONY: all check test test-dp2 test-kick test-guard test-texup test-texup2 clean
+.PHONY: all check test test-dp2 test-empty test-kick test-guard test-texup test-texup2 clean

@@ -2,7 +2,7 @@
  * TRIBENCH.EXE: ile procesora kosztuje zapis trójkątów listy indeksowanej do listy komend: procedura oryginału obok własnej
  * pętli (tri.c) na tych samych rysowaniach z gry (tools/tecra/nfs3/mktri.py, docs/46, etap 6). Kod własny.
  *
- *   TRIBENCH plik_wyników plik.TRI
+ *   TRIBENCH plik_wyników plik.TRI [szerokość wysokość]     z rozmiarem ekranu: tylko oryginał i filtr pustych trójkątów (docs/48)
  *
  * Układ niczego nie dostaje: słowa idą do pożyczonego bufora AGP, którego nikt nie uruchamia (agplist.h), przy blokadzie
  * ekranu i bez kontekstu D3D. Na czas wywołania oryginału jego wskaźnik zapisu i kilka zmiennych pokazują na dane testu, potem
@@ -12,6 +12,7 @@
 #define MAX_BYTES (1u << 20)
 #include "agplist.h"
 #include "tri.h"
+#include "../../../hal/empty.h"
 
 #define RVA_ILIST  0x48F20u                 /* lista indeksowana: (kontekst, wierzchołek 0, liczba, indeksy) */
 #define RVA_UV0    0x5C8ACu                 /* przesunięcia współrzędnych tekstur w wierzchołku */
@@ -20,10 +21,11 @@
 #define RVA_LISTS  0x5D0F4u                 /* != 0: do listy, 0: przez MMIO */
 #define G(rva)     (*(volatile DWORD *)(ORIG_BASE + (rva)))
 
-enum { V_ORIG, V_OWN, V_AHEAD, V_TOUCH, V_BLOCK, V_SSE, V_TURN, V_FILL, NV };
+enum { V_ORIG, V_OWN, V_AHEAD, V_TOUCH, V_BLOCK, V_SSE, V_TURN, V_FILL, V_EMPTY, V_FILTER, NV };
 static const char *const k_name[NV] = { "oryginal", "wlasna", "wlasna + prefetch", "wlasna, najpierw odczyt",
                                         "wlasna, odczyt blokami", "wlasna SSE (movntps)",
-                                        "wlasna + obrot wierzcholkow", "sam zapis tylu slow (rep stosd)" };
+                                        "wlasna + obrot wierzcholkow", "sam zapis tylu slow (rep stosd)",
+                                        "filtr pustych + oryginal", "sam filtr pustych" };
 enum { M_WARM, M_CULL, M_COLD, NM };
 static const char *const k_mode[NM] = { "wierzcholki w pamieci podrecznej", "to samo, odrzucanie CCW", "wierzcholki poza pamiecia podreczna" };
 #define PASSES 7
@@ -38,6 +40,9 @@ static const DWORD k_keep[6] = { RVA_WRITEPTR, RVA_UV0, RVA_UV1, RVA_EPS, RVA_LI
 static int g_kept;
 static DWORD g_a[MAX_BYTES / 4], g_b[MAX_BYTES / 4];
 static volatile DWORD g_sink;
+static int g_only;
+static DWORD g_scrw = 640, g_scrh = 480, g_removed;
+static BYTE g_cmd[6 * 65536 + 16], g_cmd2[6 * 65536 + 16];
 
 
 #define PUT8(o, v) do { const uint32_t *s_ = (const uint32_t *)(v); uint32_t q_ = s_[0], r_ = s_[1]; \
@@ -381,14 +386,18 @@ static void execute(const char *tests)
     (void)run_list;                         /* z agplist.h; tu układ nic nie dostaje */
     keep(0);
     G(RVA_LISTS) = 1;
-    formats();
-    palettes();
-    streams();
+    if (!g_only) {
+        formats();
+        palettes();
+        streams();
+    }
     for (i = 0; i < NM * NV * MAXD; i++)
         ((DWORD *)g_best)[i] = ~0u;
     for (m = 0; m < NM; m++)
         for (p = 0; p < PASSES; p++)
             for (v = 0; v < NV; v++) {
+                if (g_only && v != V_ORIG && v < V_EMPTY)
+                    continue;
                 g_words[m][v] = 0;
                 for (pos = i = 0; i < g_n; i++) {
                     DRAW *d = g_d[i];
@@ -412,9 +421,29 @@ static void execute(const char *tests)
                     if (!t.words)
                         continue;
                     context(d->fmt, d->cmd, d->fvf, d->stride, cull, 1, 20, 24, 32, 0.f);
+                    if (v >= V_EMPTY) {         /* polecenie INDEXEDTRIANGLELIST2, jak od runtime'u */
+                        *(DWORD *)g_cmd = 26 | d->nt << 16;
+                        *(WORD *)(g_cmd + 4) = 0;
+                        CopyMemory(g_cmd + 6, idx, d->nt * 6);
+                    }
                     t0 = rdtsc();
                     if (v == V_ORIG) {
                         e = original(o, vt, d->nt, idx);
+                    } else if (v >= V_EMPTY) {
+                        static DP2WALK w;
+                        DP2IN in = { g_cmd, 6 + d->nt * 6, vt, d->nv, d->stride, NULL, NULL };
+                        EMPTYIN ei = { g_scrw, g_scrh, 1 };
+                        EMPTYOUT eo;
+                        int k;
+                        w.flags = DP2_DRAW | DP2_TRI, w.refs = d->nt * 3;
+                        k = empty_drop(&in, &ei, &w, g_cmd2, sizeof g_cmd2, &eo);
+                        e = o;
+                        if (v == V_EMPTY && k != DP2_CHANGED)
+                            e = original(o, vt, d->nt, (const WORD *)(g_cmd + 6));
+                        else if (v == V_EMPTY && eo.len)
+                            e = original(o, vt, (eo.len - 6) / 6, (const WORD *)(eo.cmd + 6));
+                        if (!m && !p && v == V_EMPTY && k == DP2_CHANGED)
+                            g_removed += eo.tris;
                     } else if (v == V_FILL) {
                         DWORD n = d->nw + 1, *q = o;
                         __asm__ __volatile__("rep stosl" : "+D"(q), "+c"(n) : "a"(NOP) : "memory");
@@ -464,10 +493,12 @@ static void report(void)
         out("\r\n");
         return;
     }
-    out("\r\nrysowan %lu, trojkatow %lu\r\n", g_n, g_tris);
+    out("\r\nrysowan %lu, trojkatow %lu, pustych %lu (ekran %lux%lu)\r\n", g_n, g_tris, g_removed, g_scrw, g_scrh);
     for (m = 0; m < NM; m++) {
         out("\r\n%s\r\n", k_mode[m]);
         for (v = 0; v < NV; v++) {
+            if (g_only && v != V_ORIG && v < V_EMPTY)
+                continue;
             unsigned long long all = 0, part[4] = { 0, 0, 0, 0 };
             DWORD tr[4] = { 0, 0, 0, 0 };
             for (i = 0; i < g_n; i++)
@@ -524,11 +555,18 @@ static int load(const char *path)
 
 void WinMainCRTStartup(void)
 {
-    char *p = bench_args(), *res = next_arg(&p), *in = next_arg(&p);
+    char *p = bench_args(), *res = next_arg(&p), *in = next_arg(&p), *w = next_arg(&p), *h = next_arg(&p);
     int code;
 
     if (!res || !in || bench_open(res))
         ExitProcess(2);
+    if (w && h) {
+        g_only = 1;
+        for (g_scrw = 0; *w >= '0' && *w <= '9'; w++)
+            g_scrw = g_scrw * 10 + (DWORD)(*w - '0');
+        for (g_scrh = 0; *h >= '0' && *h <= '9'; h++)
+            g_scrh = g_scrh * 10 + (DWORD)(*h - '0');
+    }
     SetUnhandledExceptionFilter(crash);
     code = (in[0] == '-' && !in[1]) || load(in) ? run(in) : 20;     /* "-": tylko palety */
     if (!code && g_bad)

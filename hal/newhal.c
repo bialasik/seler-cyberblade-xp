@@ -28,6 +28,7 @@
 #include <stddef.h>
 #include "tridev.h"
 #include "dp2.h"
+#include "empty.h"
 #include "texblt.h"
 #include "texalpha.h"
 #include "kick.h"
@@ -705,6 +706,9 @@ static DWORD g_dp2_tprims;                  /* texopaque: polecenia rysowania z 
 static BYTE g_fix_buf[DP2_BUF];             /* blendfix po dp2_guard: g_dp2_buf jest już zajęty */
 static BYTE g_edge_buf[DP2_BUF];            /* edgefix: kopia wierzchołków leżących w pamięci gry */
 static DWORD g_edge_calls, g_edge_n, g_edge_failed;     /* edgefix: wywołania i wierzchołki dosunięte do krawędzi, nieudane */
+static BYTE g_empty_buf[DP2_BUF];           /* dropempty: polecenia bez pustych trójkątów */
+static DP2GATE g_empty_gate;                /* dropempty usypia osobno od opaque */
+static DWORD g_empty_calls, g_empty_seen, g_empty_tris;     /* dropempty: skrócone wywołania, sprawdzone i usunięte trójkąty */
 static DWORD g_fix_calls, g_fix_prims, g_fix_failed;    /* blendfix: wywołania i polecenia z zamienioną parą, nieudane */
 /* guard: wywołania z czymś poza zakresem, przycięte trójkąty i odcinki, wywołania, których nie dało się poprawić. */
 static DWORD g_guard_calls, g_guard_tris, g_guard_failed, g_guard_seen;
@@ -719,7 +723,11 @@ static void opaque_params(void)
 
     texup_params();
     ta_params();
-    g_groups &= ~(NEW_OPAQUE | NEW_GUARD | NEW_ALPHAZERO | NEW_BLENDFIX | NEW_EDGEFIX);
+    g_groups &= ~(NEW_OPAQUE | NEW_GUARD | NEW_ALPHAZERO | NEW_BLENDFIX | NEW_EDGEFIX | NEW_DROPEMPTY);
+    if (GetPrivateProfileIntA("new", "dropempty", 1, MODE_FILE))
+        g_groups |= NEW_DROPEMPTY;
+    g_empty_gate = (DP2GATE){ 0 };
+    g_empty_calls = g_empty_seen = g_empty_tris = 0;
     if (GetPrivateProfileIntA("new", "edgefix", 1, MODE_FILE))
         g_groups |= NEW_EDGEFIX;
     g_edge_calls = g_edge_n = g_edge_failed = 0;
@@ -753,6 +761,8 @@ static void opaque_event(void)
         measure_event(TRIDEV_T_BLENDFIX, g_dp2_n, g_fix_calls, g_fix_prims, g_fix_failed);
     if ((g_groups & NEW_EDGEFIX) && g_edge_calls + g_edge_failed)
         measure_event(TRIDEV_T_EDGEFIX, g_dp2_n, g_edge_calls, g_edge_n, g_edge_failed);
+    if ((g_groups & NEW_DROPEMPTY) && g_empty_seen)
+        measure_event(TRIDEV_T_DROPEMPTY, g_empty_calls, g_empty_seen, g_empty_tris, g_empty_gate.naps << 1 | g_empty_gate.asleep);
     if ((g_groups & NEW_BLEND) && g_dp2_n) {
         measure_event(TRIDEV_T_OPAQUE, g_dp2_n, g_dp2_changed,
                       (g_dp2_skipped > 0xFFFF ? 0xFFFF : g_dp2_skipped) << 16
@@ -806,11 +816,12 @@ static int kick_ready(void)
     return !(rd(R_LIST) & LIST_BUSY) && (rd(R_ENGINE) & ENG_ALL_IDLE) == ENG_ALL_IDLE && (rd(R_STATUS) & ST_FLIP_DONE);
 }
 
-/* Koniec klatki dla bramki opaque i alphazero. gate_before: zanim oryginał ją wyśle, czy układ ma jeszcze co robić, czyli to on
+/* Koniec klatki dla bramek opaque z alphazero i dropempty. gate_before: zanim oryginał ją wyśle, czy układ ma jeszcze co robić, czyli to on
  * jest hamulcem. Flip i Blt bywają ponawiane (WASSTILLDRAWING), a układ mógł skończyć między próbami, więc liczy się każda. */
 static void gate_before(void)
 {
-    if (g_contexts && (g_groups & NEW_BLEND) && !g_dp2_gate.asleep && !g_gate_busy)
+    if (g_contexts && !g_gate_busy
+        && (((g_groups & NEW_BLEND) && !g_dp2_gate.asleep) || ((g_groups & NEW_DROPEMPTY) && !g_empty_gate.asleep)))
         g_gate_busy = (rd(R_LIST) & LIST_BUSY) || (rd(R_ENGINE) & ENG_ALL_IDLE) != ENG_ALL_IDLE;
 }
 
@@ -820,8 +831,10 @@ static void gate_after(void)
 
     if (g_contexts && (g_groups & NEW_BLEND))
         dp2_gate_flip(&g_dp2_gate, (int)g_gate_busy);
+    if (g_contexts && (g_groups & NEW_DROPEMPTY))
+        dp2_gate_flip(&g_empty_gate, (int)g_gate_busy);
     g_gate_busy = 0;
-    if (g_contexts && (g_groups & (NEW_BLEND | NEW_GUARD | NEW_BLENDFIX | NEW_EDGEFIX)) && (ring = measure_ring()) && ring->events)
+    if (g_contexts && (g_groups & (NEW_BLEND | NEW_GUARD | NEW_BLENDFIX | NEW_EDGEFIX | NEW_DROPEMPTY)) && (ring = measure_ring()) && ring->events)
         opaque_event();
 }
 
@@ -1570,6 +1583,23 @@ static int edge_fix(D3DHAL_DRAWPRIMITIVES2DATA *d, DP2IN *in)
     return copy;
 }
 
+/* 1: w tym kontekście wolno usuwać puste trójkąty (empty.h). Granicą jest rozmiar powierzchni celu: poza nią nic nie widać bez
+ * względu na widok. Przy antyaliasingu sceny układ rysuje w innych współrzędnych. */
+#define CTX_TARGET   0xCu                   /* -> wpis powierzchni celu: szerokość w dwordzie 4, wysokość w 5 */
+
+static int empty_input(ULONG_PTR c, EMPTYIN *e)
+{
+    DWORD t = ctx_dw(c, CTX_TARGET);
+
+    if (!t || ctx_dw(c, CTX_FSAA) || ctx_dw(c, CTX_RS(D3DRENDERSTATE_ANTIALIAS)) || ctx_dw(c, CTX_RS(D3DRENDERSTATE_EDGEANTIALIAS))
+        || ctx_dw(c, CTX_RS(D3DRENDERSTATE_FILLMODE)) != D3DFILL_SOLID)
+        return 0;
+    e->w = ((const DWORD *)t)[4];
+    e->h = ((const DWORD *)t)[5];
+    e->solid = 1;
+    return 1;
+}
+
 /* Oryginał dostaje poprawioną kopię poleceń: samo przesunięcie względem ich powierzchni. Po
  * powrocie pola są jak przed wywołaniem, a dwErrorOffset wskazuje polecenie w strumieniu gry. */
 static DWORD dp2_body(void *data, CB1 orig)
@@ -1578,16 +1608,19 @@ static DWORD dp2_body(void *data, CB1 orig)
     static DP2OUT out, again;               /* again: blendfix na strumieniu z dp2_guard */
     const DP2OUT *last = &out;
     DP2STATE s;
-    DP2IN in;
-    DWORD r, off, len, at;
+    DP2IN in, whole;
+    EMPTYIN screen;
+    EMPTYOUT thin = { 0 };                  /* cmd != 0: strumień whole bez pustych trójkątów */
+    const BYTE *cmd;
+    DWORD r, off, len, at, n;
     uint32_t what = (g_groups & NEW_OPAQUE ? DP2_OPAQUE : 0) | (g_groups & NEW_ALPHAZERO ? DP2_ZERO : 0)
                     | (g_groups & NEW_TEXOPAQUE ? DP2_TEX : 0);
-    int k = DP2_SAME, commands, input, fix, cut, up = 0, moved = 0;
+    int k = DP2_SAME, commands, input, fix, cut, up = 0, moved = 0, seen = DP2_UNKNOWN, drop;
     LPVOID verts = d->lpVertices;
     DWORD vofs = d->dwVertexOffset;
 
     new_before_orig();
-    if (!(g_groups & (NEW_BLEND | NEW_GUARD | NEW_TEXUP | NEW_BLENDFIX | NEW_EDGEFIX)))
+    if (!(g_groups & (NEW_BLEND | NEW_GUARD | NEW_TEXUP | NEW_BLENDFIX | NEW_EDGEFIX | NEW_DROPEMPTY)))
         return orig(data);
     if (InterlockedExchange((LONG *)&g_dp2_lock, 1)) {
         g_tu_lost = 1;
@@ -1598,11 +1631,12 @@ static DWORD dp2_body(void *data, CB1 orig)
     g_ta_stream++;
     if (what && g_dp2_gated && !dp2_gate_call(&g_dp2_gate))
         what = 0;
-    commands = (what || (g_groups & (NEW_GUARD | NEW_BLENDFIX | NEW_EDGEFIX))) && dp2_commands(d, &in);
-    input = commands && (what || (g_groups & (NEW_GUARD | NEW_EDGEFIX))) && dp2_input(d, &in);
+    drop = (g_groups & NEW_DROPEMPTY) && (!g_dp2_gated || dp2_gate_call(&g_empty_gate));
+    commands = (what || drop || (g_groups & (NEW_GUARD | NEW_BLENDFIX | NEW_EDGEFIX))) && dp2_commands(d, &in);
+    input = commands && (what || drop || (g_groups & (NEW_GUARD | NEW_EDGEFIX))) && dp2_input(d, &in);
     out.w.flags = ~0u;
-    if (input && (g_groups & (NEW_GUARD | NEW_EDGEFIX))) {
-        int seen = dp2_scan(&in, &out.w);
+    if (input && (drop || (g_groups & (NEW_GUARD | NEW_EDGEFIX)))) {
+        seen = dp2_scan(&in, &out.w);
         if (seen > 0 && (seen & DP2_EDGE) && (g_groups & NEW_EDGEFIX))
             moved = edge_fix(d, &in);
         if (seen != DP2_SAME && seen != DP2_EDGE && (g_groups & NEW_GUARD))
@@ -1624,6 +1658,20 @@ static DWORD dp2_body(void *data, CB1 orig)
     }
     if (!up && (g_groups & NEW_TEXOPAQUE) && (out.w.flags & DP2_COPY))
         ta_unseen(d);
+    /* Po texup, który patrzy na strumień gry, i przed zmianami stanu, bo krótszy strumień to mniej pracy. */
+    if (drop && cut == DP2_SAME && seen >= 0 && !(seen & DP2_OFF) && empty_input(d->dwhContext, &screen)) {
+        if (empty_drop(&in, &screen, &out.w, g_empty_buf, DP2_BUF, &thin) == DP2_CHANGED) {
+            whole = in;
+            in.cmd = thin.cmd;
+            in.len = thin.len;
+            g_empty_calls++;
+            g_empty_tris += thin.tris;
+        } else {
+            thin.cmd = NULL;
+        }
+        g_empty_seen += thin.seen;
+        dp2_gate_px(&g_empty_gate, empty_worth(&thin), 0);
+    }
     /* Przycięte wywołanie (rzadkie) nie jest odchudzane z mieszania. */
     if (cut != DP2_CHANGED && (what || fix)) {
         if (input || fix)
@@ -1660,7 +1708,7 @@ static DWORD dp2_body(void *data, CB1 orig)
         if (fix_count(dp2_blend(&in, &s, DP2_SCREEN, g_fix_buf, DP2_BUF, &again), &again))
             last = &again;
     }
-    if (k != DP2_CHANGED) {
+    if (k != DP2_CHANGED && !thin.cmd) {
         r = orig(data);
         if (up)
             texup_after();
@@ -1673,16 +1721,21 @@ static DWORD dp2_body(void *data, CB1 orig)
     }
     off = d->dwCommandOffset;
     len = d->dwCommandLength;
-    d->dwCommandOffset = (DWORD)last->cmd - (DWORD)d->lpDDCommands->lpGbl->fpVidMem;
-    d->dwCommandLength = last->len;
+    cmd = k == DP2_CHANGED ? last->cmd : thin.cmd;
+    n = k == DP2_CHANGED ? last->len : thin.len;
+    d->dwCommandOffset = (DWORD)cmd - (DWORD)d->lpDDCommands->lpGbl->fpVidMem;
+    d->dwCommandLength = n;
     r = orig(data);
     if (up)
         texup_after();
     at = d->dwErrorOffset - d->dwCommandOffset;
-    if (d->ddrval != DD_OK && at < last->len) {
-        if (last == &again)
+    if (d->ddrval != DD_OK && at < n) {
+        if (k == DP2_CHANGED && last == &again)
             at = dp2_src_offset(&again, at);
-        at = dp2_src_offset(&out, at);
+        if (k == DP2_CHANGED)
+            at = dp2_src_offset(&out, at);
+        if (thin.cmd)
+            at = empty_src_offset(&whole, &screen, &out.w, g_empty_buf, DP2_BUF, at);
         d->dwErrorOffset = off + (at < len ? at : len);     /* po guard strumień bywa dłuższy niż u gry */
     }
     d->dwCommandOffset = off;

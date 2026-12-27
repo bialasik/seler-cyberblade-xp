@@ -62,7 +62,7 @@ TEST_DIR = "C:\\TRIDTEST"
 
 UDP_HB = 0x42484454                    # "TDHB"
 UDP_EV = 0x56454454                    # "TDEV"
-EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL", 7: "REGS", 8: "BLT", 9: "QSTAT", 10: "OPAQUE", 11: "GUARD", 12: "TEXUP", 13: "GATE", 14: "KICK", 15: "TEXBLT", 16: "ALPHAZERO", 17: "TEXOPAQUE", 18: "PRESENT", 19: "BLENDFIX", 20: "EDGEFIX"}
+EV_TYPES = {1: "MARK", 2: "DRIVERINIT", 3: "ENTER", 4: "LEAVE", 5: "TIMEOUT", 6: "CALL", 7: "REGS", 8: "BLT", 9: "QSTAT", 10: "OPAQUE", 11: "GUARD", 12: "TEXUP", 13: "GATE", 14: "KICK", 15: "TEXBLT", 16: "ALPHAZERO", 17: "TEXOPAQUE", 18: "PRESENT", 19: "BLENDFIX", 20: "EDGEFIX", 21: "DROPEMPTY"}
 HAL_MODES = {0: "-", 1: "orig", 2: "measure", 3: "new"}
 
 # Tabele callbacków (tools/tecra/tridev.h, TRIDEV_TAB_*): nazwa i pola od numeru 0
@@ -461,7 +461,7 @@ def parse_stats(data):
 
 
 NEW_GROUPS = [(0x01, "blt"), (0x02, "lock"), (0x04, "flip"), (0x08, "status"),
-              (0x10, "queue"), (0x200, "z16"), (0x800, "opaque"), (0x1000, "guard"), (0x2000, "texup"), (0x4000, "kick"), (0x8000, "texblt"), (0x10000, "alphazero"), (0x20000, "texopaque"), (0x40000, "blendfix"), (0x80000, "edgefix"), (0x100000, "nopagelock")]   # newhal.h
+              (0x10, "queue"), (0x200, "z16"), (0x800, "opaque"), (0x1000, "guard"), (0x2000, "texup"), (0x4000, "kick"), (0x8000, "texblt"), (0x10000, "alphazero"), (0x20000, "texopaque"), (0x40000, "blendfix"), (0x80000, "edgefix"), (0x100000, "nopagelock"), (0x200000, "dropempty")]   # newhal.h
 
 
 def print_stats(st, mhz, show_all=False):

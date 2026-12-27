@@ -2,7 +2,7 @@
 
 26.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` + oryginał 6.50.6046 · [wersja angielska](../docs/46-direct3d-plan.md)
 
-**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etap 5 (`maxq` przy `Blt`, p. 3e) zrobiony i domyślnie włączony. Etap 6 zmierzony (p. 3f i 3i): własna pętla trójkątów odpada, bo oryginał jest już przy granicy zapisu do AGP. Zacięcia przy dogrywaniu tekstur w GTA III usunięte (p. 3g). `maxq` liczy klatki zamiast list (p. 3h). Wczytywanie palet z wyprzedzeniem sprawdzone i odrzucone (p. 3j).
+**Stan:** etapy 1 (`kick`, p. 3a), 2 (`texblt`, p. 3b) i 3 (`alphazero`, p. 3c) zrobione, sprawdzone na Tecrze i domyślnie włączone. Etap 4 (`texopaque`, p. 3d) zrobiony i sprawdzony, ale domyślnie wyłączony, bo minimalnie zmienia obraz. Etap 5 (`maxq` przy `Blt`, p. 3e) zrobiony i domyślnie włączony. Etap 6 zmierzony (p. 3f i 3i): własna pętla trójkątów odpada, bo oryginał jest już przy granicy zapisu do AGP. Zacięcia przy dogrywaniu tekstur w GTA III usunięte (p. 3g). `maxq` liczy klatki zamiast list (p. 3h). Wczytywanie palet z wyprzedzeniem sprawdzone i odrzucone (p. 3j). Dalszy plan, z analizy 3DMark 2000 Helicopter High: [48](48-plan-helicopter.md).
 
 **Wniosek.** Gry dzielą się na trzy grupy i każdą hamuje co innego. Najwięcej jest do odzyskania tam, gdzie procesor i układ czekają na siebie nawzajem: oryginał
 uruchamia układ dopiero po zbudowaniu całej klatki. W Carmageddonie 2 kosztuje to ok. 9 z 32 ms. W grach ograniczanych przez wypełnianie (Need for Speed III,

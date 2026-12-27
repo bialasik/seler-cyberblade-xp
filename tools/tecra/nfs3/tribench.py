@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tribench.py: koszt zapisu trójkątów w oryginale i we własnej pętli, na Tecrze (docs-pl/46, etap 6).
 
-  python3 -I tools/tecra/nfs3/tribench.py DANE.TRI [DANE.TRI ...]      dane z mktri.py; "-": tylko koszt palet
+  python3 -I tools/tecra/nfs3/tribench.py DANE.TRI[:SZERxWYS] [...]      dane z mktri.py; "-": tylko koszt palet; rozmiar ekranu
+                                                                        dla filtra pustych trójkątów (docs-pl/48), domyślnie 640x480
 
 Pulpit Tecry stoi przez 1-2 sekundy na plik. Układ niczego nie rysuje: słowa idą do nieużywanego bufora listy. Wyniki obok
 danych, z rozszerzeniem .txt.
@@ -21,9 +22,10 @@ def main():
     N.agent("PUT", D + "TRIBENCH.EXE", data=open(EXE, "rb").read(), timeout=30)
     try:
         for path in sys.argv[1:]:
+            path, _, size = path.partition(":")
             if path != "-":
                 N.agent("PUT", D + "TB.TRI", data=open(path, "rb").read(), timeout=60)
-            r = N.agent("RUN", 60000, 0, D[:-1], D + "TRIBENCH.EXE " + D + "TB.TXT " + (path if path == "-" else D + "TB.TRI"), timeout=80)
+            r = N.agent("RUN", 60000, 0, D[:-1], D + "TRIBENCH.EXE " + D + "TB.TXT " + (path if path == "-" else D + "TB.TRI") + " " + size.replace("x", " "), timeout=80)
             txt = N.agent("GET", D + "TB.TXT", timeout=30).decode("latin-1").replace("\r", "")
             N.agent("DEL", D + "TB.TXT")
             if path != "-":
