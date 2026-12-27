@@ -111,8 +111,11 @@ pamięci karty (15 ms na klatkę, granica sprzętu, [33](33-plan-d3d.md)) i prac
 | 20 obrazów `D3DBENCH` na pełnym ekranie i 20 w oknie | identyczne jak przed zmianami |
 | `BLTTEX` z kontrolą obrazu, z `texblt` i bez, strony niezablokowane | 0 błędów |
 | 3DMark 2000, sześć testów gier (`blendfix` i `edgefix`) | różnice do 0,3% |
+| 3DMark 2000, cały zestaw domyślny ze wszystkimi trzema, `z16=1` | 1689 punktów (v0.2.5: 1693) |
+| `W2DTEST` (DirectDraw jak w Tibii 7.6), 40 klatek z kontrolą obrazu | 0 różnic |
+| Quake 3 `demo001`, 640×480, pełny ekran | 62,7 fps (v0.2.5: 62,2–62,8) |
 | GTA III w mieście (`blendfix` i `edgefix`) | 45,7 ms na klatkę, bez spowolnienia (wcześniej 51,6, ruch na ulicy jest losowy) |
 | Need for Speed III (`blendfix` i `edgefix`) | 25,5 ms na klatkę (wcześniej 25,7–26,5) |
 | Half-Life | 15,1 ms na klatkę, jak wcześniej |
 
-Niesprawdzone z `nopagelock`: gry DirectDraw bez Direct3D i 3DMark 2000.
+Niesprawdzone z `nopagelock`: prawdziwe gry DirectDraw bez Direct3D.

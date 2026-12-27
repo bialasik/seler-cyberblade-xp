@@ -110,8 +110,11 @@ in them. What is left is copying into the card's memory (15 ms per frame, a hard
 | 20 `D3DBENCH` images in full screen and 20 in a window | identical to those before the changes |
 | `BLTTEX` with image checking, with and without `texblt`, pages not locked | 0 errors |
 | 3DMark 2000, six game tests (`blendfix` and `edgefix`) | differences up to 0.3% |
+| 3DMark 2000, whole default set with all three, `z16=1` | 1689 points (v0.2.5: 1693) |
+| `W2DTEST` (DirectDraw as in Tibia 7.6), 40 frames with image checking | 0 differences |
+| Quake 3 `demo001`, 640×480, full screen | 62.7 fps (v0.2.5: 62.2–62.8) |
 | GTA III in the city (`blendfix` and `edgefix`) | 45.7 ms per frame, no slowdown (51.6 before, street traffic is random) |
 | Need for Speed III (`blendfix` and `edgefix`) | 25.5 ms per frame (25.7–26.5 before) |
 | Half-Life | 15.1 ms per frame, as before |
 
-Not checked with `nopagelock`: DirectDraw games without Direct3D and 3DMark 2000.
+Not checked with `nopagelock`: real DirectDraw games without Direct3D.

@@ -47,7 +47,7 @@ The full-screen OpenGL tests used triple buffering (`flipbufs=3`) and `lazyfinis
 | [Tibia 7.6](docs/11-tibia.md) (DirectDraw with a windowed Direct3D context) | in game on a local YurOTS server, maximised window, 1024×768 16 bpp desktop, **3D engine stretch** on (`scale3d=1`) | **47.9 FPS** |
 | [Tibia 7.6](docs/11-tibia.md) | same place, default settings (`scale3d=0`) | **30.8 FPS** |
 | [Quake II Demo 3.14](docs/07-opengl.md) | `q2demo1.dm2`, 640×480, windowed, two passes | **51.3 fps** |
-| [3DMark 2000 Pro](docs/46-direct3d-plan.md) | Build 340, 1024×768, 16-bit color and Z, triple buffering, default settings and `z16=1` | **1,693 points** |
+| [3DMark 2000 Pro](docs/46-direct3d-plan.md) | Build 340, 1024×768, 16-bit color and Z, triple buffering, default settings and `z16=1` | **1,689 points** |
 
 In the [DirectDraw test](docs/06-new-hal-mode.md) with 1 ms of CPU work per frame,
 the new HAL cut frame time in half, from **3.33 ms** with the original driver to **1.66 ms**.
@@ -56,10 +56,12 @@ A single Blt call took **1.1–1.2 µs**, down from **8–9 µs**.
 ### Direct3D games
 
 Measured on the same Tecra. "Without" means without the options named in the second column. The
-Carmageddon 2, Half-Life and `texopaque` rows were measured with `maxq=1` in both columns.
+Unreal Tournament, Carmageddon 2, Half-Life and `texopaque` rows were measured with `maxq=1` in both columns.
 
 | Game | Test conditions | Without | With |
 | --- | --- | ---: | ---: |
+| [Unreal Tournament](docs/47-unreal-tournament.md) | first 30 s of the intro, 800×600 window, 16 bpp, no memory page locking (`nopagelock=1`, on by default) | 26.4 fps | **35.5 fps** |
+| [Unreal Tournament](docs/47-unreal-tournament.md) | the slowest 4 s of the same intro, with about 100 texture uploads per frame | 4 fps | **19–21 fps** |
 | [Need for Speed III](docs/44-nfs3-d3d-plan.md) | race start, 1024×768, 16 bpp, default settings (`opaque=1`, `maxq=2`) | 27.5 fps | **29.2 fps** |
 | [Need for Speed III](docs/44-nfs3-d3d-plan.md) | same place, **16-bit Z in older games** also on (`z16=1`) | 27.5 fps | **35.9 fps** |
 | [Need for Speed III](docs/46-direct3d-plan.md) | same place, `z16=1` in both columns, blending off for opaque textures (`texopaque=1`, off by default) | 35.6 fps | **38.9 fps** |
@@ -103,6 +105,15 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.2.6**: Fixes three problems found in Unreal Tournament. All three also occur with the original driver, and the
+  fixes work in every game and are on by default. The dark square around the crosshair is gone: the chip darkened
+  the picture by one step under the black background of such images, so lights and explosions drawn the same way
+  can look better in dark places too (`blendfix`). The 1-pixel frame at the top and left edge of the screen is gone (`edgefix`). The intro is
+  faster, at its slowest point 19–21 instead of 4 fps, because Windows no longer locks memory pages for each texture that a game
+  copies to the card (`nopagelock`). The **3D Driver** page has four new checkboxes, for `kick`,
+  `texblt`, `alphazero` and `texopaque`. The 3DMark 2000 score
+  stays practically the same (1,689 points, 1,693 before). OpenGL and Glide are the same as in v0.2.5
+  ([docs/47](docs/47-unreal-tournament.md)).
 - **v0.2.5**: Fixes a slowdown in Direct3D games with very long frames when `maxq=1` is entered by hand
   in `HAL.INI`. The driver counted command lists instead of frames, so the CPU waited until the chip had
   drawn almost the whole frame it had just received. At the edge of the city in GTA III, 640×480×16, the
@@ -321,9 +332,13 @@ the driver falls back to `mode=orig`. **PCI retry off** uses the Trident registr
 | Own status calls | On (`status=1`) | Uses Seler's checks for completion of copy and flip operations. |
 | Blt write queue | On (`queue=1`) | Queues the next copy or fill while the GPU works on the previous one. |
 | 3D engine stretch | Off (`scale3d=0`) | Draws DirectDraw stretches without a color key as one textured triangle on the 3D engine instead of many 2D copies. Requires **Own Blt**. Takes effect at the next game start. Tibia 7.6 in game: 30.8 → 47.9 FPS. The image matches the 2D stretch pixel for pixel in all tests. |
-| Smooth texture loading | On (`texup=2`) | Loads Direct3D textures during the game (DirectX 7 and 8) without stopping the chip, even while it is drawing. GTA III: 19 → 0 hitches in 8 seconds of the intro. The 3DMark 2000 score stays the same. `texup=1`, entered by hand, copies only once the chip has finished. If a texture looks wrong or a game stops for a few seconds, turn this off; that also turns off `texblt` and `texopaque` below. |
+| Smooth texture loading | On (`texup=2`) | Loads Direct3D textures during the game (DirectX 7 and 8) without stopping the chip, even while it is drawing. GTA III: 19 → 0 hitches in 8 seconds of the intro. The 3DMark 2000 score stays the same. `texup=1`, entered by hand, copies only once the chip has finished. If a texture looks wrong or a game stops for a few seconds, turn this off; that also turns off **Smooth Blt textures** and **Opaque textures unblended**. |
+| Smooth Blt textures | On (`texblt=1`) | Loads textures that a game sends with `Blt` (DirectX 5–7) without stopping the chip. Requires **Smooth texture loading**. Half-Life: Uplink: 57 → 66 fps. |
+| Early chip start | On (`kick=1`) | Starts the chip while the game is still building the frame, if the game waits for the chip during the frame. In other games it turns itself off. Carmageddon 2: 28.6 → 38.9 fps. |
 | Lower input lag | On (`maxq=2`) | Limits how many full-screen Direct3D frames wait for the chip: from about five frames of input lag to three, with no loss of speed in the 3DMark 2000 score. Also works in games that show their frames with `Blt`, such as Half-Life, unless they use a Clipper. `maxq=1`, entered by hand, cuts it to two frames but costs 2–5% in CPU-limited 3DMark tests. |
 | Skip needless blending | On (`opaque=1`) | Turns off Direct3D blending for fully opaque untextured triangles, where it changes nothing in the image. Need for Speed III at 1024×768 (with the options above and below): 33.8 → 35.8 fps in 16-bit colour, 19.0 → 20.5 fps in 32-bit. In games where this gains nothing the check turns itself off and tries again every 128 frames. |
+| Skip zero alpha | On (`alphazero=1`) | Skips fully transparent pixels when blending, which leaves the image unchanged. 3DMark 2000 Helicopter: about 3% faster; no difference in the other games measured. |
+| Opaque textures unblended | Off (`texopaque=0`) | Turns blending off for textures without a single transparent point. Need for Speed III at 1024×768×16 with `z16=1`: 35.6 → 38.9 fps. Some pixels change by one colour level. Requires **Smooth texture loading**, **Own Blt** and **Own Lock**. |
 | 16-bit Z in older games | Off (`z16=0`) | Reports only a 16-bit Z buffer to DirectX 5 and older games, which otherwise pick the deepest one. Need for Speed III at 1024×768×16: 27.5 → 33.6 fps. Distant surfaces may flicker. DirectX 6 and newer games are not affected. |
 | Windowed D3D (E1) | Off (`e1=0`) | Experimental. Reduces pipeline flushes in windowed Direct3D. Switching to DOS is untested. |
 | AGP textures WC | Off (`agpwc=0`) | Experimental. Enables write combining for faster CPU uploads to AGP texture memory. Requires `TRIDMSR.VXD`, which the release ZIP does not include. |
@@ -364,10 +379,9 @@ ones.
 
 | Parameter | Default | What it does |
 |---|---|---|
-| `kick` | 1 | Starts the chip while the game is still building the frame, if the game waits for the chip during the frame. In other games it turns itself off. Carmageddon 2: 28.6 → 38.9 fps. |
-| `texblt` | 1 | Loads textures that a game sends with `Blt` (DirectX 5–7) without stopping the chip. Requires **Smooth texture loading**. Half-Life: Uplink: 57 → 66 fps. |
-| `alphazero` | 1 | Skips fully transparent pixels when blending, which leaves the image unchanged. 3DMark 2000 Helicopter: about 3% faster; no difference in the other games measured. |
-| `texopaque` | 0 | `1` turns blending off for textures without a single transparent point. Need for Speed III at 1024×768×16 with `z16=1`: 35.6 → 38.9 fps. Some pixels change by one colour level. Requires **Smooth texture loading**, **Own Blt** and **Own Lock**. |
+| `blendfix` | 1 | Removes the dark square around crosshairs, lights and explosions in Direct3D games that draw them with a black background, such as Unreal Tournament. |
+| `edgefix` | 1 | Draws the first row and column of the screen in Direct3D games that start their triangles a tiny fraction of a pixel inside it, such as Unreal Tournament. |
+| `nopagelock` | 1 | Stops Windows from locking memory pages for every `Blt` from system memory; the CPU does the copying here, so no lock is needed. Works for DirectDraw and Direct3D games. |
 | `win2d` | 1 | With one windowed Direct3D context in the program (Tibia 7.6 in game), DirectDraw copies and fills go through Seler's code and the write queue instead of the original driver. Requires **Blt write queue**. Main part of the Tibia 7.6 gain from 15.8 to 26.4 FPS. |
 | `qmax` | 6000 | Write queue limit in thousands of work units; 6000 is about 14 ms of GPU work, allowed range 500–12000. Higher values gained under 1% in Tibia and lengthen the longest wait for Lock and Windows drawing. |
 | `qold` | 0 | 1 selects the older queue cost model, for comparisons (limit capped at 6000). |
