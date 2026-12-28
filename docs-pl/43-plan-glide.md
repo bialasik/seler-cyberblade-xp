@@ -739,6 +739,7 @@ pomiary w [07](07-opengl.md), sekcja „Podmiany tekstur w trakcie klatki: `sync
 | `shot` | 0 | diagnostyka: co N-ta klatka do pliku |
 | `stop`, `from` | 0, 100 | diagnostyka: koniec gry po klatce `stop`, w logu fps od klatki `from` |
 | `trace` | 0 | diagnostyka: klatka N do `GLTRACE.BIN` dla `voodoo.py` |
+| `sse` | 1 | tylko gry DOS-owe: 0 kopiuje listy komend jak na procesorze bez SSE (wolniej, do prób) |
 | `replay`, `rmode`, `rscan`, `rsyn` i inne | 0 | diagnostyka: odtwarzanie i skracanie zapisanej listy, opis w `glide/replay.c` (`tests/replay.sh`) |
 
 ### Sterowanie grą z Maca

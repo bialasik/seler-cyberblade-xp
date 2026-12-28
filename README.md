@@ -105,6 +105,11 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.2.8**: Changes only the library for DOS games (`GLIDE2X.OVL`); the Windows files work as in v0.2.7. It fixes a drawing
+  fault: if no 3D program had run in Windows since the computer was switched on, games that use a Z buffer could draw only
+  the edges of triangles. The library now resets the 3D engine when it starts. It also no longer needs SSE, so it should run on a
+  Pentium II, though so far this has been tried only in an emulator. Speed on a Pentium III is unchanged. Setup does not install this
+  file: copy `DOS\GLIDE2X.OVL` from the ZIP to each DOS game again ([docs/43](docs/43-glide-plan.md#dos-games-glide2xovl-v7)).
 - **v0.2.7**: Direct3D scenes with many triangles are slightly faster when the graphics chip is the limit. The driver
   no longer sends the chip triangles that cover no pixel, because they are off the screen or fall between pixels. The image
   does not change. 3DMark 2000 Helicopter High goes from 10.1 to 10.5 fps, the other five game tests are 0–2% faster, and the
@@ -226,7 +231,8 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 - The Toshiba display driver 6.50.6046 (`TRID22.INF`). The original
   [Toshiba package](vendor/t820vid8.exe) provides the `.drv`, VxDs and original HAL.
   Release ZIPs include this package starting with `v0.1.2-rc.2`.
-- A CPU with SSE (Pentium III) for Mesa's SSE paths.
+- A Pentium II or later, by the code; only a Pentium III has been tested. OpenGL is faster on a CPU with SSE
+  (Pentium III).
 
 ## Building (macOS/Linux)
 

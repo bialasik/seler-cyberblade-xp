@@ -417,6 +417,7 @@ The game's own thread can be stuck as well: its GDI or USER call waits together 
 | `shot` | 0 | diagnostics: every Nth frame to a file |
 | `stop`, `from` | 0, 100 | diagnostics: exit after frame `stop`, with the fps since frame `from` in the log |
 | `trace` | 0 | diagnostics: frame N to `GLTRACE.BIN` for `voodoo.py` |
+| `sse` | 1 | DOS games only: 0 copies command lists as on a CPU without SSE (slower, for testing) |
 | `replay`, `rmode`, `rscan`, `rsyn` and others | 0 | diagnostics: replaying and shortening a recorded list, described in `glide/replay.c` (`tests/replay.sh`) |
 
 ### Driving a game from the Mac

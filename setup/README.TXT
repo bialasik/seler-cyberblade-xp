@@ -59,6 +59,7 @@ Glide built into the program do not work.
 2. Restart the computer in MS-DOS mode and start the game there. In a DOS window under
    Windows the game finds no 3dfx card.
 3. Do not load EMM386. The mouse and sound need their own DOS drivers.
+After an upgrade copy the new GLIDE2X.OVL to each DOS game again: setup does not do it.
 Tested with the 3dfx demos of Archimedean Dynasty and Extreme Assault.
 If Archimedean Dynasty stops on a dark screen between the menu and a mission, press
 Num Lock: the game is waiting for an answer from the keyboard that got lost.
