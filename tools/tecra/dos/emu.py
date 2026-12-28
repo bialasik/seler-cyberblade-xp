@@ -5,7 +5,8 @@
   emu.py disk                           dysk C: z katalogu work/dos/qemu/c; powtórzyć po każdej zmianie w nim.
                                         HIMEMX.EXE w nim daje pamięć XMS jak HIMEM.SYS na Tecrze
                                         (https://github.com/Baron-von-Riedesel/HimemX/releases)
-  emu.py start | stop                   maszyna działa w tle, a zmiany na jej dysku znikają po wyłączeniu
+  emu.py start [PROCESOR] | stop        maszyna działa w tle, a zmiany na jej dysku znikają po wyłączeniu; procesor
+                                        jak w QEMU: pentium3 (bez podania) albo pentium2 (bez SSE)
   emu.py shot PLIK.png                  ekran z samego emulatora, także w trybach VESA, których dos.py tu nie czyta
   emu.py mon 'info registers'           polecenie monitora QEMU
   emu.py krok ...                       wszystko inne wykonuje dos.py: emu.py 'run=C:\\DOOMSW|DOOM.EXE' pause=5
@@ -102,11 +103,13 @@ def stop():
         pass
 
 
-def start():
+def start(cpu="pentium3"):
     stop()
-    if os.path.exists(MON):
+    try:
         os.remove(MON)
-    subprocess.Popen(["qemu-system-i386", "-snapshot", "-M", "pc", "-cpu", "pentium3", "-m", "64", "-display", "none",
+    except FileNotFoundError:                   # QEMU usuwa je sam, czasem dopiero teraz
+        pass
+    subprocess.Popen(["qemu-system-i386", "-snapshot", "-M", "pc", "-cpu", cpu, "-m", "64", "-display", "none",
                       "-serial", "none", "-parallel", "none", "-drive", "file=%s,format=raw,if=floppy" % BOOT,
                       "-boot", "a", "-drive", "file=%s,format=raw" % DISK, "-nic", "none",
                       "-netdev", "user,id=n0,hostfwd=udp:%s:%d-:%d" % (HOST, PORT, dos.PORT),

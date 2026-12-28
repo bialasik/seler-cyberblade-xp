@@ -458,6 +458,16 @@ DLL z MinGW zamienia na moduł LE dla DOS/4GW `tools/pe2le.py`.
 - **Listy komend** układ czyta wprost ze zwykłej pamięci, bez apertury AGP i GART-u (0x2368 = 0xA0001). Omija przy tym
   pamięć podręczną procesora: lista zapisana zwykłymi rozkazami nie wykonywała się, dopóki nie wypchnął jej `WBINVD`.
   Biblioteka czyści więc pamięć podręczną raz, a potem kopiuje listy zapisami `movntps`, które ją omijają.
+- **Procesor bez SSE** (Pentium II, Celeron do 533 MHz) nie ma `movntps`. Biblioteka sprawdza to raz, przy starcie, i
+  wtedy po każdej liście wykonuje `WBINVD` (niżej).
+- **Reset silnika przy starcie** (od 28.12.2026). Po uruchomieniu komputera silnik 3D ma przypadkowy stan, którego nie
+  ustawia żaden znany rejestr. W trybie Z trójkąty o zmiennej głębi rysowały wtedy same krawędzie i zapisywały głębię
+  0, dopóki układu nie przestawił jakiś program 3D w Windows (co dokładnie, nie wiadomo). Zerowanie rejestrów i pełny zestaw wartości Direct3D nic
+  nie dawały, pomógł reset z `gl/hang.c` (CR3A i CR36). Osobno trzeba wyzerować 0x2C1C i 0x2C20: układ dodaje je do Z
+  mimo zgaszonego bitu 12 w 0x2C00. Tryb W działał i przedtem.
+  Pewne: zaraz po włączeniu Tecry poprzednia biblioteka myliła w t06 22–30% pikseli i nie przechodziła t43, a nowa
+  zgadza się ze wzorcem co do piksela. Zwykły restart błędu nie przywraca, trzeba wyłączyć zasilanie. Czy OpenGL i
+  Glide w Windows są na to odporne jako pierwszy program 3D po włączeniu, nie sprawdzono.
 - **Rysowanie.** Prostokąt 2D, trójkąt z Z i teksturą oraz przełączenie bufora przez 0x216C działają jak w Windows.
 - **Wiersz obrazu.** BIOS karty przyjmuje w trybach VESA długość wiersza 2048 bajtów (funkcja 4F06), czyli taką jak w
   Voodoo. Biblioteka jej używa, bo gry DOS-owe nie zawsze pytają o nią przy blokadzie obrazu.
@@ -472,7 +482,25 @@ DLL z MinGW zamienia na moduł LE dla DOS/4GW `tools/pe2le.py`.
 
 **Czego wymaga DOS/4GW (pewne):** nazw `_GRSSTWINOPEN@28` wielkimi literami, jednego płaskiego obiektu, zerowania `.bss`
 we własnym zakresie i wyłączenia wyjątków koprocesora, które Watcom zostawia włączone. Biblioteka potrzebuje też
-pierścienia 0 bez stronicowania (bez EMM386) i procesora z SSE.
+pierścienia 0 bez stronicowania (bez EMM386) i co najmniej Pentium II.
+
+**Pentium II (28.12.2026).** Na Pentium III nic się nie zmieniło, bo listy kopiuje ten sam kod. `sse=0` w `GLIDE.INI`
+wymusza drogę dla Pentium II także na nowszym procesorze i tak ją zmierzono (Pentium III 847 MHz, trójkąty z testu t23):
+
+| Próba | `movntps` | `WBINVD` |
+| --- | --- | --- |
+| przepisanie listy 18 KB | 29 µs | 152 µs |
+| trójkąty po 4 piksele, bez tekstury | 999 tys./s | 647 tys./s |
+| trójkąty po 16 pikseli z teksturą | 475 tys./s | 350 tys./s |
+| trójkąty po 64 piksele z teksturą | 85,9 tys./s | 85,3 tys./s |
+| po 64 piksele z teksturą i mieszaniem | 53,4 tys./s | 53,2 tys./s |
+| Archimedean Dynasty, średnia klatka | 6,6 ms | 8,1 ms |
+| Extreme Assault, start i pierwsza misja | 25,2 fps | 24,8 fps |
+
+Prawie cały koszt `WBINVD` to ponowne wczytywanie danych do pamięci podręcznej. Wyłączenie jej na czas kopiowania
+(CR0 bit 30) było trzy razy wolniejsze (471 µs). Obrazy testów t01–t22, t24–t27, t30–t39 i t41–t43 są w obu trybach identyczne,
+a t40 przez minutę nie zatrzymał układu. W emulatorze biblioteka działa też na procesorze bez SSE (`emu.py start
+pentium2`). Na prawdziwym Pentium II nikt jej nie uruchomił.
 
 **Wyniki na Tecrze** (tryb MS-DOS, 640×480, `glide/dos/run.sh`):
 
@@ -521,8 +549,8 @@ ich nie rysuje. Służy do sprawdzania ładowania, menu i wyjścia, zanim progra
 | układ staje w trakcie rysowania | po 1 s reset silnika i rysowanie idzie dalej |
 | układ staje, a reset nie pomaga | po trzech próbach biblioteka przestaje czekać; obrazu nie ma, ale program kończy się normalnie |
 
-**Niesprawdzone:** start komputera prosto do DOS-u (bez Windows przedtem) i reset silnika po prawdziwym zawieszeniu w
-DOS-ie. Klatkę kończy tu procesor, który czeka na układ, więc nie liczy w tym czasie następnej.
+**Niesprawdzone:** start komputera prosto do DOS-u (bez Windows przedtem), prawdziwy Pentium II i reset silnika po
+prawdziwym zawieszeniu w DOS-ie (na bezczynnym układzie działa). Klatkę kończy tu procesor, który czeka na układ, więc nie liczy w tym czasie następnej.
 
 Program testowy uruchamia wolny extender [DOS/32A](https://github.com/amindlost/dos32a), bo zwykły `DOS4GW.EXE` odmawia
 programom spoza kompilatora Watcom. Nie ma go w repozytorium.

@@ -5,7 +5,8 @@
  * AGP, ale czyta ją z pominięciem pamięci podręcznej procesora. Lista powstaje więc w zwykłym buforze, a do
  * bufora układu trafia zapisami movntps, które pamięć podręczną omijają. Bufor układu nie może w niej wcześniej
  * leżeć: po przydziale czyści ją jeden WBINVD i nikt potem tego bufora nie czyta. Potrzebny jest do tego
- * pierścień 0, a adres liniowy ma być fizyczny: tak uruchamia gry DOS/4GW bez EMM386.
+ * pierścień 0, a adres liniowy ma być fizyczny: tak uruchamia gry DOS/4GW bez EMM386. Procesor bez SSE
+ * (Pentium II) kopiuje listę inaczej, patrz to_chip().
  *
  * Innych programów nie ma, więc bez blokad, właściciela silnika i wątku: klatkę kończy samo grBufferSwap.
  */
@@ -38,6 +39,8 @@ static struct {
     int flip_acc;
     int late;                               /* ile razy z rzędu układ nie skończył na czas */
     DWORD kicks, waits;
+    int sse;                                /* kopiować listę przez movntps */
+    unsigned long long copy_cyc, copy_words;
 } hw;
 
 static TRIDICD icd;                         /* tego samego opisu układu używa ../hang.c */
@@ -135,10 +138,8 @@ static int find(void)
         return 0;
     }
     __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1));
-    if ((d & 0x03000000u) != 0x03000000u) {     /* FXSR i SSE */
-        tgl_log("dos: procesor bez SSE");
-        return 0;
-    }
+    hw.sse = (d & 0x03000000u) == 0x03000000u   /* FXSR i SSE; GLIDE.INI: sse=0 udaje Pentium II */
+          && GetPrivateProfileIntA("glide", "sse", 1, G2_INI);
 #ifdef DOS_FAKE                                 /* próby w emulatorze: karta VGA z QEMU, rejestry w pamięci */
     for (dev = 0; dev < 32; dev++)
         if (pci(0, dev, 0, 0) == 0x11111234u) {
@@ -227,7 +228,13 @@ int dos_engine_on(void)
         { 0x2F00, 0 }, { 0x2F04, 0x80000800 }, { 0x2F08, 0x00550200 },              /* bez kolejki zapisów */
         { 0x2F40, 1 }, { 0x2F44, 0x00830097 }, { 0x2F48, 0x0087009F }, { 0x2F4C, 0x00BF0003 }, { 0x2F50, 0xF00B6C1B },
         { 0x2368, 0 }, { 0x236C, 0x10000000 },
+        { 0x2C1C, 0 }, { 0x2C20, 0 },                                               /* przesunięcie Z, patrz niżej */
     };
+    /* Reset silnika 3D, ta sama kolejność co w ../hang.c. Po starcie komputera układ ma przypadkowy stan, którego nie
+     * ustawia żaden znany rejestr: trójkąty o zmiennej głębi rysowały w trybie Z tylko krawędzie, dopóki układu nie
+     * przestawił jakiś program 3D w Windows (docs/43). Przypadkowe są też 0x2C1C i 0x2C20, które układ dodaje do Z mimo
+     * zgaszonego bitu 12 w 0x2C00. */
+    static const BYTE reset[][2] = { { 0x3A, 0x34 }, { 0x3A, 0x30 }, { 0x36, 0x98 }, { 0x36, 0x98 }, { 0x3A, 0x34 }, { 0x3A, 0x30 } };
     unsigned long long t0;
     unsigned i;
 
@@ -254,6 +261,9 @@ int dos_engine_on(void)
             return 0;
         }
     hw.bus = hw.mmio[0x2126];
+    for (i = 0; i < sizeof reset / sizeof reset[0]; i++)
+        dos_vga_wr(0x3D4, reset[i][0], reset[i][1]);
+    dos_vga_wr(0x3D4, 0x36, 0x80);
     dos_vga_wr(0x3D4, 0x21, hw.old[2] | 0x20);
     dos_vga_wr(0x3D4, 0x3A, hw.old[3] | 0x30);
     dos_vga_wr(0x3D4, 0x2A, hw.old[4] | 0x40);
@@ -283,6 +293,8 @@ void dos_engine_off(void)
 /* movntps wymaga zgody systemu (CR4.OSFXSR); w DOS-ie nikt poza nami jej nie daje. */
 static void sse_on(void)
 {
+    if (!hw.sse)
+        return;
     __asm__ __volatile__("movl %%cr4, %%eax; orl $0x200, %%eax; movl %%eax, %%cr4" : : : "eax");
 }
 
@@ -416,6 +428,7 @@ int tgl_list_open(void)
     hw.flip = 0;
     tgl_flip_wait = 0;
     hw.kicks = hw.waits = 0;
+    hw.copy_cyc = hw.copy_words = 0;
     ZeroMemory(&tgl_prof, sizeof tgl_prof);
     tgl_list.ok = 1;
     begin();
@@ -429,14 +442,23 @@ void tgl_list_close(void)
         return;
     tgl_list_sync();
     tgl_log("dos: uruchomień list %lu, z czekaniem na układ %lu", hw.kicks, hw.waits);
+    if (hw.kicks)
+        tgl_log("dos: kopiowanie list (%s): średnio %lu B w %lu ns", hw.sse ? "SSE" : "WBINVD",
+                (DWORD)(hw.copy_words * 4 / hw.kicks), (DWORD)(hw.copy_cyc * 1000000u / hw.cyc_ms / hw.kicks));
     ZeroMemory(&tgl_list, sizeof tgl_list);
 }
 
-/* Bufor układu omija pamięć podręczną: tylko pełne zapisy po 16 bajtów, nigdy odczyt. */
+/* Bufor układu omija pamięć podręczną: tylko pełne zapisy po 16 bajtów, nigdy odczyt. Bez SSE (Pentium II)
+ * zwykła kopia, a potem WBINVD wypycha całą pamięć podręczną: na Tecrze 150 us zamiast 29 us na listę 18 KB.
+ * Kopia przy CR0.CD = 1, która omija ją bez czyszczenia, trwała tam 470 us. */
 static void to_chip(DWORD *d, const DWORD *s, DWORD words)
 {
     DWORD n = words >> 2;
 
+    if (!hw.sse) {
+        __asm__ __volatile__("rep movsl\n\twbinvd" : "+D"(d), "+S"(s), "+c"(words) : : "memory");
+        return;
+    }
     __asm__ __volatile__("1: movaps (%1), %%xmm0\n\t"
                          "movntps %%xmm0, (%0)\n\t"
                          "addl $16, %1\n\t"
@@ -450,6 +472,7 @@ static void to_chip(DWORD *d, const DWORD *s, DWORD words)
 static int flush(void)
 {
     DWORD n = (DWORD)(tgl_list.p - tgl_list.base);
+    unsigned long long t;
 
     if (!tgl_list.ok)
         return TGL_HW_NONE;
@@ -460,7 +483,10 @@ static int flush(void)
     }
     while (n & 3)
         tgl_list.base[n++] = LIST_NOP;
+    t = tgl_tsc();
     to_chip(hw.seg[hw.cur], tgl_list.base, n);
+    hw.copy_cyc += tgl_tsc() - t;
+    hw.copy_words += n;
     if (!engine_idle())
         hw.waits++;
     if (list_idle(1000)) {                      /* reset zrobił już g2_hang (przez tgl_log) */

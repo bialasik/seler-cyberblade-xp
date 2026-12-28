@@ -233,13 +233,29 @@ As of 24 Dec 2026 the library draws on the Tecra in MS-DOS mode. Both test games
 - **Registers.** Reading SR0B, SR0E = 0x80, SR11 = 0x92 and CR39 bit 0 switch MMIO on. From then on the VGA ports return 0xFF, and the same registers are at BAR1 + 0x3C4, 0x3CE and 0x3D4. MMIO has to be switched off before calling the card's BIOS.
 - **The engine** is switched on by CR36 = 0x80. Until then every register from 0x2100 up, including the status registers, reads FFFFFFFF. When idle, 0x2800 reads 84AA8AFF, and A4AA8AFF after 3D work.
 - **Command lists** are read by the chip straight from ordinary memory, without the AGP aperture and GART (0x2368 = 0xA0001). The chip bypasses the CPU cache: a list written with ordinary instructions did not run until `WBINVD` pushed it out. The library therefore flushes the cache once and then copies lists with `movntps`, which bypasses the cache.
+- **A CPU without SSE** (Pentium II, Celerons up to 533 MHz) has no `movntps`. The library checks this once, at start, and then runs `WBINVD` after every list (see below).
+- **Engine reset at start** (since 28 December 2026). After the computer is switched on, the 3D engine holds a random state that no known register sets. In Z mode, triangles with varying depth then drew only their edges and wrote depth 0, until some 3D program in Windows changed it (what exactly does is not known). Zeroing registers and sending the full set of Direct3D values changed nothing; the reset from `gl/hang.c` (CR3A and CR36) fixed it. 0x2C1C and 0x2C20 have to be cleared separately: the chip adds them to Z even though bit 12 of 0x2C00 is off. W mode worked before as well. Certain: right after switching the Tecra on, the previous library got 22–30% of the pixels wrong in t06 and failed t43, while the new one matches the reference to the pixel. A plain restart does not bring the fault back; the power has to be switched off. Whether OpenGL and Glide in Windows are immune when they are the first 3D program after power-on has not been checked.
 - **Drawing.** A 2D rectangle, a triangle with Z and a texture, and a buffer flip through 0x216C work as in Windows.
 - **Scan line length.** In VESA modes the card's BIOS accepts a line of 2048 bytes (function 4F06), the same as on a Voodoo. The library uses it, because DOS games do not always ask for the length when they lock the image.
 - **Write combining.** The settings made by Windows stay in force after it exits: MTRR3 covers all of the card's memory (FC000000, 16 MB). The state after booting straight into DOS has not been checked.
 - **Going back.** Once the list has finished: 0x2368 = 0, 0x216C = 0x04000000, MMIO off, and text mode set by the BIOS. The library also switches off the gamma table (SR99 bit 0), which the card's BIOS does not touch: a game that then draws a 16 bpp menu through VESA would get the wrong colours.
 - **Returning to Windows** works, also after a long session of tests and games. It failed once, the first time: the screen stayed black although the Windows network answered. The same session repeated in full, and every return after it, worked. The most likely culprit is a keyboard upset by keys injected over the network, not the library ([05](05-testing-on-the-tecra.md)).
 
-**What DOS/4GW requires (certain):** upper-case names such as `_GRSSTWINOPEN@28`, a single flat object, clearing `.bss` ourselves, and masking the FPU exceptions that Watcom leaves enabled. The library also needs ring 0 without paging (no EMM386) and a CPU with SSE.
+**What DOS/4GW requires (certain):** upper-case names such as `_GRSSTWINOPEN@28`, a single flat object, clearing `.bss` ourselves, and masking the FPU exceptions that Watcom leaves enabled. The library also needs ring 0 without paging (no EMM386) and at least a Pentium II.
+
+**Pentium II (28 December 2026).** Nothing changed on a Pentium III, because the same code copies the lists. `sse=0` in `GLIDE.INI` forces the Pentium II path on a newer CPU too, and that is how it was measured (Pentium III 847 MHz, triangles from test t23):
+
+| Test | `movntps` | `WBINVD` |
+| --- | --- | --- |
+| copying an 18 KB list | 29 µs | 152 µs |
+| 4-pixel triangles, no texture | 999 thousand/s | 647 thousand/s |
+| 16-pixel textured triangles | 475 thousand/s | 350 thousand/s |
+| 64-pixel textured triangles | 85.9 thousand/s | 85.3 thousand/s |
+| 64-pixel triangles, textured and blended | 53.4 thousand/s | 53.2 thousand/s |
+| Archimedean Dynasty, average frame | 6.6 ms | 8.1 ms |
+| Extreme Assault, start and first mission | 25.2 fps | 24.8 fps |
+
+Nearly all of the cost of `WBINVD` is loading data back into the cache. Switching the cache off while copying (CR0 bit 30) was three times slower (471 µs). The images of tests t01–t22, t24–t27, t30–t39 and t41–t43 are identical in both modes, and a minute of t40 never hung the chip. In the emulator the library also runs on a CPU without SSE (`emu.py start pentium2`). Nobody has run it on a real Pentium II.
 
 **Results on the Tecra** (MS-DOS mode, 640×480, `glide/dos/run.sh`):
 
@@ -274,7 +290,7 @@ The pattern in the intermediate buffer now consists only of vivid purples. A gam
 | the chip hangs while drawing | the engine is reset after 1 s and drawing continues |
 | the chip hangs and the reset does not help | after three attempts the library stops waiting; there is no picture, but the program ends normally |
 
-**Not checked:** booting the computer straight into DOS (without Windows first), and resetting the engine after a real hang in DOS. The CPU finishes each frame here by waiting for the chip, so it does not work on the next one in the meantime.
+**Not checked:** booting the computer straight into DOS (without Windows first), a real Pentium II, and resetting the engine after a real hang in DOS (it works on an idle chip). The CPU finishes each frame here by waiting for the chip, so it does not work on the next one in the meantime.
 
 The test program runs under the free [DOS/32A](https://github.com/amindlost/dos32a) extender, because the ordinary `DOS4GW.EXE` refuses programs that were not built with the Watcom compiler. The extender is not in the repository.
 
