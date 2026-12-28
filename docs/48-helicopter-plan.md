@@ -2,11 +2,11 @@
 
 27 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL v0.2.6 + original 6.50.6046 · [Polish version](../docs-pl/48-plan-helicopter.md)
 
-**Status:** stage 1 (`dropempty`, section 3a) is done, tested in games on the Tecra and on by default. Helicopter High: 99.2 → 95.3 ms per frame (10.1 → 10.5 fps). Stages 2 and 3 are rejected: the image must stay unchanged (the user's decision, 27 December 2026). The gains in sections 1–5 come from frames replayed in `FRAMEBENCH`; the results in games are in section 3b.
+**Status:** stage 1 (`dropempty`, section 3a) is done, tested in games on the Tecra and on by default. Helicopter High: 99.1 → 95.6 ms per frame (10.1 → 10.5 fps), 3DMark score 1689 → 1709 points. Stages 2 and 3 are rejected: the image must stay unchanged (the user's decision, 27 December 2026). The gains in sections 1–5 come from frames replayed in `FRAMEBENCH`; the results in games are in section 3b.
 
 **Conclusion.** Helicopter High is the slowest 3DMark game test: 99.2 ms per frame, 10.1 fps. The chip is the limit, and about half of its time goes to the pixels of the trees.
 
-- **Worth doing:** skip triangles that cover no pixel. In the test itself the frame is 4.0% shorter and the image does not change. In games limited by the CPU it gains nothing.
+- **Worth doing:** skip triangles that cover no pixel. In the test itself the frame is 3.6% shorter and the image does not change. In games limited by the CPU it gains nothing.
 - **Rejected because it changes the image:** drawing the trees with an alpha test instead of blending. It would give 20–24%, but leaf edges become jagged.
 - **Nothing larger was found that keeps the image unchanged.** The other ideas tested give at most about 1.5%, slow things down or break the image (section 5).
 
@@ -97,37 +97,44 @@ Option `[new] dropempty` (`hal/empty.c`). It removes from indexed lists the tria
 GTA III, Adventure and Need for Speed III are replayed with white textures, so the percentages are approximate. The CPU cost in Helicopter was measured on another frame from the same recording.
 
 - **The cost exceeded the plan's threshold of 0.3 ms.** Checking a triangle takes 70–90 ns, and the shorter list pays back only about half. Most of it is reading vertices from memory; a cheaper sieve made the filter at most 20% faster.
-- **That is why the option puts itself to sleep**, separately from `opaque` and `alphazero`: it works only when the CPU waits for the chip in most frames and more than about 6% of the triangles are empty. While asleep, it checks again after 128 frames (section 3b).
+- **That is why the option puts itself to sleep**, separately from `opaque` and `alphazero`: it works only when the chip is the limit in most frames and more than about 6% of the triangles are empty. While asleep, it checks again after 128 frames (section 3b).
 
 ## 3b. Results in games (28 December 2026)
 
-3DMark 2000, 1024×768×16, `m2kgames.py`. Two runs each without and with the option, one with the corrected gate; the runs agree to 0.2 ms. The "with" column is the corrected version:
+3DMark 2000, 1024×768×16, `m2kgames.py`, default settings and `z16=1`:
 
 | Test | Without | With | Difference |
 | --- | --- | --- | --- |
-| Helicopter Low | 31.99 ms | 31.70 ms | −0.9% |
-| Helicopter Medium | 44.13 ms | 43.31 ms | −1.9% |
-| **Helicopter High** | 99.23 ms (10.08 fps) | **95.29 ms (10.49 fps)** | **−4.0%** |
-| Adventure Low | 35.41 ms | 35.38 ms | none |
-| Adventure Medium | 38.70 ms | 38.32 ms | −1.0% |
-| Adventure High | 43.19 ms | 43.01 ms | −0.4% |
+| Helicopter Low | 31.97 ms | 31.71 ms | −0.8% |
+| Helicopter Medium | 44.09 ms | 43.29 ms | −1.8% |
+| **Helicopter High** | 99.13 ms (10.09 fps) | **95.57 ms (10.46 fps)** | **−3.6%** |
+| Adventure Low | 35.38 ms | 35.30 ms | −0.2% |
+| Adventure Medium | 38.68 ms | 38.14 ms | −1.4% |
+| Adventure High | 43.01 ms | 42.08 ms | −2.2% |
+
+With `maxq=1` and `texopaque=1` (the settings used on the Tecra) Helicopter High goes from 99.2 to 95.2–95.3 ms; repeated runs differ there by 0.2 ms at most. The full 3DMark 2000 with default settings and `z16=1` gives **1709 points** (v0.2.6: 1689).
+
+The other games, with the settings used on the Tecra:
 
 | Game | Without | With | Notes |
 | --- | --- | --- | --- |
-| Need for Speed III, standing | 25.4 / 25.4 ms | 25.0 ms | asleep for 28% of frames |
+| Need for Speed III, standing | 25.4 / 25.4 ms | 25.0 / 25.0 ms | asleep for 22–28% of frames |
 | Need for Speed III, driving | 24.7 / 24.8 ms | 24.8 ms | 3% empty, so it sleeps |
 | GTA III, intro | 36.4 / 36.6 ms | 36.3 ms | mostly the game's 30 fps limit |
-| GTA III, city | 52.7 / 56.7 ms | 47.1 / 54.5 ms | the CPU is the limit, the option sleeps for 94% of frames; the differences come from random traffic |
+| GTA III, city | 52.7 / 56.7 ms | 47.1 / 54.5 / 54.1 ms | the CPU is the limit, the option sleeps for 94% of frames (93% with `maxq=2`); the differences come from random traffic |
 | Half-Life: Uplink, Direct3D | 13.9 ms | 13.9 ms | 6 such triangles per frame, the game's 72 fps limit |
 | Carmageddon 2 | 22.4 / 22.7 ms | 19.6 / 25.1 ms | uses no indexed lists, so the filter has nothing to do; the differences come from the random placing of cars |
 
-Half-Life and Carmageddon 2 were measured before the gate was corrected.
+Half-Life and Carmageddon 2 were measured with the first gate.
 
 - **The 8.5% gain from the replayed GTA III city frame does not carry over to the game (certain):** `Flip` waits only 0.03 ms for the chip there, so less chip work gains nothing.
-- **The first gate was wrong.** It asked whether the chip was still working at the end of the frame. With the `kick` option the chip starts in the middle of the frame and is almost always still working, so in the GTA III city the filter ran in 20 and 46% of frames and only took CPU time. Now about 0.3–0.5 ms must pass between the first attempt to show the frame and the successful one. If the CPU waits even with the filter active, the frame takes as long as the chip's work, and the cost of the filter does not lengthen it.
-- **Image:** `EMPTYTST k`, 54 random frames in 16 and 32 bpp with 38% of triangles removed: image and Z buffer identical, except for one pixel in one of the repeats. Another 230 thousand empty triangles sent to the chip drew nothing.
+- **The gate had to be corrected twice.** It has to tell whether the chip is the limit:
+  1. "Is the chip still working at the end of the frame": wrong. With the `kick` option the chip starts in the middle of the frame and is almost always still working, so in the GTA III city the filter ran in 20 and 46% of frames and only took CPU time.
+  2. "Did showing the frame take more than 0.3 ms": not enough. With `maxq=2` the CPU waits for a free buffer in `DrawPrimitives2`, not in `Flip`, so the filter slept through 43% of the Helicopter High frames (97.3 ms).
+  3. Now: is the chip still drawing the previous frame when the CPU finishes the next one (`kick_behind` in `hal/kick.c`), or as in point 2. If that is so even with the filter active, the frame takes as long as the chip's work, and the cost of the filter does not lengthen it. A test on the Mac compares this with a model of the queue in 2.1 million frames.
+- **Image:** `EMPTYTST k`, 62 random frames in 16 and 32 bpp with 38% of triangles removed: image and Z buffer identical in the first pass with the option; in the repeats 8 pixels and 1 Z value differed in total, less than the chip's usual noise. Another 230 thousand empty triangles sent to the chip drew nothing.
 - **Windowed games with a Clipper:** DirectDraw waits for the chip outside the driver there, so the filter probably sleeps even when it would help (probable, not measured).
-- **To watch:** once, after about 50 minutes of testing the first version, Windows stopped at its shutdown screen and needed a hard reset. No link to the option was established; the filter only runs while drawing. The next shutdown, after about 12 minutes of testing the corrected version, was normal.
+- **To watch:** once, after about 50 minutes of testing the first version, Windows stopped at its shutdown screen and needed a hard reset. No link to the option was established; the filter only runs while drawing. The next two shutdowns, after 12 and 22 minutes with a corrected version, were normal.
 
 ## 4. Why stages 2 and 3 were dropped
 

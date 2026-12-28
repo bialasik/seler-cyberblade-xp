@@ -2,11 +2,11 @@
 
 27.12.2026 · Tecra 8200 · 1023:9910 rew. 63h · Windows 98 SE · HAL `new` v0.2.6 + oryginał 6.50.6046 · [wersja angielska](../docs/48-helicopter-plan.md)
 
-**Stan:** etap 1 (`dropempty`, p. 3a) zrobiony, sprawdzony w grach na Tecrze i domyślnie włączony. Helicopter High: 99,2 → 95,3 ms na klatkę (10,1 → 10,5 fps). Etapy 2 i 3 odrzucone: obraz ma zostać bez zmian (decyzja użytkownika z 27.12.2026). Zyski w p. 1–5 pochodzą z klatek odtworzonych w `FRAMEBENCH`, a wyniki w grach są w p. 3b.
+**Stan:** etap 1 (`dropempty`, p. 3a) zrobiony, sprawdzony w grach na Tecrze i domyślnie włączony. Helicopter High: 99,1 → 95,6 ms na klatkę (10,1 → 10,5 fps), wynik 3DMarka 1689 → 1709 punktów. Etapy 2 i 3 odrzucone: obraz ma zostać bez zmian (decyzja użytkownika z 27.12.2026). Zyski w p. 1–5 pochodzą z klatek odtworzonych w `FRAMEBENCH`, a wyniki w grach są w p. 3b.
 
 **Wniosek.** Helicopter High to najwolniejszy test gier 3DMarka: 99,2 ms na klatkę, 10,1 fps. Hamuje go układ, a około połowy jego czasu zajmują piksele drzew.
 
-- **Warto:** pomijać trójkąty, które nie zakrywają żadnego piksela. W samym teście klatka jest krótsza o 4,0%, a obraz się nie zmienia. W grach, w których hamuje procesor, nie daje nic.
+- **Warto:** pomijać trójkąty, które nie zakrywają żadnego piksela. W samym teście klatka jest krótsza o 3,6%, a obraz się nie zmienia. W grach, w których hamuje procesor, nie daje nic.
 - **Odrzucone, bo zmienia obraz:** rysowanie drzew testem alfa zamiast mieszania. Dałoby 20–24%, ale krawędzie liści stają się postrzępione.
 - **Bez zmiany obrazu nic większego nie znaleziono.** Pozostałe sprawdzone pomysły dają najwyżej ok. 1,5%, spowalniają albo psują obraz (p. 5).
 
@@ -97,37 +97,44 @@ Opcja `[new] dropempty` (`hal/empty.c`). Usuwa z list indeksowanych trójkąty, 
 GTA III, Adventure i Need for Speed III odtworzone są z białymi teksturami, więc procenty są przybliżone. Koszt procesora w Helicopterze zmierzono na innej klatce z tego samego nagrania.
 
 - **Koszt przekroczył próg 0,3 ms** z planu. Sprawdzenie trójkąta zajmuje 70–90 ns, a krótsza lista oddaje tylko około połowy. Większość to odczyt wierzchołków z pamięci; tańsze sito przyspieszyło filtr o najwyżej 20%.
-- **Dlatego opcja sama usypia**, osobno od `opaque` i `alphazero`: działa tylko wtedy, gdy w większości klatek procesor czeka na układ i pustych jest ponad ok. 6%. Gdy śpi, sprawdza się znowu po 128 klatkach (p. 3b).
+- **Dlatego opcja sama usypia**, osobno od `opaque` i `alphazero`: działa tylko wtedy, gdy w większości klatek hamuje układ i pustych jest ponad ok. 6%. Gdy śpi, sprawdza się znowu po 128 klatkach (p. 3b).
 
 ## 3b. Wyniki w grach (28.12.2026)
 
-3DMark 2000, 1024×768×16, `m2kgames.py`. Bez opcji i z nią po dwa przebiegi, z poprawioną bramką jeden; przebiegi zgadzają się co do 0,2 ms. W kolumnie „z opcją” jest wynik poprawionej wersji:
+3DMark 2000, 1024×768×16, `m2kgames.py`, ustawienia domyślne i `z16=1`:
 
 | Test | Bez opcji | Z opcją | Różnica |
 | --- | --- | --- | --- |
-| Helicopter Low | 31,99 ms | 31,70 ms | −0,9% |
-| Helicopter Medium | 44,13 ms | 43,31 ms | −1,9% |
-| **Helicopter High** | 99,23 ms (10,08 fps) | **95,29 ms (10,49 fps)** | **−4,0%** |
-| Adventure Low | 35,41 ms | 35,38 ms | bez zmian |
-| Adventure Medium | 38,70 ms | 38,32 ms | −1,0% |
-| Adventure High | 43,19 ms | 43,01 ms | −0,4% |
+| Helicopter Low | 31,97 ms | 31,71 ms | −0,8% |
+| Helicopter Medium | 44,09 ms | 43,29 ms | −1,8% |
+| **Helicopter High** | 99,13 ms (10,09 fps) | **95,57 ms (10,46 fps)** | **−3,6%** |
+| Adventure Low | 35,38 ms | 35,30 ms | −0,2% |
+| Adventure Medium | 38,68 ms | 38,14 ms | −1,4% |
+| Adventure High | 43,01 ms | 42,08 ms | −2,2% |
+
+Przy `maxq=1` i `texopaque=1` (ustawienia na Tecrze) Helicopter High skraca się z 99,2 do 95,2–95,3 ms; powtórzone przebiegi różnią się tam o najwyżej 0,2 ms. Pełny 3DMark 2000 z ustawieniami domyślnymi i `z16=1` daje **1709 punktów** (v0.2.6: 1689).
+
+Pozostałe gry, na ustawieniach z Tecry:
 
 | Gra | Bez opcji | Z opcją | Uwagi |
 | --- | --- | --- | --- |
-| Need for Speed III, postój | 25,4 / 25,4 ms | 25,0 ms | śpi przez 28% klatek |
+| Need for Speed III, postój | 25,4 / 25,4 ms | 25,0 / 25,0 ms | śpi przez 22–28% klatek |
 | Need for Speed III, jazda | 24,7 / 24,8 ms | 24,8 ms | pustych 3%, więc śpi |
 | GTA III, intro | 36,4 / 36,6 ms | 36,3 ms | zwykle limit gry 30 fps |
-| GTA III, miasto | 52,7 / 56,7 ms | 47,1 / 54,5 ms | hamuje procesor, opcja śpi przez 94% klatek; różnice robi losowy ruch uliczny |
+| GTA III, miasto | 52,7 / 56,7 ms | 47,1 / 54,5 / 54,1 ms | hamuje procesor, opcja śpi przez 94% klatek (przy `maxq=2` 93%); różnice robi losowy ruch uliczny |
 | Half-Life: Uplink, Direct3D | 13,9 ms | 13,9 ms | 6 takich trójkątów na klatkę, limit gry 72 fps |
 | Carmageddon 2 | 22,4 / 22,7 ms | 19,6 / 25,1 ms | nie używa list indeksowanych, filtr nie ma nic do roboty; różnice robi losowe ustawienie aut |
 
-Half-Life i Carmageddon 2 zmierzono przed poprawką bramki.
+Half-Life i Carmageddon 2 zmierzono z pierwszą bramką.
 
 - **Zysk 8,5% z odtworzonej klatki miasta GTA III nie przekłada się na grę (pewne):** `Flip` czeka tam na układ tylko 0,03 ms, więc krótsza praca układu nic nie daje.
-- **Pierwsza bramka była zła.** Pytała, czy układ na końcu klatki jeszcze pracuje. Z opcją `kick` układ rusza w trakcie klatki i prawie zawsze jeszcze pracuje, więc w mieście GTA III filtr działał przez 20 i 46% klatek i tylko zabierał czas procesora. Teraz od pierwszej próby pokazania klatki do udanej musi minąć ok. 0,3–0,5 ms. Jeśli procesor czeka mimo czynnego filtra, klatka trwa tyle, ile praca układu, i koszt filtra jej nie wydłuża.
-- **Obraz:** `EMPTYTST k`, 54 losowe klatki w 16 i 32 bpp, 38% trójkątów usuniętych: obraz i bufor Z identyczne, poza jednym pikselem w jednej z powtórek. Kolejne 230 tys. pustych trójkątów wysłanych do układu nie narysowało nic.
+- **Bramkę trzeba było poprawić dwa razy.** Ma poznać, czy hamuje układ:
+  1. „Czy układ na końcu klatki jeszcze pracuje”: źle. Z opcją `kick` układ rusza w trakcie klatki i prawie zawsze jeszcze pracuje, więc w mieście GTA III filtr działał przez 20 i 46% klatek i tylko zabierał czas procesora.
+  2. „Czy pokazanie klatki trwało ponad 0,3 ms”: za mało. Przy `maxq=2` procesor czeka na wolny bufor w `DrawPrimitives2`, a nie przy `Flip`, więc filtr przespał 43% klatek Helicopter High (97,3 ms).
+  3. Teraz: czy układ rysuje jeszcze poprzednią klatkę, gdy procesor kończy następną (`kick_behind` w `hal/kick.c`), albo jak w punkcie 2. Jeśli tak jest mimo czynnego filtra, klatka trwa tyle, ile praca układu, i koszt filtra jej nie wydłuża. Test na Macu porównuje to z modelem kolejki w 2,1 mln klatek.
+- **Obraz:** `EMPTYTST k`, 62 losowe klatki w 16 i 32 bpp, 38% trójkątów usuniętych: obraz i bufor Z identyczne w pierwszym przebiegu z opcją, a w powtórkach różniło się razem 8 pikseli i 1 punkt Z, czyli mniej niż zwykły szum układu. Kolejne 230 tys. pustych trójkątów wysłanych do układu nie narysowało nic.
 - **Gry w oknie z Clipperem:** DirectDraw czeka tam na układ poza sterownikiem, więc filtr pewnie śpi także wtedy, gdy by pomógł (prawdopodobne, niemierzone).
-- **Do obserwacji:** raz, po ok. 50 minutach testów pierwszej wersji, Windows zatrzymał się przy „Trwa zamykanie systemu” i potrzebny był twardy reset. Związku z opcją nie ustalono; filtr działa tylko w trakcie rysowania. Następne zamknięcie, po ok. 12 minutach testów poprawionej wersji, przeszło normalnie.
+- **Do obserwacji:** raz, po ok. 50 minutach testów pierwszej wersji, Windows zatrzymał się przy „Trwa zamykanie systemu” i potrzebny był twardy reset. Związku z opcją nie ustalono; filtr działa tylko w trakcie rysowania. Dwa następne zamknięcia, po 12 i 22 minutach pracy z poprawioną wersją, przeszły normalnie.
 
 ## 4. Dlaczego etapy 2 i 3 odpadły
 

@@ -83,6 +83,18 @@ void kick_end(KICK *k, const KICKOPS *ops)
     k->parts[0] = n == ~0u ? 1 : n;
 }
 
+int kick_behind(const KICK *k, const KICKOPS *ops)
+{
+    KICKRING r;
+    uint32_t mine = k->from ? ops->lists(k->from) : ~0u, waiting;
+
+    if (mine == ~0u)
+        return 0;
+    ops->ring(&r);
+    waiting = ops->lists(r.first);
+    return waiting != ~0u && waiting >= mine;
+}
+
 void kick_trim(KICK *k, const KICKOPS *ops, uint32_t maxq)
 {
     KICKRING r;

@@ -73,6 +73,11 @@ uint32_t kick_try(KICK *k, const KICKOPS *ops, int closed, uint32_t now);
 /* Po każdym udanym pokazaniu klatki, gdy jej lista jest już zamknięta: liczy listy klatki. */
 void kick_end(KICK *k, const KICKOPS *ops);
 
+/* Zanim klatka zostanie pokazana: 1, gdy układ nie zaczął jeszcze żadnej jej listy. Jeśli przy tym pracuje, to rysuje poprzednią, czyli
+ * procesor go wyprzedza o całą klatkę i hamuje układ. Działa przy każdym maxq i niezależnie od tego, w którym wywołaniu procesor czeka.
+ * 0 także wtedy, gdy nie wiadomo, od której listy zaczyna się klatka; gdy ma ona tyle list, ile pierścień, albo więcej, wynik bywa zły. */
+int kick_behind(const KICK *k, const KICKOPS *ops);
+
 /* Po kick_end. maxq: ile klatek naraz może mieć układ razem z tą, którą rysuje; 0: jak oryginał. */
 void kick_trim(KICK *k, const KICKOPS *ops, uint32_t maxq);
 

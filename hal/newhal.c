@@ -700,6 +700,7 @@ static volatile LONG g_dp2_lock;            /* a gdyby ktoś nie trzymał, idzie
 static DP2GATE g_dp2_gate;                  /* te opcje same się wyłączają w grach, w których się nie opłacają */
 static DWORD g_dp2_n, g_dp2_changed, g_dp2_skipped, g_dp2_unknown, g_dp2_prims, g_dp2_tris, g_dp2_ins;
 static DWORD g_gate_busy;                   /* przy którejś próbie pokazania tej klatki układ jeszcze pracował */
+static DWORD g_gate_behind;                 /* a rysował wtedy jeszcze poprzednią */
 static unsigned long long g_gate_t0;        /* pierwsza próba pokazania tej klatki (TSC); 0: nie mierzymy */
 static DWORD g_dp2_gated;                   /* 0 ([new] gate=0, do prób): sprawdzać zawsze */
 static DWORD g_dp2_zcalls, g_dp2_zprims;    /* alphazero: wywołania i polecenia rysowania z dołożonym testem alfa */
@@ -740,7 +741,7 @@ static void opaque_params(void)
     if (GetPrivateProfileIntA("new", "alphazero", 1, MODE_FILE))
         g_groups |= NEW_ALPHAZERO;
     g_dp2_gate = (DP2GATE){ 0 };
-    g_gate_busy = 0;
+    g_gate_busy = g_gate_behind = 0;
     g_gate_t0 = 0;
     g_dp2_gated = GetPrivateProfileIntA("new", "gate", 1, MODE_FILE);
     if (GetPrivateProfileIntA("new", "guard", 1, MODE_FILE))
@@ -818,38 +819,6 @@ static int kick_ready(void)
     return !(rd(R_LIST) & LIST_BUSY) && (rd(R_ENGINE) & ENG_ALL_IDLE) == ENG_ALL_IDLE && (rd(R_STATUS) & ST_FLIP_DONE);
 }
 
-/* Koniec klatki dla bramek opaque z alphazero i dropempty. gate_before: zanim oryginał ją wyśle, czy układ ma jeszcze co robić, czyli to on
- * jest hamulcem. Flip i Blt bywają ponawiane (WASSTILLDRAWING), a układ mógł skończyć między próbami, więc liczy się każda.
- *
- * Samo „ma co robić” nie wystarcza dropempty, bo sprawdza ono wszystkie trójkąty: z opcją kick układ rusza w trakcie klatki i na jej
- * końcu prawie zawsze jeszcze pracuje, także w GTA III w mieście, gdzie nikt na niego nie czeka i filtr tylko zabierał czas procesora
- * (docs/48). Tu liczą się więc klatki, w których od pierwszej próby pokazania do udanej, razem ze skracaniem kolejki (maxq), minęło
- * GATE_WAIT. Gdy procesor czeka mimo czynnego filtra, klatka trwa tyle, ile praca układu, i koszt filtra jej nie wydłuża. */
-#define GATE_WAIT 300000u                   /* takty: 0,3-0,5 ms; Flip bez czekania trwa ok. 0,03 ms */
-
-static void gate_before(void)
-{
-    if (g_contexts && !g_gate_t0 && (g_groups & NEW_DROPEMPTY) && !g_empty_gate.asleep)
-        g_gate_t0 = rdtsc();
-    if (g_contexts && !g_gate_busy
-        && (((g_groups & NEW_BLEND) && !g_dp2_gate.asleep) || ((g_groups & NEW_DROPEMPTY) && !g_empty_gate.asleep)))
-        g_gate_busy = (rd(R_LIST) & LIST_BUSY) || (rd(R_ENGINE) & ENG_ALL_IDLE) != ENG_ALL_IDLE;
-}
-
-static void gate_after(void)
-{
-    TRIDEV_RING *ring;
-
-    if (g_contexts && (g_groups & NEW_BLEND))
-        dp2_gate_flip(&g_dp2_gate, (int)g_gate_busy);
-    if (g_contexts && (g_groups & NEW_DROPEMPTY))
-        dp2_gate_flip(&g_empty_gate, g_gate_busy && g_gate_t0 && rdtsc() - g_gate_t0 > GATE_WAIT);
-    g_gate_busy = 0;
-    g_gate_t0 = 0;
-    if (g_contexts && (g_groups & (NEW_BLEND | NEW_GUARD | NEW_BLENDFIX | NEW_EDGEFIX | NEW_DROPEMPTY)) && (ring = measure_ring()) && ring->events)
-        opaque_event();
-}
-
 static void kick_ring(KICKRING *r)
 {
     r->cur = *(volatile DWORD *)(g_orig + RVA_CURBUF);
@@ -887,6 +856,47 @@ static const KICKOPS k_kick = { kick_allowed, kick_ready, kick_ring, kick_close,
 static uint32_t kick_closed(void)
 {
     return kick_lists(*(volatile DWORD *)(g_orig + RVA_KICKBUF));
+}
+
+/* Koniec klatki dla bramek opaque z alphazero i dropempty. gate_before: zanim oryginał ją wyśle, czy układ ma jeszcze co robić, czyli to on
+ * jest hamulcem. Flip i Blt bywają ponawiane (WASSTILLDRAWING), a układ mógł skończyć między próbami, więc liczy się każda.
+ *
+ * Samo „ma co robić” nie wystarcza dropempty, bo sprawdza ono wszystkie trójkąty: z opcją kick układ rusza w trakcie klatki i na jej
+ * końcu prawie zawsze jeszcze pracuje, także w GTA III w mieście, gdzie nikt na niego nie czeka i filtr tylko zabierał czas procesora
+ * (docs/48). Tu układ musi rysować jeszcze poprzednią klatkę (kick_behind) albo od pierwszej próby pokazania do udanej musi minąć
+ * GATE_WAIT: w oknie nie wiadomo, od której listy zaczyna się klatka, ale oryginał czeka tam przy każdym Blt. Samo czekanie nie
+ * wystarcza, bo przy maxq=2 procesor czeka na wolny bufor w DrawPrimitives2, a nie przy Flipie (Helicopter High). Gdy układ jest o
+ * klatkę z tyłu mimo czynnego filtra, klatka trwa tyle, ile jego praca, i koszt filtra jej nie wydłuża.
+ * whole: to pokazanie kończy klatkę, której listy liczy kick_end. */
+#define GATE_WAIT 300000u                   /* takty: 0,3-0,5 ms; Flip bez czekania trwa ok. 0,03 ms */
+
+static void gate_before(int whole)
+{
+    int empty = (g_groups & NEW_DROPEMPTY) && !g_empty_gate.asleep, behind;
+
+    if (!g_contexts || !(empty || ((g_groups & NEW_BLEND) && !g_dp2_gate.asleep)))
+        return;
+    if (empty && !g_gate_t0)
+        g_gate_t0 = rdtsc();
+    behind = empty && whole && !g_gate_behind && kick_behind(&g_kick, &k_kick);
+    if ((!g_gate_busy || behind) && ((rd(R_LIST) & LIST_BUSY) || (rd(R_ENGINE) & ENG_ALL_IDLE) != ENG_ALL_IDLE)) {
+        g_gate_busy = 1;
+        g_gate_behind |= (DWORD)behind;
+    }
+}
+
+static void gate_after(void)
+{
+    TRIDEV_RING *ring;
+
+    if (g_contexts && (g_groups & NEW_BLEND))
+        dp2_gate_flip(&g_dp2_gate, (int)g_gate_busy);
+    if (g_contexts && (g_groups & NEW_DROPEMPTY))
+        dp2_gate_flip(&g_empty_gate, g_gate_behind || (g_gate_busy && g_gate_t0 && rdtsc() - g_gate_t0 > GATE_WAIT));
+    g_gate_busy = g_gate_behind = 0;
+    g_gate_t0 = 0;
+    if (g_contexts && (g_groups & (NEW_BLEND | NEW_GUARD | NEW_BLENDFIX | NEW_EDGEFIX | NEW_DROPEMPTY)) && (ring = measure_ring()) && ring->events)
+        opaque_event();
 }
 
 static void kick_params(void)
@@ -2712,7 +2722,7 @@ static DWORD blt_kick(DDHAL_BLTDATA *b, CB1 orig)
     int shown = g_contexts && b->lpDDDestSurface && (b->lpDDDestSurface->ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE);
 
     if (shown)
-        gate_before();
+        gate_before(blt_presents(b));
     r = blt_body(b, orig);
     kick_after(KICK_2D, had, t0);
     if (shown) {
@@ -3429,7 +3439,7 @@ static DWORD impl_flip(void *data, CB1 orig)
     if (g_contexts || !cur || !tgt || special(cur) || special(tgt) || (f->dwFlags & ~FLIP_OK_FLAGS)
         || (*(volatile DWORD *)(g_G + G_FLAGS62) & 0xC)) {
         DWORD r;
-        gate_before();
+        gate_before(1);
         r = call_orig(orig, data);          /* nakładki, przeplot, stereo, inna ścieżka ekranu */
         if (g_contexts && tgt && !special(tgt) && r == DDHAL_DRIVER_HANDLED && f->ddRVal == DD_OK) {
             trim_queue();

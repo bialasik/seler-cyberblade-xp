@@ -6,7 +6,7 @@
  * present(): gry, które pokazują klatkę przez Blt (kick_present). Kopia w liście niesie numer klatki, więc wiadomo, kiedy klatka
  * pojawiła się na ekranie.
  * flips(): długie klatki, które oryginał dzieli na dwie listy. Kolejka ma mieć najwyżej maxq klatek, a procesor nie ma czekać na klatkę,
- * którą układ dopiero dostał. */
+ * którą układ dopiero dostał. W obu kick_behind ma poznać, czy układ rysuje jeszcze poprzednią klatkę. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +23,7 @@ static uint32_t rnd(uint32_t n) { g_rnd = g_rnd * 1103515245u + 12345u; return (
 
 static struct { uint32_t used, closed, work, first, copy; } g_l[4];   /* praca w µs, numer pierwszej operacji; numer kopii + 1 */
 static uint32_t g_nb, g_cur, g_first, g_op, g_ran;
+static uint32_t g_closes;                                       /* ile list zamknięto */
 static uint64_t g_t, g_gpu, g_flip, g_waited;                   /* zegar, koniec pracy układu, przyjęcie zmiany obrazu */
 static int g_locked, g_kicking;
 static uint32_t g_shown;                                        /* tyle klatek jest już na ekranie albo w uruchomionej liście */
@@ -50,6 +51,7 @@ static void m_close(void)
 {
     if (!g_l[g_cur].used) return;
     g_l[g_cur].closed = 1;
+    g_closes++;
     g_cur = (g_cur + 1) % g_nb;
     if ((g_cur + 1) % g_nb == g_first) m_start();
     g_l[g_cur].used = g_l[g_cur].work = g_l[g_cur].copy = 0; g_l[g_cur].first = g_op;
@@ -80,6 +82,17 @@ static void k_start(void) { if (g_locked) DIE("start przy Lock"); m_start(); }
 static uint32_t k_lists(uint32_t from) { return from < 100 || from >= 100 + g_nb ? ~0u : (g_cur + g_nb - (from - 100)) % g_nb; }
 static uint32_t k_closed(void) { return k_lists(100 + g_first); }
 static const KICKOPS k_ops = { k_allowed, k_ready, k_ring, k_close, k_start, k_lists };
+
+/* Tuż przed pokazaniem klatki, która zaczęła się od operacji op: czy układ rysuje jeszcze coś sprzed niej. lists: na ile list jest już
+ * podzielona; od g_nb pierścień się zawija i kick_behind może się mylić. */
+static uint32_t g_ahead, g_level, g_wrapped;
+static void behind(const KICK *k, uint32_t op, uint32_t lists)
+{
+    int busy = g_t < g_gpu, truth = busy && g_ran <= op, got = busy && kick_behind(k, &k_ops);
+    if (lists >= g_nb) { g_wrapped++; return; }
+    if (k->from && got != truth) DIE("kick_behind %d zamiast %d (list %u, uruchomione %u, klatka od %u)", got, truth, lists, g_ran, op);
+    if (truth) g_ahead++; else g_level++;
+}
 
 static uint32_t kick(KICK *k, int closed)
 {
@@ -143,6 +156,7 @@ static uint64_t present(uint32_t maxq, int on, int sync, uint32_t cpu, uint32_t 
     enum { N = 200 };
     static uint64_t t0[N];
     uint32_t f, c, calls = 10 + rnd(40), ahead;
+    uint32_t from = 0, mark = g_closes;
     uint64_t start, sum = 0;
 
     memset(g_l, 0, sizeof g_l);
@@ -166,9 +180,11 @@ static uint64_t present(uint32_t maxq, int on, int sync, uint32_t cpu, uint32_t 
         }
         k_ring(&r); int had = !kick_empty(&r);
         uint64_t t = g_t;
+        if (maxq) behind(k, from, g_closes - mark);
         m_close();
         if (g_first != g_cur && g_t >= g_gpu) m_start();
         if (g_l[g_cur].used) DIE("kopia nie na początku listy");
+        from = g_op; mark = g_closes;                               /* kopia należy już do następnej klatki */
         put(64, 700); g_l[g_cur].copy = f + 1;
         k_ring(&r); kick_note(k, &r, KICK_2D, had, (uint32_t)(g_t - t));
         kick_frame(k);
@@ -236,6 +252,7 @@ static uint64_t flips(uint32_t maxq, int on, uint32_t parts, uint32_t cpu, uint3
         uint32_t mine = jitter ? cpu / 2 + rnd(cpu) : cpu, work = jitter ? gpu / 2 + rnd(gpu) : gpu, old, was;
         uint32_t p = jitter ? 1 + rnd(parts) : parts, calls = 20 * p, bytes = p == 1 ? 200 : (SIZE * (p - 1) + SIZE / 16) / calls & ~7u;
         op[f] = g_op;
+        uint32_t mark = g_closes;
         for (c = 0; c < calls; c++) {
             KICKRING r;
             k_ring(&r); int had = !kick_empty(&r);
@@ -245,7 +262,9 @@ static uint64_t flips(uint32_t maxq, int on, uint32_t parts, uint32_t cpu, uint3
             kick(k, 0);
             g_t += mine / calls * US;
         }
-        put(64, 1); m_close();
+        put(64, 1);
+        behind(k, op[f], g_closes - mark);
+        m_close();
         old = maxq && f + 1 >= maxq ? op[f + 1 - maxq] : 0;             /* pierwsza lista najstarszej dozwolonej klatki */
         was = g_ran;
         uint32_t n = k_closed();
@@ -305,6 +324,8 @@ int main(void)
     }
     presents();
     long_frames();
+    printf("kick_behind: układ o klatkę z tyłu %u razy, na bieżąco %u, klatek z listami w całym pierścieniu %u\n", g_ahead, g_level, g_wrapped);
+    if (g_ahead < 10000 || g_level < 10000) DIE("kick_behind prawie niesprawdzone");
     g_seed = 0; g_nb = 4;                                           /* śmieci w danych oryginału: nic nie robić */
     memset(g_l, 0, sizeof g_l); g_cur = g_first = 0; g_gpu = g_flip = 0; g_t = 1u << 30;
     kick_reset(&k, 1, 256, US, US, US); k.awake = 1;
