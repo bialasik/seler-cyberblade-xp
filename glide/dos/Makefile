@@ -10,7 +10,7 @@ CFLAGS  := -DG2_DOS -O2 -march=pentium2 -mtune=pentium3 -std=gnu99 -fno-strict-a
            -fno-asynchronous-unwind-tables -mno-stack-arg-probe -Wall -Wextra -Wno-unused-parameter \
            -Wno-missing-field-initializers -Wno-implicit-fallthrough
 COMMON  := api draw lfb guutil gutex gu3df texfmt tex comb cb chipglue trace hang
-DOSC    := start w32 hw win glue
+DOSC    := start w32 vm hw win glue
 OBJ     := $(COMMON:%=$(B)/%.o) $(DOSC:%=$(B)/dos_%.o) $(B)/entry.o
 HDR     := dos.h ../g2.h ../glide2.h ../cb.h ../texfmt.h ../hang.h ../../gl/tgl.h ../../gl/texlayout.h ../../hal/tridicd.h
 LINK    := $(CC) -nostdlib -s -Wl,--enable-stdcall-fixup -Wl,--disable-dynamicbase,--disable-nxcompat \

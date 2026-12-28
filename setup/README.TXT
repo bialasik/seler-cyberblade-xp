@@ -56,11 +56,12 @@ This works for games that keep Glide in a separate file named GLIDE2X.OVL. Games
 Glide built into the program do not work.
 1. In the game's folder rename its own GLIDE2X.OVL, for example to GLIDE2X.OLD, and copy
    DOS\GLIDE2X.OVL there.
-2. Restart the computer in MS-DOS mode and start the game there. In a DOS window under
-   Windows the game finds no 3dfx card.
-3. Do not load EMM386. The mouse and sound need their own DOS drivers.
+2. Start the game from Windows. It takes the whole screen. Leave it through its own menu:
+   Windows 98 cannot switch away from such games, so Alt+Tab does not work.
+3. MS-DOS mode works too, without EMM386. The mouse and sound then need their own DOS
+   drivers. A CPU without SSE (Pentium II, Celeron up to 533 MHz) needs MS-DOS mode.
 After an upgrade copy the new GLIDE2X.OVL to each DOS game again: setup does not do it.
-Tested with the 3dfx demos of Archimedean Dynasty and Extreme Assault.
+Tested with the 3dfx demos of Archimedean Dynasty, Extreme Assault and Grand Theft Auto.
 If Archimedean Dynasty stops on a dark screen between the menu and a mission, press
 Num Lock: the game is waiting for an answer from the keyboard that got lost.
 

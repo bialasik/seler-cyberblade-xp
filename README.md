@@ -20,8 +20,8 @@ optimized DirectDraw/Direct3D HAL that extends the original Trident driver. Read
   3dfx card and keep using those. Parts of the API layer come from
   [RetroGPU](https://github.com/ranulphus/RetroGPU) (MIT). Design and results:
   [docs/43](docs/43-glide-plan.md).
-- **`glide/dos/` – `GLIDE2X.OVL`**: the same library for DOS games. It runs in MS-DOS mode,
-  without Windows, and drives the chip by itself.
+- **`glide/dos/` – `GLIDE2X.OVL`**: the same library for DOS games. It drives the chip by
+  itself, in a full-screen DOS window under Windows 98 or in MS-DOS mode.
 - **`cfg/` – `TRIDCFG.DLL`**: "3D Driver" and "Glide" pages in Display Properties (Advanced)
   with the ICD, HAL and Glide settings (`docs/29`).
 - **`tools/`**: test bench (agent on the Tecra, `tecractl.py`), benchmark programs, game
@@ -97,10 +97,12 @@ These programs were tested on the Tecra with default settings at 640×480 (Surf 
 | 3dfx demo Kitty Hawk | `GLIDE3X.DLL` | 22 |
 | Archimedean Dynasty Demo, 3dfx version (DOS) | `GLIDE2X.OVL` | 120–137 |
 | Extreme Assault Demo, 3dfx version (DOS) | `GLIDE2X.OVL` | 30, the game's own limit |
+| Grand Theft Auto Demo, 3dfx version (DOS) | `GLIDE2X.OVL` | 22–23 |
 
 [How to switch Diablo II and Slave Zero to Glide](docs/43-glide-plan.md#diablo-ii-and-slave-zero-glide-3x-games).
-DOS games need MS-DOS mode and a copy of `GLIDE2X.OVL` in the game's folder; only games that keep
-Glide in a separate file work. If Archimedean Dynasty stops on a dark screen between the menu and
+DOS games need a copy of `GLIDE2X.OVL` in the game's folder and then start from Windows; only games
+that keep Glide in a separate file work. Up to v0.2.8 they need MS-DOS mode. Alt+Tab does not work
+in them. If Archimedean Dynasty stops on a dark screen between the menu and
 a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-glide-plan.md).
 
 ## Recent changes
@@ -232,7 +234,7 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
   [Toshiba package](vendor/t820vid8.exe) provides the `.drv`, VxDs and original HAL.
   Release ZIPs include this package starting with `v0.1.2-rc.2`.
 - A Pentium II or later, by the code; only a Pentium III has been tested. OpenGL is faster on a CPU with SSE
-  (Pentium III).
+  (Pentium III), and DOS games for 3dfx cards need SSE to start from Windows.
 
 ## Building (macOS/Linux)
 

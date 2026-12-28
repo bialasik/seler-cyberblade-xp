@@ -8,7 +8,8 @@
  * pierścień 0, a adres liniowy ma być fizyczny: tak uruchamia gry DOS/4GW bez EMM386. Procesor bez SSE
  * (Pentium II) kopiuje listę inaczej, patrz to_chip().
  *
- * Innych programów nie ma, więc bez blokad, właściciela silnika i wątku: klatkę kończy samo grBufferSwap.
+ * Innych programów nie ma, więc bez blokad, właściciela silnika i wątku: klatkę kończy samo grBufferSwap. W oknie DOS
+ * pod Windows układ też jest cały nasz, dopóki gra ma ekran (hw.win i vm.c).
  */
 #include "dos.h"
 #include "../../hal/tridicd.h"
@@ -17,6 +18,7 @@
 #define LIST_SLACK 64u
 #define SEG_WORDS  0x8000u                  /* 128 KB: tyle najwyżej w jednej liście */
 #define SEGS       2
+#define KEEP       15                       /* tyle wpisów ma init[] w dos_engine_on() */
 
 struct tgl_list tgl_list;
 DWORD tgl_list_epoch, tgl_done_epoch;
@@ -40,6 +42,10 @@ static struct {
     int late;                               /* ile razy z rzędu układ nie skończył na czas */
     DWORD kicks, waits;
     int sse;                                /* kopiować listę przez movntps */
+    int win;                                /* okno DOS pod Windows (vm.c) */
+    DWORD words, phys[SEGS];                /* wielkość bufora list i jego adres dla układu */
+    BYTE *page[SEGS][SEG_WORDS / 1024];     /* pod Windows bufor leży w porozrzucanych stronach */
+    DWORD keep[KEEP];                       /* rejestry sterownika Windows na czas gry */
     unsigned long long copy_cyc, copy_words;
 } hw;
 
@@ -71,6 +77,8 @@ DWORD tgl_hw_cmd2d_extra(void) { return 0x10000u; }
 
 static DWORD pci(int bus, int dev, int fn, int reg)
 {
+    if (hw.win)
+        return vm_pci(bus, dev, fn, reg);
     dos_outd(0xCF8, 0x80000000u | (DWORD)bus << 16 | (DWORD)dev << 11 | (DWORD)fn << 8 | (DWORD)reg);
     return dos_ind(0xCFC);
 }
@@ -128,18 +136,23 @@ static int find(void)
     WORD cs;
     DWORD a, b, c, d;
 
-    if (dos_windows()) {
-        tgl_log("dos: okno DOS w Windows, Glide działa tu tylko w trybie MS-DOS");
+    hw.win = dos_windows();
+    if (hw.win && (!GetPrivateProfileIntA("glide", "windows", 1, G2_INI) || !vm_vds())) {
+        tgl_log("dos: okno DOS w Windows: Glide wyłączone w GLIDE.INI albo brak VDS");
         return 0;
     }
     __asm__ __volatile__("movw %%cs, %0" : "=r"(cs));
-    if (cs & 3 || (cr0() & 0x80000000u)) {      /* EMM386 albo inny nadzorca pamięci */
+    if (!hw.win && (cs & 3 || (cr0() & 0x80000000u))) {      /* EMM386 albo inny nadzorca pamięci */
         tgl_log("dos: CS %04x: program nie ma pierścienia 0 bez stronicowania (EMM386?)", cs);
         return 0;
     }
     __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1));
     hw.sse = (d & 0x03000000u) == 0x03000000u   /* FXSR i SSE; GLIDE.INI: sse=0 udaje Pentium II */
           && GetPrivateProfileIntA("glide", "sse", 1, G2_INI);
+    if (hw.win && !hw.sse) {                    /* WBINVD tylko w pierścieniu 0 */
+        tgl_log("dos: procesor bez SSE, pod Windows Glide nie działa");
+        return 0;
+    }
 #ifdef DOS_FAKE                                 /* próby w emulatorze: karta VGA z QEMU, rejestry w pamięci */
     for (dev = 0; dev < 32; dev++)
         if (pci(0, dev, 0, 0) == 0x11111234u) {
@@ -161,13 +174,14 @@ static int find(void)
                 continue;
             hw.fb_phys = pci(bus, dev, 0, 0x10) & ~15u;
             hw.mm_phys = pci(bus, dev, 0, 0x14) & ~15u;
-            pci_wr(bus, dev, 0, 4, (pci(bus, dev, 0, 4) & 0xFFFF) | 7);     /* pamięć, porty, bus master */
+            if (!hw.win)
+                pci_wr(bus, dev, 0, 4, (pci(bus, dev, 0, 4) & 0xFFFF) | 7); /* pamięć, porty, bus master */
             hw.size = 16u << 20;
             hw.fb = dos_map(hw.fb_phys, hw.size);
             hw.mmio = dos_map(hw.mm_phys, 0x10000);
             hw.cyc_ms = calibrate();
-            tgl_log("dos: karta na %d:%d, pamięć %08lx, rejestry %08lx, procesor %lu MHz", bus, dev, hw.fb_phys,
-                    hw.mm_phys, (DWORD)hw.cyc_ms / 1000);
+            tgl_log("dos: karta na %d:%d, pamięć %08lx, rejestry %08lx, procesor %lu MHz%s", bus, dev, hw.fb_phys,
+                    hw.mm_phys, (DWORD)hw.cyc_ms / 1000, hw.win ? ", okno DOS w Windows" : "");
             return hw.fb && hw.mmio && hw.cyc_ms;
         }
     tgl_log("dos: brak karty 1023:9910");
@@ -221,15 +235,32 @@ static void mmio_off(void)
 }
 
 /* MMIO i silnik po ustawieniu trybu przez BIOS. Wartości startowe jak przy wybudzaniu Windows (docs/03). */
-int dos_engine_on(void)
-{
-    static const struct { WORD r; DWORD v; } init[] = {
+static const struct { WORD r; DWORD v; } init[KEEP] = {
         { 0x2804, 0x19980824 }, { 0x2F70, 0x46455858 }, { 0x2F74, 0x41584998 },
         { 0x2F00, 0 }, { 0x2F04, 0x80000800 }, { 0x2F08, 0x00550200 },              /* bez kolejki zapisów */
         { 0x2F40, 1 }, { 0x2F44, 0x00830097 }, { 0x2F48, 0x0087009F }, { 0x2F4C, 0x00BF0003 }, { 0x2F50, 0xF00B6C1B },
         { 0x2368, 0 }, { 0x236C, 0x10000000 },
         { 0x2C1C, 0 }, { 0x2C20, 0 },                                               /* przesunięcie Z, patrz niżej */
     };
+
+/* Pod Windows ekran przechodzi do okna DOS dopiero po zmianie trybu, a do tego czasu rejestry ma włączone sterownik
+ * Windows. BIOS wyłącza je przy ustawianiu trybu, więc milczące rejestry znaczą, że karta jest nasza. */
+static int vm_screen(void)
+{
+    unsigned long long t0 = tgl_tsc();
+    DWORD v;
+
+    while ((v = tgl_hw_rd(TRIDICD_R_ENGINE)) != 0xFFFFFFFFu)
+        if (tgl_tsc() - t0 > hw.cyc_ms * 2000) {
+            tgl_log("dos: Windows nie oddał ekranu, 2800 %08lx", v);
+            return 0;
+        }
+    tgl_log("dos: ekran przejęty od Windows po %lu ms", (DWORD)((tgl_tsc() - t0) / hw.cyc_ms));
+    return 1;
+}
+
+int dos_engine_on(void)
+{
     /* Reset silnika 3D, ta sama kolejność co w ../hang.c. Po starcie komputera układ ma przypadkowy stan, którego nie
      * ustawia żaden znany rejestr: trójkąty o zmiennej głębi rysowały w trybie Z tylko krawędzie, dopóki układu nie
      * przestawił jakiś program 3D w Windows (docs/43). Przypadkowe są też 0x2C1C i 0x2C20, które układ dodaje do Z mimo
@@ -244,6 +275,8 @@ int dos_engine_on(void)
     hw.on = 1;
     return 1;
 #endif
+    if (hw.win && !vm_screen())
+        return 0;
     dos_outb(0x3C4, 0x0B);                      /* odczyt SR0B: nowe znaczenie SR0D i SR0E */
     dos_inb(0x3C5);
     dos_outb(0x3C4, 0x0E); dos_outb(0x3C5, 0x80);
@@ -261,6 +294,8 @@ int dos_engine_on(void)
             return 0;
         }
     hw.bus = hw.mmio[0x2126];
+    for (i = 0; i < KEEP; i++)
+        hw.keep[i] = tgl_hw_rd(init[i].r);
     for (i = 0; i < sizeof reset / sizeof reset[0]; i++)
         dos_vga_wr(0x3D4, reset[i][0], reset[i][1]);
     dos_vga_wr(0x3D4, 0x36, 0x80);
@@ -269,7 +304,7 @@ int dos_engine_on(void)
     dos_vga_wr(0x3D4, 0x2A, hw.old[4] | 0x40);
     dos_vga_wr(0x3D4, 0x62, hw.old[5] | 0x40);
     hw.mmio[0x2126] = 1;
-    for (i = 0; i < sizeof init / sizeof init[0]; i++)
+    for (i = 0; i < KEEP; i++)
         tgl_hw_wr(init[i].r, init[i].v);
     hw.on = 1;
     return 1;
@@ -284,6 +319,13 @@ void dos_engine_off(void)
     return;
 #endif
     tgl_hw_wr(0x2368, 0);
+    if (hw.win) {
+        int i;
+
+        for (i = 0; i < KEEP; i++)
+            if (init[i].r != 0x2368 && init[i].r != 0x2F00)
+                tgl_hw_wr(init[i].r, hw.keep[i]);
+    }
     tgl_hw_wr(0x216C, 0x04000000u);             /* początek obrazu znowu z CRTC */
     hw.mmio[0x2126] = hw.bus;
     mmio_off();
@@ -331,7 +373,7 @@ LPVOID WINAPI d_MapViewOfFile(HANDLE h, DWORD acc, DWORD hi, DWORD lo, SIZE_T n)
     icd.mmio = (DWORD)hw.mmio;
     icd.fb = (DWORD)hw.fb;
     icd.fb_size = hw.size;
-    icd.list_n = SEGS;
+    icd.list_n = hw.win ? 0 : SEGS;             /* w stronach z vm.c nie ma czego czytać po kolei */
     icd.list_size = SEG_WORDS * 4;
     for (i = 0; i < SEGS; i++)
         icd.list_lin[i] = icd.list_agp[i] = (DWORD)hw.seg[i];
@@ -395,12 +437,32 @@ static void begin(void)
     DWORD lim = (DWORD)tgl_cfg.listkb * 256u;
 
     tgl_list.base = tgl_list.p = hw.list;
-    tgl_list.cap = tgl_list.base + SEG_WORDS - LIST_SLACK;
-    tgl_list.end = tgl_list.base + (lim < SEG_WORDS - LIST_SLACK ? lim : SEG_WORDS - LIST_SLACK);
+    tgl_list.cap = tgl_list.base + hw.words - LIST_SLACK;
+    tgl_list.end = tgl_list.base + (lim < hw.words - LIST_SLACK ? lim : hw.words - LIST_SLACK);
     tgl_list.fresh = 1;
     tgl_list.owner = NULL;
     tgl_list.serial++;
     hw.cut = 0;
+}
+
+/* Pod Windows: bufory układu ze stron przypiętych w pamięci. Zamiast WBINVD wypycha je z pamięci podręcznej osiem razy
+ * większy, dwa razy zapisany obszar. */
+static int vm_open(void)
+{
+    void *m;
+
+    if (!hw.list && !(hw.list = dos_alloc(SEG_WORDS * 4)))
+        return 0;
+    hw.words = vm_lists(SEGS, SEG_WORDS / 1024, hw.page[0], hw.phys) * 1024;
+    if (!hw.words)
+        return 0;
+    if ((m = dos_alloc(2u << 20)) == NULL) {
+        vm_lists_free();
+        return 0;
+    }
+    memset(m, 0, 2u << 20);
+    dos_free(m);
+    return 1;
 }
 
 int tgl_list_open(void)
@@ -411,6 +473,10 @@ int tgl_list_open(void)
         return 1;
     if (!hw.on)
         return 0;
+    if (hw.win && !vm_open()) {
+        tgl_log("dos: brak pamięci na listy");
+        return 0;
+    }
     if (!hw.list) {
         BYTE *m = dos_alloc((SEGS + 1) * SEG_WORDS * 4);
 
@@ -420,10 +486,13 @@ int tgl_list_open(void)
         }
         hw.list = (DWORD *)m;
         for (i = 0; i < SEGS; i++)
-            hw.seg[i] = (DWORD *)(m + (i + 1) * SEG_WORDS * 4);
+            hw.phys[i] = (DWORD)(hw.seg[i] = (DWORD *)(m + (i + 1) * SEG_WORDS * 4));
+        hw.words = SEG_WORDS;
     }
-    sse_on();
-    __asm__ __volatile__("wbinvd" : : : "memory");
+    if (!hw.win) {
+        sse_on();
+        __asm__ __volatile__("wbinvd" : : : "memory");
+    }
     hw.cur = hw.flip_acc = hw.late = 0;
     hw.flip = 0;
     tgl_flip_wait = 0;
@@ -432,7 +501,7 @@ int tgl_list_open(void)
     ZeroMemory(&tgl_prof, sizeof tgl_prof);
     tgl_list.ok = 1;
     begin();
-    tgl_log("dos: listy pod %08lx i %08lx, po %u KB", (DWORD)hw.seg[0], (DWORD)hw.seg[1], SEG_WORDS >> 8);
+    tgl_log("dos: listy pod %08lx i %08lx, po %lu KB", hw.phys[0], hw.phys[1], hw.words >> 8);
     return 1;
 }
 
@@ -445,6 +514,8 @@ void tgl_list_close(void)
     if (hw.kicks)
         tgl_log("dos: kopiowanie list (%s): średnio %lu B w %lu ns", hw.sse ? "SSE" : "WBINVD",
                 (DWORD)(hw.copy_words * 4 / hw.kicks), (DWORD)(hw.copy_cyc * 1000000u / hw.cyc_ms / hw.kicks));
+    if (hw.win)
+        vm_lists_free();
     ZeroMemory(&tgl_list, sizeof tgl_list);
 }
 
@@ -484,7 +555,14 @@ static int flush(void)
     while (n & 3)
         tgl_list.base[n++] = LIST_NOP;
     t = tgl_tsc();
-    to_chip(hw.seg[hw.cur], tgl_list.base, n);
+    if (hw.win) {
+        DWORD k;
+
+        for (k = 0; k < n; k += 1024)
+            to_chip((DWORD *)hw.page[hw.cur][k / 1024], tgl_list.base + k, n - k < 1024 ? n - k : 1024);
+    } else {
+        to_chip(hw.seg[hw.cur], tgl_list.base, n);
+    }
     hw.copy_cyc += tgl_tsc() - t;
     hw.copy_words += n;
     if (!engine_idle())
@@ -495,7 +573,7 @@ static int flush(void)
     }
     tgl_hw_wr(0x236C, 0x10000000u);
     tgl_hw_wr(0x234C, ((n * 4 >> 3) - 1) << 13);
-    tgl_hw_wr(0x2350, (DWORD)hw.seg[hw.cur]);
+    tgl_hw_wr(0x2350, hw.phys[hw.cur]);
     tgl_hw_wr(0x2354, 0);
     tgl_hw_wr(0x2368, 0xA0001u);
     hw.kicks++;

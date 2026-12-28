@@ -4,7 +4,7 @@
 
 **Goal.** Games that need a 3dfx card see our chip as a Voodoo 3 and draw with it directly. Games that also have OpenGL or Direct3D use those first.
 
-**Status.** `glide2x.dll`, `glide3x.dll` and `glide.dll` draw on the Tecra without any OpenGL layer. They pass the conformance tests and run seven games and five official 3dfx demos (section 7). Three of the games support only 3dfx cards. The libraries hide from games with another engine. They are installed with the driver and have their own settings page (section 3). `glide2x.ovl` for DOS games (V7) works in MS-DOS mode with two games.
+**Status.** `glide2x.dll`, `glide3x.dll` and `glide.dll` draw on the Tecra without any OpenGL layer. They pass the conformance tests and run seven games and five official 3dfx demos (section 7). Three of the games support only 3dfx cards. The libraries hide from games with another engine. They are installed with the driver and have their own settings page (section 3). `glide2x.ovl` for DOS games (V7) works with three games, straight from Windows and in MS-DOS mode.
 
 **User decisions (23 Dec 2026):**
 
@@ -215,7 +215,7 @@ The three libraries share one core: state, textures, combiners and command lists
 
 As of 24 Dec 2026 the library draws on the Tecra in MS-DOS mode. Both test games run from the title screen through a mission to a normal exit, and the test images are the same as in Windows.
 
-**How to use it.** Copy `GLIDE2X.OVL` into the game's directory in place of the game's own file, and start the game in MS-DOS mode. Games come with a library for a real Voodoo card, which does not know our chip. In a DOS window under Windows our library reports that there is no card, because Windows owns the chip then (checked on the Tecra). The settings and the log are the same as in Windows (`GLIDE.INI`, `GLIDE.LOG`), but the rules from section 3 do not apply: whoever replaced the file has already chosen.
+**How to use it.** Copy `GLIDE2X.OVL` into the game's directory in place of the game's own file, and start the game from Windows like any other. Up to v0.2.8 this needed MS-DOS mode, which still works. Games come with a library for a real Voodoo card, which does not know our chip. The settings and the log are the same as in Windows (`GLIDE.INI`, `GLIDE.LOG`), but the rules from section 3 do not apply: whoever replaced the file has already chosen.
 
 **Structure.** `glide/dos/` compiles the same files as `glide2x.dll` and replaces only what depends on Windows:
 
@@ -224,6 +224,7 @@ As of 24 Dec 2026 the library draws on the Tecra in MS-DOS mode. Both test games
 | `hw.c` | `gl/hw.c` | finds the card on PCI, switches the engine on, runs command lists from ordinary memory |
 | `win.c` | `glide/win.c` | sets a VESA mode through the card's BIOS, divides the card's memory, and restores the previous mode with its contents after the game |
 | `w32.c`, `glue.c` | Win32 and the C library | the same function names on top of DPMI and INT 21h |
+| `vm.c` | – | a DOS window under Windows: physical addresses, list buffers and PCI (below) |
 | `start.c`, `entry.S` | `DllMain` | start on the first call; closes Glide when a game exits without `grSstWinClose` |
 
 `tools/pe2le.py` converts the MinGW DLL into an LE module for DOS/4GW.
@@ -241,7 +242,33 @@ As of 24 Dec 2026 the library draws on the Tecra in MS-DOS mode. Both test games
 - **Going back.** Once the list has finished: 0x2368 = 0, 0x216C = 0x04000000, MMIO off, and text mode set by the BIOS. The library also switches off the gamma table (SR99 bit 0), which the card's BIOS does not touch: a game that then draws a 16 bpp menu through VESA would get the wrong colours.
 - **Returning to Windows** works, also after a long session of tests and games. It failed once, the first time: the screen stayed black although the Windows network answered. The same session repeated in full, and every return after it, worked. The most likely culprit is a keyboard upset by keys injected over the network, not the library ([05](05-testing-on-the-tecra.md)).
 
-**What DOS/4GW requires (certain):** upper-case names such as `_GRSSTWINOPEN@28`, a single flat object, clearing `.bss` ourselves, and masking the FPU exceptions that Watcom leaves enabled. The library also needs ring 0 without paging (no EMM386) and at least a Pentium II.
+**What DOS/4GW requires (certain):** upper-case names such as `_GRSSTWINOPEN@28`, a single flat object, clearing `.bss` ourselves, and masking the FPU exceptions that Watcom leaves enabled. In MS-DOS mode the library also needs ring 0 without paging (no EMM386) and at least a Pentium II; under Windows it needs a CPU with SSE.
+
+**In a DOS window under Windows 98 (28 December 2026).** The game takes the whole screen and draws with the chip just as in MS-DOS mode. The program then runs in ring 3 with paged memory, so a few things are done differently (certain, checked on the Tecra):
+
+- **Who owns the card.** The VESA mode set by the game gives it the whole screen, and the Windows driver switches its MMIO off. The library waits until the registers go silent (FFFFFFFF) and only then switches the engine on. If they still answer after 2 s, it leaves the card alone.
+- **Physical addresses of the lists** come from VDS (INT 4Bh, function 8105h), the same service that sound drivers use. Memory is cut into 4 KB pages. The library locks 2 MB and picks pages that are physically next to each other; so far this has given 44 to 128 KB for each of the two list buffers.
+- **The cache.** `WBINVD` works only in ring 0. Before the first list the library therefore pushes the buffers out of the cache by writing a larger area twice, and then copies the lists with `movntps`. This cannot be done without SSE, so on a Pentium II under Windows the game is told that there is no card, and MS-DOS mode remains.
+- **Giving the card back.** Registers that the Windows driver also sets get their old values back before MMIO is switched off. The driver restores the rest when the screen returns to the desktop.
+
+| Test under Windows | Result |
+| --- | --- |
+| tests t01–t22, t24–t27, t30–t39, t41–t43 | match the references, apart from the deliberate difference in `t22_d`; 30 images from t01–t16 equal those from MS-DOS mode byte for byte |
+| random texture replacements (t40), 14–25 s | the chip never hung |
+| 4-pixel triangles, no texture | 985 thousand/s (MS-DOS mode: 999) |
+| 16-pixel textured triangles | 469 thousand/s (475) |
+| 64-pixel textured triangles | 85.3 thousand/s (85.9) |
+| 64-pixel textured and blended triangles | 53.0 thousand/s (53.4) |
+| Grand Theft Auto, 3dfx demo from 1997 | menu, city, driving and exit; 512×384 on a 640×480 screen, 22–23 fps |
+| Extreme Assault | menus, a mission and exit; 27.5 fps |
+| Archimedean Dynasty | works (checked by the user, not measured) |
+| Direct3D and OpenGL after a DOS game | `EMPTYTST`: no pixel differs; Quake 3 62.6 fps, 62.8 before |
+
+In GTA the chip almost never kept the CPU waiting (once in 15.7 thousand lists), so it does not set those 22–23 frames. What does, and how fast the game runs in MS-DOS mode, has not been checked.
+
+**Alt+Tab does not work from a DOS game.** Windows 98 does not switch away from DOS programs in VESA modes. A small test program without Glide behaves the same way: Windows shows a message that the graphics application cannot run in a window, and leaves it on the screen. Alt+Tab, Ctrl+Esc and Alt+Enter pressed during t40 did no harm. Ctrl+Alt+Del has not been checked. While the game was drawing, Windows never once sent the notifications about taking the screen away (INT 2Fh, 4001h and 4002h), so the library does not handle them.
+
+After the tests with that message the Tecra hung once, when several such windows were closed at the same time from the Mac. Glide was not running then, and the cause is unknown.
 
 **Pentium II (28 December 2026).** Nothing changed on a Pentium III, because the same code copies the lists. `sse=0` in `GLIDE.INI` forces the Pentium II path on a newer CPU too, and that is how it was measured (Pentium III 847 MHz, triangles from test t23):
 
@@ -290,7 +317,7 @@ The pattern in the intermediate buffer now consists only of vivid purples. A gam
 | the chip hangs while drawing | the engine is reset after 1 s and drawing continues |
 | the chip hangs and the reset does not help | after three attempts the library stops waiting; there is no picture, but the program ends normally |
 
-**Not checked:** booting the computer straight into DOS (without Windows first), a real Pentium II, and resetting the engine after a real hang in DOS (it works on an idle chip). The CPU finishes each frame here by waiting for the chip, so it does not work on the next one in the meantime.
+**Not checked:** MS-DOS mode on the Tecra itself since support for the DOS window was added (in the emulator t01, t03 and t13 pass on a Pentium III and a Pentium II), booting the computer straight into DOS (without Windows first), a real Pentium II, and resetting the engine after a real hang in DOS (it works on an idle chip). The CPU finishes each frame here by waiting for the chip, so it does not work on the next one in the meantime.
 
 The test program runs under the free [DOS/32A](https://github.com/amindlost/dos32a) extender, because the ordinary `DOS4GW.EXE` refuses programs that were not built with the Watcom compiler. The extender is not in the repository.
 
@@ -417,7 +444,8 @@ The game's own thread can be stuck as well: its GDI or USER call waits together 
 | `shot` | 0 | diagnostics: every Nth frame to a file |
 | `stop`, `from` | 0, 100 | diagnostics: exit after frame `stop`, with the fps since frame `from` in the log |
 | `trace` | 0 | diagnostics: frame N to `GLTRACE.BIN` for `voodoo.py` |
-| `sse` | 1 | DOS games only: 0 copies command lists as on a CPU without SSE (slower, for testing) |
+| `sse` | 1 | DOS games only: 0 copies command lists as on a CPU without SSE (slower, for testing; under Windows the game is then told that there is no card) |
+| `windows` | 1 | DOS games only: 0 switches off running in a DOS window under Windows, leaving MS-DOS mode |
 | `replay`, `rmode`, `rscan`, `rsyn` and others | 0 | diagnostics: replaying and shortening a recorded list, described in `glide/replay.c` (`tests/replay.sh`) |
 
 ### Driving a game from the Mac

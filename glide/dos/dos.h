@@ -30,6 +30,12 @@ const char *dos_env(const char *name);
 const char *dos_cmdline(void);
 int   dos_windows(void);                        /* okno DOS w Windows: kartą rządzi sterownik Windows */
 
+/* vm.c: okno DOS pod Windows */
+int   vm_vds(void);                             /* Windows podaje adresy fizyczne (VDS) */
+DWORD vm_lists(int n, DWORD max, BYTE **page, DWORD *phys);
+void  vm_lists_free(void);
+DWORD vm_pci(int bus, int dev, int fn, int reg);
+
 /* start.c */
 void  g2_dos_start(void);
 FX_ENTRY(void) dosGlideInit(void);

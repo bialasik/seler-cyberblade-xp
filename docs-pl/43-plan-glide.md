@@ -2,7 +2,7 @@
 
 24.12.2026 · etapy V0–V7 zrobione: `glide2x.dll`, `glide3x.dll` i `glide.dll` rysują na Tecrze, testy zgodności
 przechodzą, działa siedem gier i pięć dem 3dfx (sekcja 9), a biblioteki instalują się ze sterownikiem i mają
-stronę ustawień (sekcja 3). `glide2x.ovl` dla gier DOS-owych działa w trybie MS-DOS z dwiema grami
+stronę ustawień (sekcja 3). `glide2x.ovl` dla gier DOS-owych działa z trzema grami, prosto z Windows i w trybie MS-DOS
 
 **Cel.** Gry wymagające karty 3dfx widzą nasz układ jako Voodoo 3 i rysują nim bezpośrednio.
 Gry, które mają OpenGL albo Direct3D, wybierają je jako pierwsze.
@@ -433,9 +433,9 @@ Trzy biblioteki mają wspólny rdzeń: stan, tekstury, kombinery i listy komend.
 Stan z 24.12.2026: biblioteka rysuje na Tecrze w trybie MS-DOS. Obie gry testowe przechodzą od ekranu tytułowego
 przez misję do wyjścia, a obrazy testów są takie same jak w Windows.
 
-**Jak używać.** Skopiować `GLIDE2X.OVL` do katalogu gry w miejsce jej własnego pliku i uruchomić grę w trybie MS-DOS.
-Gry przywożą bibliotekę dla prawdziwej karty Voodoo, która naszego układu nie zna. W oknie DOS pod Windows nasza
-zgłasza brak karty, bo układem rządzi wtedy Windows (sprawdzone na Tecrze). Ustawienia i log są te same co w Windows
+**Jak używać.** Skopiować `GLIDE2X.OVL` do katalogu gry w miejsce jej własnego pliku i uruchomić grę jak każdą inną, z
+Windows. Do v0.2.8 włącznie trzeba było przejść do trybu MS-DOS; nadal można. Gry przywożą bibliotekę dla prawdziwej
+karty Voodoo, która naszego układu nie zna. Ustawienia i log są te same co w Windows
 (`GLIDE.INI`, `GLIDE.LOG`), ale reguły z sekcji 3 nie działają: kto podmienił plik, ten już wybrał.
 
 **Budowa.** `glide/dos/` kompiluje te same pliki co `glide2x.dll`, a wymienia tylko to, co zależy od Windows:
@@ -445,6 +445,7 @@ zgłasza brak karty, bo układem rządzi wtedy Windows (sprawdzone na Tecrze). U
 | `hw.c` | `gl/hw.c` | szuka karty na PCI, włącza silnik, uruchamia listy komend ze zwykłej pamięci |
 | `win.c` | `glide/win.c` | ustawia tryb VESA przez BIOS karty, dzieli jej pamięć, po grze oddaje poprzedni tryb z treścią |
 | `w32.c`, `glue.c` | Win32 i biblioteka C | te same nazwy funkcji na DPMI i INT 21h |
+| `vm.c` | – | okno DOS pod Windows: adresy fizyczne, bufory list i PCI (niżej) |
 | `start.c`, `entry.S` | `DllMain` | start przy pierwszym wywołaniu; zamyka Glide, gdy gra wyjdzie bez `grSstWinClose` |
 
 DLL z MinGW zamienia na moduł LE dla DOS/4GW `tools/pe2le.py`.
@@ -481,8 +482,49 @@ DLL z MinGW zamienia na moduł LE dla DOS/4GW `tools/pe2le.py`.
   najpewniej klawiatura rozstrojona klawiszami z sieci, a nie biblioteka ([05](05-testy-na-tecrze.md)).
 
 **Czego wymaga DOS/4GW (pewne):** nazw `_GRSSTWINOPEN@28` wielkimi literami, jednego płaskiego obiektu, zerowania `.bss`
-we własnym zakresie i wyłączenia wyjątków koprocesora, które Watcom zostawia włączone. Biblioteka potrzebuje też
-pierścienia 0 bez stronicowania (bez EMM386) i co najmniej Pentium II.
+we własnym zakresie i wyłączenia wyjątków koprocesora, które Watcom zostawia włączone. W trybie MS-DOS biblioteka
+potrzebuje też pierścienia 0 bez stronicowania (bez EMM386) i co najmniej Pentium II, a pod Windows procesora z SSE.
+
+**W oknie DOS pod Windows 98 (28.12.2026).** Gra zajmuje cały ekran i rysuje układem tak samo jak w trybie MS-DOS.
+Program działa wtedy w pierścieniu 3, w pamięci stronicowanej, więc kilka rzeczy załatwia inaczej (pewne, sprawdzone
+na Tecrze):
+
+- **Kto rządzi kartą.** Tryb VESA ustawiony przez grę daje jej cały ekran, a sterownik Windows wyłącza przy tym swoje
+  MMIO. Biblioteka czeka, aż rejestry zamilkną (FFFFFFFF), i dopiero wtedy włącza silnik. Gdy po 2 s nadal odpowiadają,
+  nie rusza karty.
+- **Adresy fizyczne list** podaje VDS (INT 4Bh, funkcja 8105h), ta sama usługa, z której korzystają sterowniki dźwięku.
+  Pamięć jest pocięta na strony po 4 KB. Biblioteka przypina 2 MB i wybiera z nich strony, które fizycznie leżą obok
+  siebie: na dwa bufory list wychodziło dotąd od 44 do 128 KB na każdy.
+- **Pamięć podręczna.** `WBINVD` działa tylko w pierścieniu 0. Przed pierwszą listą biblioteka wypycha więc bufory przez
+  dwukrotne zapisanie większego obszaru, a potem kopiuje listy przez `movntps`. Bez SSE nie ma jak tego zrobić, dlatego
+  na Pentium II pod Windows gra dostaje „brak karty” i zostaje tryb MS-DOS.
+- **Oddanie karty.** Rejestry, które ustawia też sterownik Windows, wracają do dawnych wartości przed wyłączeniem MMIO.
+  Resztę odtwarza sterownik, gdy ekran wraca do pulpitu.
+
+| Próba pod Windows | Wynik |
+| --- | --- |
+| testy t01–t22, t24–t27, t30–t39, t41–t43 | zgodne ze wzorcami poza celową różnicą `t22_d`; 30 obrazów z t01–t16 co do bajtu jak w trybie MS-DOS |
+| losowe podmiany tekstur (t40), 14–25 s | układ ani razu nie stanął |
+| trójkąty po 4 piksele, bez tekstury | 985 tys./s (tryb MS-DOS: 999) |
+| trójkąty po 16 pikseli z teksturą | 469 tys./s (475) |
+| trójkąty po 64 piksele z teksturą | 85,3 tys./s (85,9) |
+| po 64 piksele z teksturą i mieszaniem | 53,0 tys./s (53,4) |
+| Grand Theft Auto, demo 3dfx z 1997 roku | menu, miasto, jazda i wyjście; 512×384 na ekranie 640×480, 22–23 fps |
+| Extreme Assault | menu, misja i wyjście; 27,5 fps |
+| Archimedean Dynasty | działa (sprawdził użytkownik, bez pomiaru) |
+| Direct3D i OpenGL po grze DOS-owej | `EMPTYTST`: zero różnych pikseli; Quake 3 62,6 fps, przedtem 62,8 |
+
+W GTA układ prawie nigdy nie kazał na siebie czekać (raz na 15,7 tys. list), więc to nie on wyznacza te 22–23 klatki. Co je
+wyznacza i ile gra ma w trybie MS-DOS, nie sprawdzono.
+
+**Alt+Tab z gry DOS-owej nie działa.** Windows 98 nie przełącza programów DOS-owych w trybach VESA. Mały program
+testowy bez Glide zachowuje się tak samo: Windows pokazuje komunikat, że aplikacja graficzna nie może działać
+w oknie, i zostawia ją na ekranie. Alt+Tab, Ctrl+Esc i Alt+Enter wciśnięte w trakcie t40 niczego nie zepsuły. Ctrl+Alt+Del nie sprawdzono.
+Powiadomień o zabraniu ekranu (INT 2Fh, 4001h i 4002h) Windows w trakcie rysowania nie wysłał ani razu, więc biblioteka
+ich nie obsługuje.
+
+Po próbach z tym komunikatem Tecra raz zawisła, gdy kilka takich okien zostało zamkniętych naraz z Maca. Glide wtedy
+nie działało, a przyczyny nie ustalono.
 
 **Pentium II (28.12.2026).** Na Pentium III nic się nie zmieniło, bo listy kopiuje ten sam kod. `sse=0` w `GLIDE.INI`
 wymusza drogę dla Pentium II także na nowszym procesorze i tak ją zmierzono (Pentium III 847 MHz, trójkąty z testu t23):
@@ -549,7 +591,8 @@ ich nie rysuje. Służy do sprawdzania ładowania, menu i wyjścia, zanim progra
 | układ staje w trakcie rysowania | po 1 s reset silnika i rysowanie idzie dalej |
 | układ staje, a reset nie pomaga | po trzech próbach biblioteka przestaje czekać; obrazu nie ma, ale program kończy się normalnie |
 
-**Niesprawdzone:** start komputera prosto do DOS-u (bez Windows przedtem), prawdziwy Pentium II i reset silnika po
+**Niesprawdzone:** tryb MS-DOS na samej Tecrze po dodaniu obsługi okna DOS (w emulatorze t01, t03 i t13 przechodzą na
+Pentium III i na Pentium II), start komputera prosto do DOS-u (bez Windows przedtem), prawdziwy Pentium II i reset silnika po
 prawdziwym zawieszeniu w DOS-ie (na bezczynnym układzie działa). Klatkę kończy tu procesor, który czeka na układ, więc nie liczy w tym czasie następnej.
 
 Program testowy uruchamia wolny extender [DOS/32A](https://github.com/amindlost/dos32a), bo zwykły `DOS4GW.EXE` odmawia
@@ -739,7 +782,8 @@ pomiary w [07](07-opengl.md), sekcja „Podmiany tekstur w trakcie klatki: `sync
 | `shot` | 0 | diagnostyka: co N-ta klatka do pliku |
 | `stop`, `from` | 0, 100 | diagnostyka: koniec gry po klatce `stop`, w logu fps od klatki `from` |
 | `trace` | 0 | diagnostyka: klatka N do `GLTRACE.BIN` dla `voodoo.py` |
-| `sse` | 1 | tylko gry DOS-owe: 0 kopiuje listy komend jak na procesorze bez SSE (wolniej, do prób) |
+| `sse` | 1 | tylko gry DOS-owe: 0 kopiuje listy komend jak na procesorze bez SSE (wolniej, do prób; pod Windows gra dostaje wtedy „brak karty”) |
+| `windows` | 1 | tylko gry DOS-owe: 0 wyłącza pracę w oknie DOS pod Windows, zostaje tryb MS-DOS |
 | `replay`, `rmode`, `rscan`, `rsyn` i inne | 0 | diagnostyka: odtwarzanie i skracanie zapisanej listy, opis w `glide/replay.c` (`tests/replay.sh`) |
 
 ### Sterowanie grą z Maca
