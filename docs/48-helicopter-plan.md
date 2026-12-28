@@ -2,11 +2,11 @@
 
 27 December 2026 · Tecra 8200 · 1023:9910 rev. 63h · Windows 98 SE · `new` HAL v0.2.6 + original 6.50.6046 · [Polish version](../docs-pl/48-plan-helicopter.md)
 
-**Status:** stage 1 (`dropempty`, section 3a) is written and tested outside games, but not yet installed on the Tecra. Stages 2 and 3 are rejected: the image must stay unchanged (the user's decision, 27 December 2026). All gains come from frames recorded in games and replayed in `FRAMEBENCH`, not from the games themselves.
+**Status:** stage 1 (`dropempty`, section 3a) is done, tested in games on the Tecra and on by default. Helicopter High: 99.2 → 95.3 ms per frame (10.1 → 10.5 fps). Stages 2 and 3 are rejected: the image must stay unchanged (the user's decision, 27 December 2026). The gains in sections 1–5 come from frames replayed in `FRAMEBENCH`; the results in games are in section 3b.
 
 **Conclusion.** Helicopter High is the slowest 3DMark game test: 99.2 ms per frame, 10.1 fps. The chip is the limit, and about half of its time goes to the pixels of the trees.
 
-- **Worth doing:** skip triangles that cover no pixel. This saves the chip 1.7–3.7% in this test and 8.5% in the GTA III city, without changing the image.
+- **Worth doing:** skip triangles that cover no pixel. In the test itself the frame is 4.0% shorter and the image does not change. In games limited by the CPU it gains nothing.
 - **Rejected because it changes the image:** drawing the trees with an alpha test instead of blending. It would give 20–24%, but leaf edges become jagged.
 - **Nothing larger was found that keeps the image unchanged.** The other ideas tested give at most about 1.5%, slow things down or break the image (section 5).
 
@@ -97,9 +97,37 @@ Option `[new] dropempty` (`hal/empty.c`). It removes from indexed lists the tria
 GTA III, Adventure and Need for Speed III are replayed with white textures, so the percentages are approximate. The CPU cost in Helicopter was measured on another frame from the same recording.
 
 - **The cost exceeded the plan's threshold of 0.3 ms.** Checking a triangle takes 70–90 ns, and the shorter list pays back only about half. Most of it is reading vertices from memory; a cheaper sieve made the filter at most 20% faster.
-- **That is why the option puts itself to sleep**, separately from `opaque` and `alphazero`, with the same gate: it works only when the chip is the limit in most frames and more than about 6% of the triangles are empty. While asleep, it checks again after 128 frames.
+- **That is why the option puts itself to sleep**, separately from `opaque` and `alphazero`: it works only when the CPU waits for the chip in most frames and more than about 6% of the triangles are empty. While asleep, it checks again after 128 frames (section 3b).
 
-**Remaining:** install the driver (Windows restart) and compare the six 3DMark tests, GTA III, Need for Speed III, Carmageddon 2 and Half-Life with and without the option, and the image also in `EMPTYTST k`. **Estimate for Helicopter High:** 10.1 → about 10.3 fps.
+## 3b. Results in games (28 December 2026)
+
+3DMark 2000, 1024×768×16, `m2kgames.py`. Two runs each without and with the option, one with the corrected gate; the runs agree to 0.2 ms. The "with" column is the corrected version:
+
+| Test | Without | With | Difference |
+| --- | --- | --- | --- |
+| Helicopter Low | 31.99 ms | 31.70 ms | −0.9% |
+| Helicopter Medium | 44.13 ms | 43.31 ms | −1.9% |
+| **Helicopter High** | 99.23 ms (10.08 fps) | **95.29 ms (10.49 fps)** | **−4.0%** |
+| Adventure Low | 35.41 ms | 35.38 ms | none |
+| Adventure Medium | 38.70 ms | 38.32 ms | −1.0% |
+| Adventure High | 43.19 ms | 43.01 ms | −0.4% |
+
+| Game | Without | With | Notes |
+| --- | --- | --- | --- |
+| Need for Speed III, standing | 25.4 / 25.4 ms | 25.0 ms | asleep for 28% of frames |
+| Need for Speed III, driving | 24.7 / 24.8 ms | 24.8 ms | 3% empty, so it sleeps |
+| GTA III, intro | 36.4 / 36.6 ms | 36.3 ms | mostly the game's 30 fps limit |
+| GTA III, city | 52.7 / 56.7 ms | 47.1 / 54.5 ms | the CPU is the limit, the option sleeps for 94% of frames; the differences come from random traffic |
+| Half-Life: Uplink, Direct3D | 13.9 ms | 13.9 ms | 6 such triangles per frame, the game's 72 fps limit |
+| Carmageddon 2 | 22.4 / 22.7 ms | 19.6 / 25.1 ms | uses no indexed lists, so the filter has nothing to do; the differences come from the random placing of cars |
+
+Half-Life and Carmageddon 2 were measured before the gate was corrected.
+
+- **The 8.5% gain from the replayed GTA III city frame does not carry over to the game (certain):** `Flip` waits only 0.03 ms for the chip there, so less chip work gains nothing.
+- **The first gate was wrong.** It asked whether the chip was still working at the end of the frame. With the `kick` option the chip starts in the middle of the frame and is almost always still working, so in the GTA III city the filter ran in 20 and 46% of frames and only took CPU time. Now about 0.3–0.5 ms must pass between the first attempt to show the frame and the successful one. If the CPU waits even with the filter active, the frame takes as long as the chip's work, and the cost of the filter does not lengthen it.
+- **Image:** `EMPTYTST k`, 54 random frames in 16 and 32 bpp with 38% of triangles removed: image and Z buffer identical, except for one pixel in one of the repeats. Another 230 thousand empty triangles sent to the chip drew nothing.
+- **Windowed games with a Clipper:** DirectDraw waits for the chip outside the driver there, so the filter probably sleeps even when it would help (probable, not measured).
+- **To watch:** once, after about 50 minutes of testing the first version, Windows stopped at its shutdown screen and needed a hard reset. No link to the option was established; the filter only runs while drawing. The next shutdown, after about 12 minutes of testing the corrected version, was normal.
 
 ## 4. Why stages 2 and 3 were dropped
 
@@ -131,7 +159,7 @@ Two hypotheses from this analysis turned out to be wrong:
 
 ## 6. What was not measured
 
-- Any gain in a running game.
+- Windowed games.
 - The buffer placement in `FRAMEBENCH`: the start address is taken from [34](34-zplace.md).
 
 ## 7. Data

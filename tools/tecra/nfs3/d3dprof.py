@@ -50,6 +50,14 @@ def pct(v, p):
     return v[min(len(v) - 1, int(len(v) * p))]
 
 
+def empties(ev):
+    """Opcja dropempty ze zdarzeń po każdym Flipie: skrócone wywołania, sprawdzone i puste trójkąty (narastająco), drzemki << 1 | śpi."""
+    calls, seen, tris = (y - x for x, y in zip(ev[0][:3], ev[-1][:3]))
+    awake = sum(1 for x, y in zip(ev, ev[1:]) if y[1] != x[1])
+    return "śpi przez %.0f%% klatek, drzemek %d; w klatce, gdy nie śpi: trójkątów %.0f, pustych %.0f (%.0f%%)" % (
+        100 - 100 * awake / (len(ev) - 1), (ev[-1][3] >> 1) - (ev[0][3] >> 1), seen / max(1, awake), tris / max(1, awake), 100 * tris / max(1, seen))
+
+
 def longs(ms, detail, first):
     """Ścinki: klatki ponad 1,7 raza dłuższe od mediany sąsiednich 41 i co w nich trwało najdłużej."""
     out = []
@@ -79,7 +87,7 @@ def analyse(path):
     print("zdarzeń %d, zgubione %d" % (len(ev), lost))
     frames, cur, t0, last = [], {}, None, None
     calls, first = [], None                     # wywołania bieżącej klatki: (początek, koniec, id)
-    detail, opaque, texup, gate, kick, texblt, why, zero, full, copies, fixed, edges = [], [], [], [], [], [], [], [], [], [], [], []
+    detail, opaque, texup, gate, kick, texblt, why, zero, full, copies, fixed, edges, thin = [], [], [], [], [], [], [], [], [], [], [], [], []
     flips = any(e[1] == 6 and e[3] & 0xFFFF == FLIP and e[6] == 0 for e in ev)
     shown = False                               # gra bez Flipa (Half-Life): klatkę kończy Blt na ekran
     for seq, typ, tsc, a, b, c, d in ev:
@@ -100,6 +108,8 @@ def analyse(path):
             fixed.append((a, b, c, d))
         elif typ == 20:
             edges.append((a, b, c, d))
+        elif typ == 21:
+            thin.append((a, b, c, d))
         if typ == 17:
             full.append((a, b, c, d >> 16, d & 0xFFFF))
         if typ == 14:
@@ -169,6 +179,8 @@ def analyse(path):
     if len(edges) > 1:                          # opcja edgefix
         n = [(y - x) / (len(edges) - 1) for x, y in zip(edges[0], edges[-1])]
         print("  edgefix na klatkę: DrawPrimitives2 %.1f, poprawione %.1f, wierzchołków %.1f, nieudane %.1f" % tuple(n))
+    if len(thin) > 1:                           # opcja dropempty; liczniki rosną tylko, gdy nie śpi
+        print("  dropempty: " + empties(thin))
     if len(full) > 1:                           # opcja texopaque
         print("  texopaque na klatkę: poleceń rysowania bez mieszania %.1f; tekstury od startu Windows: nieprzezroczyste %d, "
               "inne %d, niesprawdzone %d, przeczytane %d MB" % (((full[-1][0] - full[0][0]) / (len(full) - 1),) + full[-1][1:]))

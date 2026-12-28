@@ -700,6 +700,7 @@ static volatile LONG g_dp2_lock;            /* a gdyby ktoś nie trzymał, idzie
 static DP2GATE g_dp2_gate;                  /* te opcje same się wyłączają w grach, w których się nie opłacają */
 static DWORD g_dp2_n, g_dp2_changed, g_dp2_skipped, g_dp2_unknown, g_dp2_prims, g_dp2_tris, g_dp2_ins;
 static DWORD g_gate_busy;                   /* przy którejś próbie pokazania tej klatki układ jeszcze pracował */
+static unsigned long long g_gate_t0;        /* pierwsza próba pokazania tej klatki (TSC); 0: nie mierzymy */
 static DWORD g_dp2_gated;                   /* 0 ([new] gate=0, do prób): sprawdzać zawsze */
 static DWORD g_dp2_zcalls, g_dp2_zprims;    /* alphazero: wywołania i polecenia rysowania z dołożonym testem alfa */
 static DWORD g_dp2_tprims;                  /* texopaque: polecenia rysowania z teksturą bez mieszania */
@@ -740,6 +741,7 @@ static void opaque_params(void)
         g_groups |= NEW_ALPHAZERO;
     g_dp2_gate = (DP2GATE){ 0 };
     g_gate_busy = 0;
+    g_gate_t0 = 0;
     g_dp2_gated = GetPrivateProfileIntA("new", "gate", 1, MODE_FILE);
     if (GetPrivateProfileIntA("new", "guard", 1, MODE_FILE))
         g_groups |= NEW_GUARD;
@@ -817,9 +819,18 @@ static int kick_ready(void)
 }
 
 /* Koniec klatki dla bramek opaque z alphazero i dropempty. gate_before: zanim oryginał ją wyśle, czy układ ma jeszcze co robić, czyli to on
- * jest hamulcem. Flip i Blt bywają ponawiane (WASSTILLDRAWING), a układ mógł skończyć między próbami, więc liczy się każda. */
+ * jest hamulcem. Flip i Blt bywają ponawiane (WASSTILLDRAWING), a układ mógł skończyć między próbami, więc liczy się każda.
+ *
+ * Samo „ma co robić” nie wystarcza dropempty, bo sprawdza ono wszystkie trójkąty: z opcją kick układ rusza w trakcie klatki i na jej
+ * końcu prawie zawsze jeszcze pracuje, także w GTA III w mieście, gdzie nikt na niego nie czeka i filtr tylko zabierał czas procesora
+ * (docs/48). Tu liczą się więc klatki, w których od pierwszej próby pokazania do udanej, razem ze skracaniem kolejki (maxq), minęło
+ * GATE_WAIT. Gdy procesor czeka mimo czynnego filtra, klatka trwa tyle, ile praca układu, i koszt filtra jej nie wydłuża. */
+#define GATE_WAIT 300000u                   /* takty: 0,3-0,5 ms; Flip bez czekania trwa ok. 0,03 ms */
+
 static void gate_before(void)
 {
+    if (g_contexts && !g_gate_t0 && (g_groups & NEW_DROPEMPTY) && !g_empty_gate.asleep)
+        g_gate_t0 = rdtsc();
     if (g_contexts && !g_gate_busy
         && (((g_groups & NEW_BLEND) && !g_dp2_gate.asleep) || ((g_groups & NEW_DROPEMPTY) && !g_empty_gate.asleep)))
         g_gate_busy = (rd(R_LIST) & LIST_BUSY) || (rd(R_ENGINE) & ENG_ALL_IDLE) != ENG_ALL_IDLE;
@@ -832,8 +843,9 @@ static void gate_after(void)
     if (g_contexts && (g_groups & NEW_BLEND))
         dp2_gate_flip(&g_dp2_gate, (int)g_gate_busy);
     if (g_contexts && (g_groups & NEW_DROPEMPTY))
-        dp2_gate_flip(&g_empty_gate, (int)g_gate_busy);
+        dp2_gate_flip(&g_empty_gate, g_gate_busy && g_gate_t0 && rdtsc() - g_gate_t0 > GATE_WAIT);
     g_gate_busy = 0;
+    g_gate_t0 = 0;
     if (g_contexts && (g_groups & (NEW_BLEND | NEW_GUARD | NEW_BLENDFIX | NEW_EDGEFIX | NEW_DROPEMPTY)) && (ring = measure_ring()) && ring->events)
         opaque_event();
 }
@@ -2706,9 +2718,9 @@ static DWORD blt_kick(DDHAL_BLTDATA *b, CB1 orig)
     if (shown) {
         kick_frame(&g_kick);
         if (r == DDHAL_DRIVER_HANDLED && b->ddRVal == DD_OK) {
-            gate_after();
             if (blt_presents(b))
                 present();
+            gate_after();                   /* po present(): skracanie kolejki to też czekanie na układ */
         }
     }
     kick(1);

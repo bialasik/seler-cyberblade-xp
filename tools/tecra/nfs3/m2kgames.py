@@ -122,6 +122,9 @@ def report(name):
         lost += sum(b[0] - a[0] - 1 for a, b in zip(s, s[1:]) if fl[0][2] <= a[2] < fl[-1][2])
         lines.append("%-18s %6.2f fps  %6.2f ms  (95%% %.1f, Flip %.2f, DP2 %.2f, reszta %.2f)" % (
             t, 1000 * n / sum(ms), sum(ms) / n, P.pct(ms, .95), flip / n, dp2 / n, (sum(ms) - flip - dp2) / n))
+        thin = [e[3:7] for e in s if e[1] == 21 and fl[0][2] < e[2] < fl[-1][2]]
+        if len(thin) > 1:
+            lines.append("%18s dropempty %s" % ("", P.empties(thin)))
     return "\n".join(lines) + ("" if not lost else "\n(zgubionych zdarzeń w mierzonych odcinkach: %d)" % lost)
 
 

@@ -87,7 +87,7 @@ DWORD new_groups(void);
 #define NEW_NOPAGELOCK 0x100000u /* nopagelock= DirectDraw nie blokuje stron pamięci systemowej przy każdym Blt (no_page_lock, docs/47 p. 3),
                                  * domyślnie włączone; czytane przy każdym DriverInit */
 #define NEW_DROPEMPTY 0x200000u /* dropempty= Direct3D bez trójkątów, które nie zakrywają żadnego piksela (empty.h, docs/48), domyślnie
-                                   włączone; w grach, w których się nie opłaca, samo usypia, osobno od opaque (gate=0: nigdy);
+                                   włączone; śpi, gdy procesor nie czeka na układ albo pustych jest mało, osobno od opaque (gate=0: nigdy);
                                    czytane jak opaque */
 #define NEW_TEXOPAQUE 0x20000u  /* texopaque= Direct3D bez mieszania dla tekstur bez przezroczystych tekseli (texalpha.h, docs/46 etap 4),
                                    domyślnie wyłączone: obraz zmienia się o najwyżej jeden stopień koloru. Wymaga texup, blt=1

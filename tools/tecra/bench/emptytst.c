@@ -426,12 +426,22 @@ static DWORD differ(const BYTE *a, const BYTE *b, DWORD bytes)
     return n;
 }
 
+/* Ile pikseli jest innych niż pierwszy, czyli prawie zawsze innych niż tło. */
+static DWORD painted(const BYTE *a, DWORD bytes)
+{
+    DWORD i, n = 0;
+
+    for (i = 1; i < W * H; i++)
+        n += bytes == 2 ? ((const WORD *)a)[i] != ((const WORD *)a)[0] : ((const DWORD *)a)[i] != ((const DWORD *)a)[0];
+    return n;
+}
+
 static int images(DWORD seed, DWORD frames)
 {
     static const char *const names[4] = { "bez opcji", "z opcja", "bez opcji, powtorka", "z opcja, powtorka" };
     DWORD cb = (DWORD)g_bpp / 8, zb = g_zpf.dwZBufferBitDepth / 8, size = W * H * (cb + zb), f;
     BYTE *first = VirtualAlloc(NULL, size * frames, MEM_COMMIT, PAGE_READWRITE), *t = VirtualAlloc(NULL, size, MEM_COMMIT, PAGE_READWRITE);
-    DWORD all[4] = { 0, 0, 0, 0 };
+    DWORD all[4] = { 0, 0, 0, 0 }, drawn = 0;
     int pass;
 
     if (!first || !t) {
@@ -448,6 +458,8 @@ static int images(DWORD seed, DWORD frames)
             BYTE *to = pass ? t : first + f * size;
             if (frame(seed * 1000 + f, blend) < 0 || keep(g_back, cb, to) < 0 || keep(g_z, zb, to + W * H * cb) < 0)
                 return -1;
+            if (!pass)
+                drawn += painted(to, cb) / frames;
             if (pass) {
                 px[blend] += differ(first + f * size, t, cb);
                 z[blend] += differ(first + f * size + W * H * cb, t + W * H * cb, zb);
@@ -456,6 +468,8 @@ static int images(DWORD seed, DWORD frames)
             pump();
         }
         drop_device();
+        if (!pass)
+            out("w klatce narysowanych jest srednio %lu z %lu pikseli\r\n", drawn, (DWORD)(W * H));
         if (pass) {
             out("%-20s wobec pierwszego: bez mieszania %lu pikseli i %lu Z, z mieszaniem %lu i %lu (klatek %lu)\r\n", names[pass],
                 px[0], z[0], px[1], z[1], frames);
