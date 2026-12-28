@@ -47,7 +47,7 @@ The full-screen OpenGL tests used triple buffering (`flipbufs=3`) and `lazyfinis
 | [Tibia 7.6](docs/11-tibia.md) (DirectDraw with a windowed Direct3D context) | in game on a local YurOTS server, maximised window, 1024×768 16 bpp desktop, **3D engine stretch** on (`scale3d=1`) | **47.9 FPS** |
 | [Tibia 7.6](docs/11-tibia.md) | same place, default settings (`scale3d=0`) | **30.8 FPS** |
 | [Quake II Demo 3.14](docs/07-opengl.md) | `q2demo1.dm2`, 640×480, windowed, two passes | **51.3 fps** |
-| [3DMark 2000 Pro](docs/46-direct3d-plan.md) | Build 340, 1024×768, 16-bit color and Z, triple buffering, default settings and `z16=1` | **1,689 points** |
+| [3DMark 2000 Pro](docs/46-direct3d-plan.md) | Build 340, 1024×768, 16-bit color and Z, triple buffering, default settings and `z16=1` | **1,709 points** |
 
 In the [DirectDraw test](docs/06-new-hal-mode.md) with 1 ms of CPU work per frame,
 the new HAL cut frame time in half, from **3.33 ms** with the original driver to **1.66 ms**.
@@ -105,6 +105,12 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.2.7**: Direct3D scenes with many triangles are slightly faster when the graphics chip is the limit. The driver
+  no longer sends the chip triangles that cover no pixel, because they are off the screen or fall between pixels. The image
+  does not change. 3DMark 2000 Helicopter High goes from 10.1 to 10.5 fps, the other five game tests are 0–2% faster, and the
+  score goes from 1,689 to 1,709 points. In games limited by the CPU, such as GTA III, nothing changes: the check turns itself off
+  there. The setting is `dropempty` in `HAL.INI`, on by default. OpenGL and Glide are the same as in v0.2.6
+  ([docs/48](docs/48-helicopter-plan.md)).
 - **v0.2.6**: Fixes three problems found in Unreal Tournament. All three also occur with the original driver, and the
   fixes work in every game and are on by default. The dark square around the crosshair is gone: the chip darkened
   the picture by one step under the black background of such images, so lights and explosions drawn the same way
@@ -381,7 +387,7 @@ ones.
 |---|---|---|
 | `blendfix` | 1 | Removes the dark square around crosshairs, lights and explosions in Direct3D games that draw them with a black background, such as Unreal Tournament. |
 | `edgefix` | 1 | Draws the first row and column of the screen in Direct3D games that start their triangles a tiny fraction of a pixel inside it, such as Unreal Tournament. |
-| `dropempty` | 1 | Skips Direct3D triangles that cover no pixel, because they are off the screen or fall between pixels. The image does not change. The option sleeps in games where it would not pay off. |
+| `dropempty` | 1 | Skips Direct3D triangles that cover no pixel, because they are off the screen or fall between pixels. The image does not change. 3DMark 2000 Helicopter High: 10.1 → 10.5 fps. In games where the CPU is the limit the check turns itself off and tries again every 128 frames. |
 | `nopagelock` | 1 | Stops Windows from locking memory pages for every `Blt` from system memory; the CPU does the copying here, so no lock is needed. Works for DirectDraw and Direct3D games. |
 | `win2d` | 1 | With one windowed Direct3D context in the program (Tibia 7.6 in game), DirectDraw copies and fills go through Seler's code and the write queue instead of the original driver. Requires **Blt write queue**. Main part of the Tibia 7.6 gain from 15.8 to 26.4 FPS. |
 | `qmax` | 6000 | Write queue limit in thousands of work units; 6000 is about 14 ms of GPU work, allowed range 500–12000. Higher values gained under 1% in Tibia and lengthen the longest wait for Lock and Windows drawing. |
