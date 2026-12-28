@@ -107,6 +107,11 @@ a mission, press Num Lock. Test images, limits and design: [docs/43](docs/43-gli
 
 ## Recent changes
 
+- **v0.2.9**: DOS games for 3dfx cards now start straight from Windows 98, without going to MS-DOS mode. Only the library for
+  DOS games (`GLIDE2X.OVL`) changes; the Windows files work as in v0.2.8. Tried with the demos of Grand Theft Auto, Extreme
+  Assault and Archimedean Dynasty. It needs a CPU with SSE (Pentium III); on older ones the games still need MS-DOS mode. Alt+Tab
+  does not work in these games. Setup does not install this file: copy `DOS\GLIDE2X.OVL` from the ZIP to each DOS game again
+  ([docs/43](docs/43-glide-plan.md#dos-games-glide2xovl-v7)).
 - **v0.2.8**: Changes only the library for DOS games (`GLIDE2X.OVL`); the Windows files work as in v0.2.7. It fixes a drawing
   fault: if no 3D program had run in Windows since the computer was switched on, games that use a Z buffer could draw only
   the edges of triangles. The library now resets the 3D engine when it starts. It also no longer needs SSE, so it should run on a
